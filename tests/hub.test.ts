@@ -1,0 +1,106 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AgentHub, type HubAdapter, type HubSnapshot } from '../src/core/hub';
+import type { Session } from '../src/core/kimi';
+const session = (id: string, updated: string): Session => ({ id, title: id, updated_at: updated });
+function adapter(overrides: Partial<HubAdapter> = {}): HubAdapter {
+  return { restore: async () => true, authorized: true, devices: async () => ({ devices: [{ device_id: 'same-device', alias: 'Mac', status: 'online', pairing: 'paired' }] }), sessions: async () => ({ items: [session('same-session', '2026-11-27T01:00:00Z')], has_more: false }), ...overrides };
+}
+test('identical device events do not republish the inbox, but activity and unread changes do', async () => {
+  let notifications = 0;
+  const hub = new AgentHub({ codex: adapter() }, () => notifications++);
+  await hub.restore(); await hub.refresh();
+  const device = hub.snapshot().devices[0], row = hub.snapshot().sessions[0];
+  notifications = 0;
+  for (let i = 0; i < 100; i++) { hub.upsert(device, session(row.remoteId, row.updatedAt)); hub.activity(row.id, false); }
+  assert.equal(notifications, 0);
+  hub.activity(row.id, true); hub.activity(row.id, true); hub.setRead(row.id, false);
+  assert.equal(notifications, 2);
+  assert.equal(hub.session(row.id).unread, true);
+});
+test('Unified inbox namespaces identical device and conversation IDs by provider', async () => {
+  const hub = new AgentHub({ codex: adapter(), kimi: adapter() }, () => {});
+  await hub.restore(); await hub.refresh(); const state = hub.snapshot();
+  assert.equal(state.devices.length, 2); assert.equal(state.sessions.length, 2);
+  assert.notEqual(state.sessions[0].id, state.sessions[1].id);
+  assert.notEqual(state.devices[0].id, state.devices[1].id);
+});
+test('A stalled host does not hide other devices or overwrite cached offline conversations', async () => {
+  let release!: () => void;
+  const blocker = new Promise<void>(resolve => { release = resolve; });
+  const updates: HubSnapshot[] = [];
+  const hub = new AgentHub({ codex: adapter({ sessions: async () => { await blocker; throw new Error('主机不可达'); } }), kimi: adapter() }, snapshot => updates.push(snapshot));
+  hub.seed({ devices: [{ id: 'offline', provider: 'kimi', remoteId: 'offline', name: 'Offline Mac', status: 'offline', access: 'ready', loading: false }], sessions: [{ id: 'cached', remoteId: 'old', provider: 'kimi', deviceId: 'offline', title: 'cached', preview: '', cwd: '', updatedAt: '2026-11-26T01:00:00Z', isRunning: true, needsAttention: false, cached: false }] });
+  await hub.restore(); const refresh = hub.refresh();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(updates.some(s => s.sessions.some(row => row.provider === 'kimi' && !row.cached) && s.refreshing));
+  assert.equal(hub.snapshot().sessions.find(s => s.id === 'cached')?.cached, true);
+  release(); await refresh;
+  assert.equal(hub.snapshot().devices.find(d => d.provider === 'codex')?.error, '主机不可达');
+  assert.equal(hub.snapshot().refreshing, false);
+});
+test('Pagination remains independent per device and merges without duplicating rows', async () => {
+  const calls: string[] = [];
+  const make = (provider: string) => adapter({ sessions: async (_device, cursor) => {
+    calls.push(provider + ':' + (cursor || 'first'));
+    return cursor ? { items: [session('same-session', '2026-11-27T01:00:00Z'), session('older', '2026-11-25T01:00:00Z')], has_more: false } : { items: [session('same-session', '2026-11-27T01:00:00Z')], has_more: true, next_page_token: provider + '-next' };
+  } });
+  const hub = new AgentHub({ codex: make('codex'), kimi: make('kimi') }, () => {});
+  await hub.restore(); await hub.refresh();
+  const codex = hub.snapshot().devices.find(d => d.provider === 'codex')!;
+  await hub.loadMore([codex.id]);
+  assert.equal(hub.snapshot().sessions.length, 3); assert.equal(hub.snapshot().hasMore, true);
+  assert.ok(calls.includes('codex:codex-next')); assert.ok(!calls.includes('kimi:kimi-next'));
+  await hub.loadMore(); assert.equal(hub.snapshot().sessions.length, 4); assert.equal(hub.snapshot().hasMore, false);
+});
+
+test('Automatic refresh backs off a failed host while manual retry remains available', async () => {
+  let calls = 0;
+  const hub = new AgentHub({ codex: adapter({ sessions: async () => { calls++; throw new Error('initialize 超时 (主机)'); } }), kimi: adapter() }, () => {});
+  await hub.restore(); await hub.refresh();
+  assert.equal(calls, 1);
+  assert.equal(hub.snapshot().devices.find(d => d.provider === 'codex')?.error, '连接超时，请确认主机在线并已完成配对');
+  await hub.refresh(); assert.equal(calls, 1);
+  await hub.refresh(true); assert.equal(calls, 2);
+  await hub.loadDevice(hub.snapshot().devices.find(d => d.provider === 'codex')!.id);
+  assert.equal(calls, 3);
+  assert.ok(hub.snapshot().sessions.some(s => s.provider === 'kimi'));
+});
+
+for (const stage of ['discovery', 'sessions'] as const) {
+  test(`Disconnect during ${stage} discards in-flight results for that account`, async () => {
+    let release!: () => void;
+    const blocker = new Promise<void>(resolve => { release = resolve; });
+    const source = adapter();
+    const slow = adapter({
+      devices: async () => { if (stage === 'discovery') await blocker; return source.devices(); },
+      sessions: async (...args) => { if (stage === 'sessions') await blocker; return source.sessions(...args); },
+    });
+    const hub = new AgentHub({ codex: slow, kimi: adapter() }, () => {});
+    await hub.restore(); const refresh = hub.refresh();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    hub.forget('codex'); release(); await refresh;
+    assert.equal(hub.snapshot().accounts.find(a => a.id === 'codex')?.connected, false);
+    assert.ok(hub.snapshot().sessions.every(s => s.provider === 'kimi'));
+    assert.ok(hub.snapshot().devices.every(d => d.provider === 'kimi'));
+  });
+}
+
+test('An enrolled Codex account loads only individually paired hosts and hides stale unpaired history', async () => {
+  const calls: string[] = [];
+  let paired = true;
+  const codex = adapter({ devices: async () => ({ devices: [
+    { device_id: 'paired', alias: 'Paired', status: 'online', pairing: paired ? 'paired' : 'unpaired' },
+    { device_id: 'visible-only', alias: 'Visible only', status: 'online', pairing: 'unpaired' },
+  ] }), sessions: async id => { calls.push(id); return { items: [session('thread', '2026-11-27T01:00:00Z')], has_more: false }; } });
+  const hub = new AgentHub({ codex, kimi: adapter() }, () => {});
+  const unpairedID = JSON.stringify(['codex', 'visible-only']);
+  hub.seed({ devices: [{ id: unpairedID, provider: 'codex', remoteId: 'visible-only', name: 'Old', status: 'online', access: 'ready', loading: false }], sessions: [{ id: 'stale', remoteId: 'stale', provider: 'codex', deviceId: unpairedID, title: 'Old', preview: '', cwd: '', updatedAt: '', isRunning: false, needsAttention: false, cached: false }] });
+  assert.equal(hub.snapshot().sessions.length, 0);
+  await hub.restore(); await hub.refresh(); await hub.loadDevice(unpairedID);
+  assert.deepEqual(calls, ['paired']);
+  assert.ok(!hub.snapshot().sessions.some(s => s.id === 'stale'));
+  paired = false; await hub.refresh(true);
+  assert.deepEqual(calls, ['paired']);
+  assert.ok(hub.snapshot().sessions.every(s => s.provider === 'kimi'));
+});

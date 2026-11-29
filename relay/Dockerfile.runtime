@@ -1,0 +1,11 @@
+# Build the Linux binary with Go, then package without registry dependencies.
+# docker build -f Dockerfile.runtime -t agent-connect-relay:<version> <artifact-dir>
+FROM scratch
+COPY relay /relay
+COPY --chown=65532:65532 data /data
+USER 65532:65532
+ENV RELAY_LISTEN=0.0.0.0:8787 RELAY_STATE_FILE=/data/relay.json
+EXPOSE 8787
+VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/relay", "healthcheck"]
+ENTRYPOINT ["/relay"]

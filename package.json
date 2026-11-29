@@ -1,22 +1,62 @@
 {
   "name": "agent-connect-client",
-  "version": "1.0.0",
-  "main": "index.ts",
+  "version": "0.3.0",
+  "main": "expo-router/entry",
   "dependencies": {
+    "@expo/metro-runtime": "~58.0.17",
+    "@expo/ui": "~58.0.30",
+    "base64-js": "^1.5.1",
     "expo": "~58.0.26",
+    "expo-camera": "~58.0.14",
+    "expo-constants": "~58.0.16",
+    "expo-crypto": "~58.0.8",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.15",
+    "expo-linking": "~58.0.17",
+    "expo-router": "~58.0.32",
+    "expo-secure-store": "~58.0.3",
     "expo-status-bar": "~58.0.5",
     "react": "19.3.0",
-    "react-native": "0.88.1"
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-screens": "~4.30.1",
+    "react-native-web": "^0.21.4"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "@types/node": "^26.6.11",
     "@types/react": "~19.3.0",
-    "typescript": "~6.0.3"
+    "@types/ws": "^8.18.2",
+    "electron": "^45.5.0",
+    "esbuild": "0.28.2",
+    "eslint": "^9.0.0",
+    "eslint-config-expo": "~58.0.4",
+    "playwright": "^1.65.1",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "ws": "^8.23.0"
   },
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
-    "web": "expo start --web"
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "build:web": "expo export --platform web",
+    "desktop": "node scripts/build-native.mjs",
+    "package:mac": "node scripts/build-native.mjs",
+    "desktop:legacy": "npm run build:web && electron desktop/main.cjs",
+    "package:mac:legacy": "npm run build:web && node scripts/package-mac.mjs",
+    "smoke:live": "tsx scripts/live-smoke.ts",
+    "lint": "expo lint",
+    "relay:dev": "node scripts/relay-dev.mjs",
+    "relay:test": "cd relay && go test -race ./...",
+    "relay:build": "cd relay && go build -o ../build/agent-connect-relay .",
+    "relay:smoke": "npm run relay:build && tsx scripts/relay-smoke.ts",
+    "relay:preview": "node scripts/relay-preview.mjs"
   },
-  "private": true
+  "private": true,
+  "type": "module"
 }

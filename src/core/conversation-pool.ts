@@ -1,0 +1,61 @@
+import { emptyConversation, reduceFrame, type Conversation, type Frame } from './kimi';
+import { noCapabilities, type AgentCapabilities, type ChatAgent } from './agent';
+export type CachedConversation = { conversation: Conversation; capabilities: AgentCapabilities };
+export type PooledConversation = CachedConversation & { key: string; device: string; session: string; cwd: string; client: ChatAgent; status: string; touched: number; stop?: () => void; loaded: boolean };
+export class ConversationPool {
+  private entries = new Map<string, PooledConversation>();
+  private selected = '';
+  private retained = new Set<string>();
+  private waiters = new Map<string, Set<() => void>>();
+  private notify(key: string) { const set = this.waiters.get(key); if (set) for (const wake of [...set]) wake(); }
+  protect(key: string) { this.selected = key; }
+  retain(keys: Set<string>) { this.retained = keys; }
+  connectedKeys() { return [...this.entries.values()].filter(e => e.loaded && e.status === '已连接').map(e => e.key); }
+  hydrate(key: string, value: CachedConversation) {
+    const entry = this.entries.get(key);
+    if (!entry || entry.loaded) return;
+    entry.conversation = { ...value.conversation, interactions: [], error: undefined };
+    entry.capabilities = value.capabilities || noCapabilities();
+    this.changed(entry);
+  }
+  constructor(private changed: (entry: PooledConversation, frame?: Frame) => void, private limit = 6) {}
+  get(key: string) { return this.entries.get(key); }
+  open(key: string, client: ChatAgent, device: string, session: string, cwd: string, force = false) {
+    if (force) this.close(key);
+    let entry = this.entries.get(key);
+    if (entry) { entry.touched = Date.now(); return entry; }
+    entry = { key, client, device, session, cwd, conversation: emptyConversation(), status: '正在连接', capabilities: noCapabilities(), touched: Date.now(), loaded: false };
+    this.entries.set(key, entry); const current = entry;
+    current.stop = client.watch(device, session, frame => {
+      if (this.entries.get(key) !== current) return;
+      if (frame.type === 'capabilities') current.capabilities = frame.capabilities;
+      else current.conversation = reduceFrame(current.conversation, frame);
+      if (frame.type === 'turns') current.loaded = true;
+      this.changed(current, frame); this.notify(key);
+    }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
+    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = caps; this.changed(current); } }).catch(() => {});
+    this.trim(key); return current;
+  }
+  private trim(selected: string) {
+    const idle = [...this.entries.values()].filter(e => e.key !== selected && e.key !== this.selected && !this.retained.has(e.key) && !e.conversation.turns.some(t => t.status === 'running') && !e.conversation.interactions.length).sort((a, b) => a.touched - b.touched);
+    while (this.entries.size > this.limit && idle.length) this.close(idle.shift()!.key);
+  }
+  close(key: string) { const entry = this.entries.get(key); this.entries.delete(key); entry?.stop?.(); this.notify(key); }
+  closeAll() { for (const key of this.entries.keys()) this.close(key); }
+  reconcile(allowed: Set<string>) { for (const key of this.entries.keys()) if (!allowed.has(key)) this.close(key); }
+  // Resolves on the entry's own frame/status events instead of polling.
+  ready(entry: PooledConversation, timeout = 45000): Promise<PooledConversation> {
+    if (entry.loaded && entry.status === '已连接') return Promise.resolve(entry);
+    if (this.entries.get(entry.key) !== entry) return Promise.reject(new Error('会话已断开'));
+    return new Promise((resolve, reject) => {
+      const set = this.waiters.get(entry.key) || new Set<() => void>(); this.waiters.set(entry.key, set);
+      const done = () => { clearTimeout(timer); set.delete(check); if (!set.size) this.waiters.delete(entry.key); };
+      const check = () => {
+        if (this.entries.get(entry.key) !== entry) { done(); reject(new Error('会话已断开')); }
+        else if (entry.loaded && entry.status === '已连接') { done(); resolve(entry); }
+      };
+      const timer = setTimeout(() => { done(); reject(new Error(entry.status || '会话同步超时')); }, timeout);
+      set.add(check);
+    });
+  }
+}

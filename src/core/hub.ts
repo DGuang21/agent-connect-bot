@@ -1,0 +1,143 @@
+import type { Device, Session } from './kimi';
+import { classifyFailure } from './request-governor';
+
+export const providers = [
+  { id: 'codex', name: 'Codex', available: true },
+  { id: 'kimi', name: 'Kimi', available: true },
+  { id: 'codex-local', name: 'Codex', available: true },
+  { id: 'kimi-local', name: 'Kimi', available: true },
+  { id: 'claude', name: 'Claude Code', available: true },
+  { id: 'hermes', name: 'Hermes', available: true },
+  { id: 'openclaw', name: 'OpenClaw', available: true },
+  { id: 'deepseek', name: 'DeepSeek Harness', available: true },
+] as const;
+export type ProviderID = typeof providers[number]['id'];
+export type HubAdapter = {
+  restore(): Promise<boolean>; readonly authorized?: boolean;
+  devices(): Promise<{ devices: Device[] }>;
+  sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
+};
+export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; loading: boolean; error?: string; syncedAt?: string };
+export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
+export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
+export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
+const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
+const identity = (...parts: string[]) => JSON.stringify(parts);
+
+// Provider adapters own protocols; the hub owns cross-device identity, partial
+// results and pagination. Adding an agent does not change the native screens.
+export class AgentHub {
+  private accounts = new Map<ProviderID, HubAccount>();
+  private devices = new Map<string, HubDevice>();
+  private sessions = new Map<string, HubSession>();
+  private cursors = new Map<string, string>();
+  private loadingDevices = new Set<string>();
+  private failures = new Map<string, { attempts: number; retryAt: number }>();
+  // Accounts whose last discovery failed for an unrecoverable reason (expired
+  // login, revoked access). Periodic refreshes skip them until a user action.
+  private authBlocked = new Map<ProviderID, number>();
+  private generations = new Map<ProviderID, number>();
+  private refreshing = false;
+  private refreshTask?: Promise<void>;
+  constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void) {}
+  snapshot(): HubSnapshot {
+    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: [...this.sessions.values()].filter(s => this.devices.get(s.deviceId)?.access === 'ready' && (s.provider !== 'deepseek' || this.devices.get(s.deviceId)?.status === 'online')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
+  }
+  private emit() { this.changed(this.snapshot()); }
+  seed(value?: Partial<HubSnapshot>) {
+    for (const device of value?.devices || []) if (device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
+    for (const session of value?.sessions || []) if (session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, cached: true, isRunning: false });
+    this.emit();
+  }
+  unblock(provider?: ProviderID) { if (provider) this.authBlocked.delete(provider); else this.authBlocked.clear(); }
+  async restore(only?: ProviderID[]) {
+    await Promise.all(Object.entries(this.adapters).filter(([key]) => !only || only.includes(key as ProviderID)).map(async ([key, adapter]) => {
+      const id = key as ProviderID;
+      const generation = this.generations.get(id);
+      try {
+        const connected = await adapter.restore();
+        if (generation !== this.generations.get(id)) return;
+        this.accounts.set(id, { id, connected, authorized: adapter.authorized !== false });
+      }
+      catch (e) { if (generation === this.generations.get(id)) this.accounts.set(id, { id, connected: false, authorized: false, error: errorText(e) }); }
+      this.emit();
+    }));
+  }
+  refresh(force = false): Promise<void> {
+    if (this.refreshTask) return force ? this.refreshTask.then(() => this.refresh(true)) : this.refreshTask;
+    this.refreshTask = this.refreshAll(force).finally(() => { this.refreshTask = undefined; });
+    return this.refreshTask;
+  }
+  private async refreshAll(force: boolean) {
+    this.refreshing = true; this.emit();
+    try {
+      // Each account publishes discovery independently. A slow/offline host
+      // never holds back the other account's conversations.
+      if (force) this.authBlocked.clear();
+      await Promise.all([...this.accounts.values()].filter(a => a.connected && !this.authBlocked.has(a.id)).map(async account => {
+        const generation = this.generations.get(account.id);
+        try {
+          const { devices } = await this.adapters[account.id]!.devices();
+          if (generation !== this.generations.get(account.id)) return;
+          account.error = undefined; account.authorized = this.adapters[account.id]!.authorized !== false;
+          const found = new Set<string>();
+          for (const d of devices) {
+            const id = identity(account.id, d.device_id); found.add(id);
+            const access = account.id !== 'codex' || d.pairing === 'paired' ? 'ready' : d.pairing === 'unknown' ? 'unknown' : 'pairing-required';
+            this.devices.set(id, { ...this.devices.get(id), id, remoteId: d.device_id, provider: account.id, name: d.alias || '我的 Mac', status: d.status, access, loading: false, error: access === 'ready' ? this.devices.get(id)?.error : d.pairingError });
+            if (access !== 'ready') { this.cursors.delete(id); this.failures.delete(id); }
+          }
+          for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) { d.status = 'offline'; if (account.id === 'codex') d.access = 'unknown'; }
+          this.emit();
+          await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && this.devices.get(id)?.status === 'online' && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
+        } catch (e) { if (generation === this.generations.get(account.id)) { account.error = errorText(e); if (classifyFailure(e).kind === 'fatal') this.authBlocked.set(account.id, Date.now()); this.emit(); } }
+      }));
+    } finally { this.refreshing = false; this.emit(); }
+  }
+  private async pool(ids: string[], fn: (id: string) => Promise<void>) {
+    let at = 0;
+    await Promise.all(Array.from({ length: Math.min(3, ids.length) }, async () => { while (at < ids.length) await fn(ids[at++]); }));
+  }
+  async loadDevice(id: string, next = false) {
+    const device = this.devices.get(id); if (!device || device.access !== 'ready' || device.status !== 'online' || this.loadingDevices.has(id)) return;
+    const generation = this.generations.get(device.provider);
+    const cursor = next ? this.cursors.get(id) : undefined; if (next && !cursor) return;
+    if (!this.accounts.get(device.provider)?.authorized) { device.error = '需要完成设备验证与配对'; this.emit(); return; }
+    this.loadingDevices.add(id); device.loading = true; device.error = undefined; this.emit();
+    try {
+      const page = await this.adapters[device.provider]!.sessions(device.remoteId, cursor);
+      if (generation !== this.generations.get(device.provider) || this.devices.get(id)?.access !== 'ready') return;
+      for (const session of page.items) this.upsert(device, session, false);
+      if (page.has_more && page.next_page_token) this.cursors.set(id, page.next_page_token); else this.cursors.delete(id);
+      device.syncedAt = new Date().toISOString();
+      this.failures.delete(id);
+    } catch (e) { if (generation === this.generations.get(device.provider)) { device.error = errorText(e); const attempts = (this.failures.get(id)?.attempts || 0) + 1, fatal = classifyFailure(e).kind === 'fatal'; this.failures.set(id, { attempts, retryAt: fatal ? Infinity : Date.now() + Math.min(300000, 60000 * 2 ** Math.min(attempts - 1, 3)) }); } }
+    finally { device.loading = false; this.loadingDevices.delete(id); this.emit(); }
+  }
+  async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
+  device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
+  session(id: string) { const value = this.sessions.get(id); if (!value) throw new Error('会话不存在，请刷新'); return value; }
+  upsert(device: HubDevice, session: Session, emit = true) {
+    const id = identity(device.provider, device.remoteId, session.id);
+    const value: HubSession = { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: session.title || session.last_prompt?.slice(0, 80) || '新对话', preview: session.last_prompt || '', cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
+    value.unread = session.unread ?? this.sessions.get(id)?.unread;
+    const previous = this.sessions.get(id);
+    if (previous && (Object.keys(value) as (keyof HubSession)[]).every(key => value[key] === previous[key])) return previous;
+    this.sessions.set(id, value); if (emit) this.emit(); return value;
+  }
+  activity(id: string, running: boolean, attention?: boolean) {
+    const value = this.sessions.get(id); if (!value) return;
+    if (value.isRunning === running && (attention == null || value.needsAttention === attention)) return;
+    value.isRunning = running; if (running) value.updatedAt = new Date().toISOString();
+    if (attention != null) value.needsAttention = attention; this.emit();
+  }
+  remove(id: string) { this.sessions.delete(id); this.emit(); }
+  setRead(id: string, read: boolean) { const row = this.sessions.get(id); if (row && row.unread !== !read) { row.unread = !read; this.emit(); } }
+  forget(provider: ProviderID) {
+    this.generations.set(provider, (this.generations.get(provider) || 0) + 1);
+    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); }
+    for (const s of this.sessions.values()) if (s.provider === provider) this.sessions.delete(s.id);
+    this.authBlocked.delete(provider);
+    this.accounts.set(provider, { id: provider, connected: false, authorized: false }); this.emit();
+  }
+}

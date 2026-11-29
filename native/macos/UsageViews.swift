@@ -1,0 +1,127 @@
+import SwiftUI
+
+struct QuotaWindow: Decodable, Identifiable { let id: String; let label: String; let remainingPercent: Double; let resetsAt: String? }
+struct QuotaBalance: Decodable { let label: String; let amount: String; let currency: String?; let unit: String?
+    var display: String { [currency, amount, unit].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
+}
+struct DeviceQuota: Decodable, Identifiable {
+    let id: String; let provider: String; let deviceName: String; let status: String; let windows: [QuotaWindow]; let balances: [QuotaBalance]; let source: String; let note: String?; let plan: String?; let updatedAt: String?; let error: String?
+    var lowest: QuotaWindow? { windows.min { $0.remainingPercent < $1.remainingPercent } }
+    var summary: String { lowest.map { "剩余 \(Int($0.remainingPercent.rounded()))%" } ?? balances.first?.display ?? (status == "loading" ? "获取中…" : status == "error" ? "暂不可用" : "未提供") }
+}
+struct ContextUsage: Decodable { let used: Double; let total: Double; let estimated: Bool?
+    var fraction: Double { min(1, max(0, used / max(1, total))) }
+    var percent: String { "\(Int((used / max(1, total) * 100).rounded()))%" }
+}
+struct UsageRing: View {
+    let fraction: Double?
+    var size: CGFloat = 24
+    var color: Color = .agentAccent
+    var body: some View {
+        ZStack {
+            Circle().stroke(.quaternary, lineWidth: 3)
+            if let fraction { Circle().trim(from: 0, to: min(1, max(0, fraction))).stroke(color, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90)) }
+            else { Text("—").font(.system(size: size * 0.4)).foregroundStyle(.tertiary) }
+        }.frame(width: size, height: size)
+    }
+}
+struct ContextIndicator: View {
+    let usage: ContextUsage?
+    @State private var details = false
+    var body: some View {
+        Button { details.toggle() } label: {
+            HStack(spacing: 6) { UsageRing(fraction: usage?.fraction, size: 18, color: (usage?.fraction ?? 0) > 0.85 ? .orange : .agentAccent); Text(usage?.percent ?? "—").monospacedDigit().font(.system(size: 10)).foregroundStyle(.secondary) }
+        }.buttonStyle(.plain).accessibilityLabel("上下文占用 " + (usage?.percent ?? "未知"))
+            .help("当前对话的上下文占用").popover(isPresented: $details, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("对话上下文").font(.headline)
+                    if let usage {
+                        Text("\(Int(usage.used).formatted()) / \(Int(usage.total).formatted()) tokens").monospacedDigit()
+                        Text(usage.estimated == true ? "按最近一次模型调用的输入与输出估算。" : "由当前 Agent 返回，随对话更新。").foregroundStyle(.secondary)
+                    } else { Text("当前 Agent 尚未返回上下文窗口数据。收到用量后会自动显示。").foregroundStyle(.secondary) }
+                    Text("上下文占用与账号剩余额度分别计算。").font(.caption).foregroundStyle(.tertiary)
+                }.font(.callout).padding(18).frame(width: 300, alignment: .leading)
+            }
+    }
+}
+struct SidebarQuotaView: View {
+    @EnvironmentObject var model: AppModel
+    var compact = false
+    @State private var expanded = false
+    var body: some View {
+        Button { expanded.toggle(); if expanded { model.refreshQuotas() } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 13))
+                if !compact {
+                    Text("额度").font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
+                }
+            }.foregroundStyle(.secondary).padding(.horizontal, compact ? 0 : 10).frame(width: compact ? 40 : nil, height: compact ? 38 : 32).contentShape(Rectangle())
+        }.buttonStyle(QuietButtonStyle()).accessibilityLabel("额度，点击加载设备额度").help("点击后获取设备额度")
+            .popover(isPresented: $expanded, arrowEdge: .trailing) {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack { Text("设备额度").font(.system(size: 13, weight: .semibold)); Spacer(); Button { model.refreshQuotas() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(model.loadingQuotas).help("刷新额度") }.padding(16)
+                    Divider()
+                    if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取额度，补全远程设备…").font(.system(size: 11)).foregroundStyle(.secondary) }.padding(16) }
+                    if let error = model.quotaError { Text(error).font(.caption).foregroundStyle(.orange).padding(16) }
+                    ScrollView {
+                        VStack(spacing: 18) {
+                            if model.quotas.isEmpty && !model.loadingQuotas { Text("接入设备后显示额度").foregroundStyle(.secondary).font(.callout).padding(.vertical, 15) }
+                            ForEach(model.quotas) { row in
+                                VStack(alignment: .leading, spacing: 7) {
+                                    HStack(spacing: 8) { AgentMark(provider: row.provider, size: 19); Text(row.deviceName.replacingOccurrences(of: "本机 · ", with: "")).font(.system(size: 12, weight: .medium)).lineLimit(1); Spacer(minLength: 5); if row.status == "loading" { ProgressView().controlSize(.mini) }; Text(row.summary).font(.system(size: 11)).monospacedDigit() }
+                                    if let lowest = row.lowest { ProgressView(value: lowest.remainingPercent, total: 100).tint(lowest.remainingPercent < 15 ? .orange : .agentAccent); Text(lowest.label).font(.system(size: 10)).foregroundStyle(.tertiary) }
+                                    if row.status == "error" { Text("暂未更新 · 可查看上次数据").font(.caption2).foregroundStyle(.orange) }
+                                }
+                            }
+                        }.padding(16)
+                    }.frame(maxHeight: 340)
+                    Divider()
+                    Button { expanded = false; model.settingsTab = "quota"; model.connectionsPresented = true } label: { HStack { Text("额度详情与重置时间"); Spacer(); Image(systemName: "arrow.up.right") }.font(.system(size: 12)).foregroundStyle(.secondary).padding(16).contentShape(Rectangle()) }.buttonStyle(.plain)
+                }.frame(width: 300)
+                }
+    }
+}
+struct QuotaSettingsView: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 6) { Text("账号额度与余额").font(.title2.weight(.semibold)); Text("按已接入设备显示。相同账号的额度可能共享，不合并相加。").font(.callout).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button { model.refreshQuotas() } label: { Label("刷新", systemImage: "arrow.clockwise") }.disabled(model.loadingQuotas)
+                }
+                if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取额度，补全远程设备…").foregroundStyle(.secondary) } }
+                if let error = model.quotaError { Text(error).font(.caption).foregroundStyle(.orange) }
+                if model.quotas.isEmpty && !model.loadingQuotas { ContentUnavailableView("还没有额度信息", systemImage: "chart.pie", description: Text("接入 Codex、Kimi Remote 或本机 DSH 后可查看。")) }
+                ForEach(model.quotas) { row in
+                    VStack(alignment: .leading, spacing: 15) {
+                        HStack(spacing: 10) {
+                            AgentMark(provider: row.provider, size: 30)
+                            VStack(alignment: .leading, spacing: 3) { Text(row.deviceName).font(.headline); Text(model.agentName(row.provider) + (row.plan.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary) }
+                            Spacer()
+                            if row.status == "loading" { ProgressView().controlSize(.small) }
+                            else if !model.devices.contains(where: { $0.id == row.id && $0.online }) { Text("设备离线 · 上次数据").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        ForEach(row.windows) { window in
+                            VStack(spacing: 7) {
+                                HStack { Text(window.label).font(.callout); Spacer(); Text("剩余 \(Int(window.remainingPercent.rounded()))%").font(.callout.weight(.medium)).monospacedDigit() }
+                                ProgressView(value: window.remainingPercent, total: 100).tint(window.remainingPercent < 15 ? .orange : .agentAccent)
+                                if let reset = window.resetsAt.flatMap(Self.date) { HStack { Spacer(); Text("重置于 " + reset.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) } }
+                            }
+                        }
+                        ForEach(Array(row.balances.enumerated()), id: \.offset) { _, balance in HStack { Text(balance.label).font(.callout); Spacer(); Text(balance.display).font(.title3.weight(.semibold)).monospacedDigit() } }
+                        if let error = row.error { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange); if row.updatedAt != nil { Text("以上为上次成功获取的数据。").font(.caption).foregroundStyle(.secondary) } }
+                        if let note = row.note { Text(note).font(.caption).foregroundStyle(.secondary) }
+                        if row.windows.isEmpty && row.balances.isEmpty && row.note == nil && row.error == nil { Text("当前连接没有返回账号额度。").font(.caption).foregroundStyle(.secondary) }
+                        HStack { Text(row.source); Spacer(); if let date = row.updatedAt.flatMap(Self.date) { Text(date, style: .relative); Text("前更新") } }.font(.system(size: 10)).foregroundStyle(.tertiary)
+                    }.padding(18).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 13))
+                }
+                Text("打开此页时读取，可手动刷新；后台不轮询额度。未提供数据不代表额度为零。").font(.caption).foregroundStyle(.secondary)
+            }.padding(24)
+        }.task { model.refreshQuotas() }
+    }
+    static func date(_ text: String) -> Date? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: text) ?? ISO8601DateFormatter().date(from: text) }
+}

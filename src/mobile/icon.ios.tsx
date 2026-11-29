@@ -1,0 +1,6 @@
+import { Host, Image } from '@expo/ui/swift-ui';
+import type { ComponentProps } from 'react';
+import type { IconName, IconProps } from './icon-types';
+import { usePalette } from './theme';
+const symbols: Record<IconName, NonNullable<ComponentProps<typeof Image>['systemName']>> = { back: 'chevron.left', close: 'xmark', search: 'magnifyingglass', compose: 'square.and.pencil', devices: 'desktopcomputer', chevron: 'chevron.right', down: 'chevron.down', up: 'arrow.up', more: 'ellipsis', folder: 'folder', filter: 'line.3.horizontal.decrease', pin: 'pin.fill', chat: 'bubble.left.and.bubble.right', check: 'checkmark', plus: 'plus', stop: 'stop.fill', clock: 'clock.arrow.circlepath', copy: 'doc.on.doc', quote: 'quote.bubble', bolt: 'bolt', offline: 'wifi.slash', sliders: 'slider.horizontal.3', code: 'chevron.left.forwardslash.chevron.right', target: 'scope', paperclip: 'paperclip', skill: 'sparkles', mcp: 'puzzlepiece.extension' };
+export function Icon({ name, size = 20, color }: IconProps) { const p = usePalette(); return <Host pointerEvents="none" style={{ width: size + 2, height: size + 2 }} alignment="center"><Image systemName={symbols[name]} size={size} color={color || p.secondary} /></Host>; }

@@ -1,0 +1,223 @@
+# macOS 原生界面与协议宿主
+
+版本 0.4.0，2026-11-27。Mac 使用 SwiftUI / AppKit；本文描述原生客户端。
+
+## 分层
+
+| 层 | 文件 | 职责 |
+| --- | --- | --- |
+| 原生界面 | `native/macos/ContentView.swift`、`ChatView.swift`、`ConnectionsView.swift` | 三栏导航、统一收件箱、NSTextView 输入、历史、审批、连接与新建流程 |
+| 界面状态 | `native/macos/AppModel.swift` | 筛选 / 搜索、选中会话、草稿、原生命令与错误展示 |
+| 原生能力 | `native/macos/ProtocolHost.swift`、`DeviceAuthorization.swift` | MainActor 上的 JavaScriptCore、URLSession HTTP / WSS、Keychain、浏览器授权回调 |
+| 协议编排 | `src/native/service.ts`、`platform.ts` | 进程内 RPC、订阅当前会话、合并流式事件、60 秒刷新元数据 |
+| 多设备聚合 | `src/core/hub.ts` | Provider 注册表、跨 Agent 会话身份、并发发现、增量发布、每台设备分页、离线摘要 |
+| 远程适配器 | `src/core/codex.ts`、`kimi.ts` | 已验证的厂商授权、远程目录、会话、收发及恢复逻辑 |
+| 独立设备密钥 | `modules/agent-device/ios/DeviceKeys.swift` | Mac 与 iOS 共享的 Swift Secure Enclave 实现 |
+
+应用界面由 SwiftUI / AppKit 绘制；只有 HTML / SVG 工件内容使用隔离的 WebKit 静态预览。UI 不访问协议细节。JavaScriptCore 仅执行数据和协议逻辑，所有网络由 URLSession 发起。远程 Codex/Kimi 仍直连厂商协议。本机接入按需启动官方 CLI 子进程；可选 AI 接入在应用进程内提供仅限本机的 MCP 服务。手机中转的独立功能见 relay.md。
+
+## 统一列表
+
+会话 ID 由 `(provider, deviceRemoteID, sessionRemoteID)` 组合，避免不同 Agent 或主机的 ID 相撞。设备先独立发布，再分别取第一页；单账号最多并行加载三台主机。每台设备持有独立游标，分页去重后合并到按活动时间排序的列表。
+
+Codex 账号登录、控制端注册、目标主机配对是三层独立状态。`clientId` 只代表本客户端已注册，不能作为所有设备的访问开关。每台主机通过 `GET /environments/{env_id}/clients` 的分页结果匹配本应用的 `client_id`，得到 `paired / unpaired / unknown`；只有 `paired` 才映射为 Hub 的 `access: ready`。Kimi 继续使用其账号授权模型。
+
+`client/pair` 返回的实际 `environment_id` 单独保存到加密凭据 `pairedEnvironmentIds`，不会把其他主机标记为已接入。若配对码属于不同主机，显示明确提示并按真实返回值更新，不授权原来选中的主机。配对只重建目标主机的通道，不关闭其他已连接主机。旧版未保存配对记录时，通过服务端列表恢复，不能从历史缓存、在线状态或设备名称推断配对。
+
+管理连接展示所有发现的主机及各自配对状态；侧栏、默认汇总、新建对话和在线数量只使用已接入设备。协议适配器自身也在创建 WebSocket 前拦截未配对设备，避免单靠 UI 筛选。刷新检测到撤销或核验失败时关闭对应通道并停止汇总该设备。旧版 Codex 缓存启动时先标记为待核验，不能绕过配对检查。
+
+失败主机按 1、2、4、5 分钟间隔重试，显式刷新或单设备重试可绕过等待。断开账号使在途请求失效，阻止迟到结果重新写入已清除的列表。离线设备保留摘要；选择离线缓存后，设备被发现在线时会自动尝试恢复历史订阅。
+
+最近使用的会话保留实时订阅，其余会话状态通过周期刷新更新。搜索仅针对已加载内容。界面使用“已加载”数量及“加载更多”，不将一页数据声称为所有历史。
+
+本机 Agent 的协议、实测状态与限制见下方 0.4.0 表格。
+
+## 凭据与缓存
+
+- 原生凭据：本应用 Keychain 服务 `com.daguang.agentconnect.accounts`，设备本地可访问策略。
+- Codex 私钥：本应用原有 Secure Enclave 密钥，复用本应用自己的签名访问组；不读取或复制厂商私钥。
+- 设备 / 会话摘要：`~/Library/Application Support/Agent Connect Native/conversations.json`，目录权限 0700、文件 0600；包含标题和最近提示等私密摘要，应按用户数据保护。无令牌或完整会话正文。
+- 旧版备份：`release/legacy-installed/Agent Connect.app`；旧加密凭据仍在 `~/Library/Application Support/Agent Connect/`。
+
+本机已完成一次迁移：`scripts/migrate-native.cjs` 用旧版 safeStorage 解密自己的凭据，经匿名管道交给已签名原生程序，直接写入 Keychain。没有生成明文凭据文件。仅首次升级且原生账号尚未使用时执行，避免把已轮换凭据覆盖回旧版本。
+
+## 构建与检查
+
+`scripts/build-native.mjs` 使用 esbuild 打包协议数据层，生成原生应用图标，用 `scripts/native-project.rb` 生成 Xcode 工程并进行 Release 构建。生成工程、协议 bundle、签名产物不纳入源码版本控制。
+
+```sh
+npm test
+npm run lint
+npm run typecheck
+npm run package:mac
+codesign --verify --deep --strict 'release/native/Agent Connect.app'
+```
+
+`Agent Connect.app/Contents/MacOS/Agent Connect --probe` 是只读原生协议探针，需要现有授权；验证两个 Provider 均返回实时列表，若找到早期约定的测试标记还会读取相应历史。不要与正在使用的应用同时运行，避免重复订阅和凭据刷新竞争。输出只包含数量、Provider、状态，不导出令牌或对话正文。
+
+可选 `AGENT_CONNECT_PROTOCOL_TRACE=1` 只打印协议方法、请求 ID 及结果字段名，默认关闭。用户内容和凭据不得放入日志、测试 fixture 或源码。
+
+## 0.4.0 本机接入与对话能力
+
+设备设置可逐一启用自动发现的 Codex、Kimi Code、Claude Code、Hermes、OpenClaw、DeepSeek Harness，或指定可执行文件绝对路径。启动 CLI 使用原生 `Process` 和 JSONL 管道，不经过 shell。沿用 CLI 自身的配置与凭据；本应用不复制第三方 API Key。
+
+| Agent | 接入 | 已验证的能力与限制 |
+| --- | --- | --- |
+| Codex 本机 | 官方 `app-server` JSON-RPC | 列表、历史、新任务与流式回复；Skill、图片/文本附件、Plan、Goal、模型、计划与用量事件。优先使用官方桌面应用所带的新版本 CLI。 |
+| Kimi 本机 | `kimi acp` | 列表、历史、新任务与流式回复；实际协商出的图片、文本附件、Skill、Plan。ACP 未声明 Goal，不显示 Goal。 |
+| Claude Code | 官方 stream-json 控制协议 | 会话列表与最近最多 8 MB 历史由本机 JSONL 读取；控制握手、Skill、模型列表与新任务消息往返已通过。早期测试遇到 401，随后复测已恢复；后续鉴权失败会在界面明确提示。 |
+| Hermes | `hermes-acp` | 列表、历史、新任务与流式回复已通过；本机协商出图片、Skill、模式、模型，未声明文本附件。 |
+| OpenClaw | `openclaw acp` → 配置中的 Gateway | 需要用户先启动并配置 Gateway。此次本机 Gateway 未运行，尚未验证真实消息往返。 |
+| DeepSeek Harness | `dsh --profile acp` | 配置凭据后列表、新会话及真实消息往返已通过。当前 ACP 未提供完整历史重放或附件能力，因此按协议显示历史限制，不伪装为完整桌面历史。 |
+
+远程 Kimi 的 Plan/Goal 按目标主机 OpenAPI 的 prompt 字段启用。远程 Codex 的技能、模式、模型与 Goal 分别按对应 RPC 探测结果启用。附件当前支持 PNG/JPEG/GIF/WebP 和 UTF-8 文本；每个文件 8 MB、单条总量 12 MB，暂不支持 PDF/二进制文档上传。文本附件作为明确分隔的上下文发送，界面显示文件名。
+
+最近 6 个对话保留订阅和内存快照，切回时直接显示已有内容并继续接收增量。运行中或等待审批的对话不会因切换被淘汰。Codex 按设备复用长连接，Kimi 各近期对话维持心跳订阅。对话失去配对权限时立即移除订阅。网络中断不自动重发写请求。
+
+设备描述和本机 Agent 开关存放于 `~/Library/Application Support/Agent Connect Native/preferences.json`（0600）。完整对话缓存不写入该文件。
+
+## AI 接入 / MCP
+
+设置 → AI 接入提供独立的读取与下发任务开关，默认关闭。开启后复制配置到受信任的本机 MCP 客户端。接口为 `http://127.0.0.1:47821/mcp`，Streamable HTTP JSON-RPC；只绑定 loopback，校验 Host、拒绝浏览器 Origin，所有请求需要 Bearer 密钥。密钥只保存在本应用钥匙串中，不进入 JavaScript、设置文件或日志。
+
+工具：`list_devices`、`list_conversations`、`read_conversation`、`create_task`、`get_task`。设备只返回已接入者。读取聊天不会改变 Mac 当前选中的聊天。新任务必须指定设备、该设备上的绝对项目路径、prompt、requestKey；同一应用运行期间相同 requestKey 重复调用复用结果，换参数会拒绝。失败调用也不会自动重发。应用重启后此去重记录不保留。工具执行审批仍留给用户。
+
+端到端验证命令（使用 47822 临时监听器和内存设置，不改变用户的开关）：
+
+```sh
+'release/native/Agent Connect.app/Contents/MacOS/Agent Connect' --mcp-selftest --task
+```
+
+验证未经授权的请求被拒绝、MCP 初始化/5 个工具、设备与会话读取、本机 Codex 任务提交和返回、重复请求不重复建任务。仅使用本应用自己的密钥；不打印密钥或用户对话。
+
+可隔离并行构建：`AGENT_CONNECT_BUILD_TAG=features npm run package:mac`，产物在 `release/native-features/`，避免两个构建争用 Xcode 数据库。
+
+协议依据：[Codex App Server](https://github.com/openai/codex/tree/main/codex-rs/app-server)、[ACP](https://agentclientprotocol.com/protocol/v1/initialization)、[Hermes ACP](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp)、[OpenClaw ACP](https://docs.openclaw.ai/cli/acp)、[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)、[Claude SDK 控制协议实现](https://github.com/anthropics/claude-agent-sdk-python)、[MCP HTTP](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)。Kimi REST 与 WS 以本机 2.7.3 实际返回的 OpenAPI/AsyncAPI 为依据。
+
+ACP 的 Skill 选择器展示 Agent 发布的 available_commands（包含技能和斜杠命令）；Claude 展示官方初始化返回的 commands。Codex/Kimi Remote 使用各自的 skills/list / skills 接口。
+
+## 新建对话与独立 AI 模型
+
+侧栏顶部的新建按钮或 ⌘N 打开主内容区的空白对话页，不再弹出新建窗口。输入框下方通过菜单选择具体 Agent 设备，通过小型项目浮层选择最近项目或输入绝对路径；本机设备还可选择文件夹。点击发送才创建会话并发送首条消息，失败时保留提示和可重试状态。顶部不再单独保留新建工具栏。
+
+设置 → AI 模型可以配置多个 OpenAI 兼容 Chat Completions 接口，填写名称、API 地址、模型和可选密钥；地址可以是服务根路径、`/v1` 或完整 `/chat/completions` 路径。远程地址要求 HTTPS，HTTP 仅允许 loopback；请求不跟随重定向。配置和密钥只保存于本应用 Keychain 的 `ai-models` 项，不复用其他 Agent 的凭据。
+
+新建页选择 AI 模型后可以直接对话，也可以调度已接入设备。模型可按需查询设备、已知项目、相关会话，创建任务并读取进度；任务卡片可打开实际 Agent 会话。选定项目时，任务必须使用该路径及对应设备。相同一轮内相同任务参数使用稳定 requestKey，避免模型重复调用造成重复下发；停止调度不会取消已经提交的 Agent 任务。此进程内功能不需要打开 MCP，也不改变 MCP 或手机中转的权限。
+
+独立 AI 对话（含调用结果）保存于 `~/Library/Application Support/Agent Connect Native/ai-conversations.json`，目录 0700、文件 0600；无法解码时保留原文件并暂停写入。模型会收到本对话内容及按需读取的设备信息。接口支持流式文本、function tools、普通 JSON 返回、取消和错误提示。上下文上限由配置填写；仅当接口返回实际 usage 时显示占用，未知时不猜测。
+
+`NewConversationView.swift` 管理新建页，`DirectAIClient.swift` 管理 HTTP/SSE，`DirectAIStore.swift` 管理对话与任务循环，`DirectAIViews.swift` 提供配置及原生聊天界面。协议参考：[OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat)。
+
+隔离验收：先运行 `AGENT_CONNECT_BUILD_TAG=features npm run package:mac`，再运行 `node scripts/direct-ai-smoke.mjs`。该脚本只访问临时 loopback fixture，使用内存配置和模拟设备；验证流式工具参数拼接、查询与下发、重复任务键、选定项目约束、JSON 返回、取消及鉴权错误处理，不读取用户密钥或提交真实 Agent 任务。真实 AI 服务需在设置中配置后单独验证。
+
+
+## 额度、上下文与工件
+
+侧栏左下角默认只显示一行当前设备的额度摘要，点击弹出逐设备概览，浮层底部可进入独立的「设置 → 额度」。5 分钟缓存、并发请求去重，手动刷新可跳过缓存。刷新失败保留上次成功数据并标明失败，未返回数据时显示未知，不合并同账号的多个设备额度。
+
+- Codex Remote / 本机：`account/rateLimits/read`，显示主/次窗口剩余百分比、重置时间及接口提供的额外额度；逐主机配对要求不变。
+- Kimi Remote：主机的 `/api/v1/oauth/usage`，支持 5 小时、7 天、月度窗口和额外用量钱包，以实际返回字段为准。
+- 本机 DSH：通过其已配置的 DeepSeek 官方凭据调用 `GET https://api.deepseek.com/user/balance`。密钥只在原生内存中使用，不进入 JS、设置或日志，不跟随重定向。此数值是本机 DSH 对应的 API 账号余额，不能当作其他远程 DSH 主机的余额。
+
+每个对话的输入框旁有上下文圆环，点击显示 token 数与上限。Kimi 使用 context 事件，ACP 使用 `usage_update.used/size`，Codex 使用最近一次 `last.totalTokens/modelContextWindow`，不使用累计 total；Claude 使用最近一条 assistant usage 加上 result modelUsage 返回的 contextWindow，标为估算。没有返回窗口上限时显示「—」，不猜测模型容量。
+
+消息中的代码块支持复制和预览；文件链接、Codex 文件变更显示工件卡片，对话顶部汇总文件工件。支持 HTML、SVG、图片、PDF、UTF-8 文本与代码。预览按点击加载，最多 8 MB，文本视图最多展示前 300,000 字符，可复制/另存为。远程文件从其设备协议读取，本机文件验证工作目录及真实路径；不会把远程路径交给本机文件系统。工作目录以外的文件暂不预览。
+
+HTML/SVG 使用无持久化 WebKit，禁用 JavaScript、外部资源、表单提交与页面导航；交互型应用需在正常开发预览环境运行。应用 UI 本身仍为原生。
+
+界面细化：侧栏使用低对比度选中态，Agent / 设备分组可折叠且记住状态；会话按今天、昨天、过去 7 天、更早分组。聊天正文使用原生标题、列表、引用与横向滚动表格，连续思考/工具记录默认折叠，Codex 浏览器完成指令归入执行记录。输入框随内容增高（48–160 pt），能力控件与上下文圆环位于底部，已选 Skill / Goal 显示为可移除标签。打开工件暂时收起导航，切换到聊天和工件双栏，可专注预览、查看源码、切换窄屏；关闭后回到原有会话列表与选中状态。
+
+本轮原生 UI 验收：检查 Kimi 已有对话的工件双栏、源码、窄屏、专注模式与关闭恢复；检查额度浮层及设置额度页、设备分组折叠、多行草稿增高与清空；检查 Codex 已有对话的工具记录展开和上下文圆环。布局检查未发送新消息。Release 构建、签名验证、lint 与 typecheck 通过。
+
+`--experience-probe` 读取已授权设备的额度，验证测试工件读取和上下文事件；只输出状态和数量，不输出令牌、余额数值或用户聊天正文。与普通客户端错开运行，避免刷新凭据竞争。
+
+
+2026-11-27 增量验收：46 项 TypeScript 测试、lint、typecheck、原生 Release 构建及签名校验通过。真实读取两台已配对 Codex 的额度、Kimi 的三个额度窗口及本机 DSH 官方余额；Codex/Kimi 远程测试文件读取通过。原生 UI 实测 Kimi/DSH 的上下文圆环、Codex 活跃对话的用量更新、独立额度页及刷新恢复；Kimi Remote 消息中的 HTML/SVG/PNG/PDF 文件卡片和 HTML 代码块均成功预览。HTML/SVG 为静态内容，PNG 适应窗口，PDF 使用 PDFKit。
+
+Codex 的轻量恢复不保证重放旧对话的用量；未返回用量的闲置会话显示未知，收到后续用量事件后自动补齐。保留最近对话的订阅与上下文数据，不为获取比例而强制加载全部历史。非常大的对话首次同步仍可能受目标主机响应速度影响。
+
+## 会话管理与主 Agent 调度（2026-11-27）
+
+导航保留全部与进行中，不再使用打开后会消失的待处理筛选。未读和待处理状态仍显示在列表行中；右键支持本工具内置顶，保存到本机偏好，置顶分组排在日期分组之前。Codex 使用 `thread/readState/update` 和已看到列表中的 `expectedRevision` 同步官方已读状态；冲突不自动重试。其他 Agent 未提供读回执时，本工具保存自己的阅读位置，不声称已同步到官方客户端。
+
+会话右键菜单始终可复制 Session ID、项目路径和标记未读，其余操作按设备能力展示。Codex 接入 archive/delete/fork/name 接口，Fork 设置 `deferGoalContinuation`，避免复制后自动续跑 Goal。Kimi 从主机 OpenAPI 探测动作，并兼容 2.7/2.8 的 Fork 漏报：安装包内原生动作分发器以及远程 2.8.1 实测都支持 `POST /api/v1/sessions/{session_id}:fork`。模型列表失败不会再遮蔽管理动作，手动重新读取会清除能力缓存。Kimi 仍未提供已读回执。Claude Code 接入官方 `<project>/<session>/archived.json` 归档标记（根据已安装 2.1.332 校验），之后新的用户提示会解除归档；删除把会话记录和附属数据一起移到 macOS 废纸篓，失败时回滚，项目文件不受影响。ACP 只有声明对应 sessionCapabilities 才显示操作。删除经过用户确认，运行中对话先停止再管理。本应用独立 AI 对话支持重命名、归档、删除与复制，归档可在 AI 模型设置里恢复。
+
+设备栏将全部本机 Agent 收在“本机”，远程按设备名称归组。设置中的“归属设备名称”可显式合并同一物理设备的不同服务连接，仅影响呈现与筛选，不合并厂商凭据或逐设备配对权限。本机已发现 CLI 默认接入（OpenClaw 除外）；此前关闭的 CLI 也可以直接从新建页选择并启用，无需本应用再做一轮 OAuth，仍使用 CLI 自身已配置的账号。执行工具的权限策略保持由 Agent 与用户控制。
+
+新建页和聊天输入框提供模型选择。ACP 同时兼容旧 models 和新 configOptions，包含分组模型与 session/set_config_option。新建工作区在小型项目浮层输入绝对路径；本机创建目录，Codex Remote 调用 fs/createDirectory，Kimi Remote 调用 fs:mkdir 并注册 workspace。工作区指该设备上的项目目录，不隐式创建 Git worktree。
+
+新建页可以选择支持的本机 Agent 作为主 Agent。客户端将自己的 MCP 配置交给新会话：Codex 的线程配置、Claude 的 --mcp-config、ACP 的 session/new.mcpServers（要求 HTTP 能力）。内部 MCP 只在本机 47823 监听，使用进程生命周期内的随机密钥，独立于对外 MCP 开关；重启恢复时重新生成密钥。主 Agent 可查设备/项目/会话并下发带 requestKey 的任务，任务执行和审批仍在目标 Agent。本机 MCP 无法直接被远程主机访问，因此远程连接暂不提供主 Agent 开关。
+
+为减少卡顿，本机历史文件扫描在后台执行，ACP/Claude 流式快照合并为每 100 ms 一次，长工具记录每次只渲染 12,000 字符且可继续加载/复制全文，原生 RPC 设置超时反馈。上述优化不等同于保证所有目标 Agent 都不会挂起；工具执行时间仍取决于目标进程。
+
+本轮实测：50 项 TypeScript 测试通过；本机 Kimi 主 Agent 在新建的测试工作区中成功调用注入的 `agent-connect.list_devices` 并返回 `MCP_LEAD_OK`，没有派发其他任务或修改项目文件。真实目录探测返回 Kimi 16、Codex 10、Hermes 68、DSH 4、Claude 6 个可选模型。两台 Codex 中一台返回读回执，另一台没有返回；只有前者可同步官方已读。Kimi 本机某个既有会话加载返回 Internal error，新建会话及 MCP 调用正常，界面保留错误反馈与重新读取入口。内部 MCP 鉴权路由、AI 流式请求、工具参数、去重、取消和 JSON 回退另由 loopback fixture 验证。
+
+真实管理验收另外创建了独立 Kimi 测试工作区与空会话，完成远程 mkdir/workspace 注册、重命名、读取标题确认与归档。Codex 在既有验收会话中完成未读 → 已读回执更新，并恢复初始阅读状态；未删除用户对话。结果记录在 `build/research/management-actions.json`。新建页与聊天页的模型菜单均使用平铺选项，不再由 Picker 自动生成第二级菜单。
+
+原生界面验收：两处模型菜单一次展开全部选项，Codex 右键管理动作与删除确认正常；测试会话标未读后进入待处理，打开后退出待处理。项目浮层能内联展开新建工作区表单。分栏改用显式控制 safeAreaRegions 的 AppKit hosting views，去掉重复的 32 pt 标题栏留白，并检查新建页、工件并排/专注模式及关闭恢复。启动默认显示全部设备的会话列表；CLI 模型发现等待非缓存的会话列表，避免启动时误将模型读空。
+
+## 紧凑导航与管理校正（2026-11-28）
+
+双栏模式的图标栏从 76 pt 缩至 52 pt，完整侧栏默认宽度从 212 pt 缩至 192 pt。搜索入口和 ⌘F 在侧栏打开搜索浮层；列表标题直接展开全部、进行中、Agent、本机、远程设备的平铺选项。列表行只显示单行标题、工作区、设备和 Agent 图标，不显示消息摘要。置顶保存在本工具内，不声称同步到各 Agent 原生客户端。
+
+验收：72 项 TypeScript 测试及 lint、typecheck 通过；Swift 隔离目录测试覆盖官方归档格式、后续用户消息解除归档、工具结果不解除归档、废纸篓打包、失败回滚及符号链接拒绝。原生 UI 已验证 52 pt 侧栏、范围下拉切换远程设备、侧栏搜索过滤、置顶分组、Claude 归档和删除菜单。Kimi 2.8.1 真实临时会话的重命名、Fork、归档和删除通过，两条测试会话均清理，不读取用户会话消息进行探测。
+
+真实 Kimi 生命周期检查：运行构建产物 `Agent Connect --management-probe --lifecycle`。它只操作自己新建的空会话，在现有工作区中创建后 Fork、归档并清理，输出接口版本和结果，不发送模型提示。不要与普通客户端并行运行，以免凭据刷新竞争。
+
+## Token 靶场（2026-11-28）
+
+统计页弹匣下增加“进入靶场”。使用原生 SpriteKit 渲染，浅色为奶油白、珊瑚橙与紫色，暗夜为荧光绿与青色。45 秒移动靶挑战支持鼠标瞄准、按住连射、空格开火、左右方向键选择目标、R 换弹；每匣 40 发，自动换弹，连击最高 5 倍，显示弹痕、粒子、命中分数与回合成绩，并保存最高分。每发按当前统计范围的 25K Token 换算；不足一发时提供 40 发练习弹。每局独立计算虚拟弹药，不写入用量记录或真实额度。
+
+关闭、暂停、切出应用和最小化时停止游戏更新与连射；打开靶场时暂停背后仪表动画。系统减少动态效果设置下靶子固定并减少粒子。移除会话/模型菜单的手动重载入口，以及统计页读取耗时和底部协议摘要提示。
+
+`swiftc native/macos/TokenRangeState.swift tests/token-range.swift -o build/token-range-test && build/token-range-test` 验证弹药守恒、连击得分、射速、自动/手动换弹、暂停、回合超时及练习弹。原生界面实测键盘连射 41 次并触发自动换弹、鼠标脱靶重置连击、暂停恢复、45 秒结算；浅色与暗夜均已检查。
+
+## 聊天、分组和调度记录（2026-11-28）
+
+现有 Agent 对话使用紧凑原生输入框：附件、Skill、MCP、模型与权限按主机能力显示，模型菜单平铺。输入 `/` 可搜索命令、Skill 和模型；支持上下键、Enter、Tab 与 Escape。空草稿按上键找回此前提问，下键恢复；编辑过的草稿不会被历史覆盖。右上角“我的提问”与 ⇧⌘F 搜索已加载的消息，点击定位并高亮，也能引用或放回输入框。读取更早消息仍需用户主动操作。Markdown 围栏代码支持未闭合的流式输出，长代码和长提问可折叠。
+
+会话列表顶部小按钮切换合并、设备、项目分组；项目以完整路径区分，置顶始终优先。支持创建、改名、移除自定义分组以及右键将同一对话加入多个分组；删除分组不删除对话。分组与显示方式保存在本机。
+
+调度任务在发往目标 Agent 前持久化，记录来源对话、设备、Agent、工作区、任务、选择原因及结果。Direct AI 和注入内部 MCP 的本机主 Agent 都使用可信来源标记；内部 MCP 为每个主会话分配独立凭据，工具参数不能伪造来源。聊天页“调度”可查看当前对话派发记录、刷新进度、打开执行对话。进程重启后未确认完成的任务标为待确认，不能自动重发。此处建立的是可追踪的任务派发机制，尚不是完整的依赖图编排器。既有任务不回溯推断来源。
+
+MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent Connect 调度 MCP 的本机主会话。远程主机不能访问本机回环地址，不显示无法生效的安装按钮。权限选项调用各 Agent 自己的权限字段，不改变沙箱访问范围。
+
+## 后台连接与三天 SQLite 缓存（2026-11-28）
+
+远程 Codex、Kimi 的设备事件订阅独立于选中对话，启动后在后台保持。进行中和等待处理的会话全部保留订阅，不受空闲会话缓存数量限制；额外预热少量最近使用的远程会话。闲置会话连接池为 12 个，当前查看、运行中和待审批会话不淘汰。原生菜单跟踪期间心跳计时继续运行，切回应用或 Mac 唤醒会检查连接并恢复同步；不自动重放消息或工具调用。
+
+`~/Library/Application Support/Agent Connect Native/conversations.sqlite` 使用 SQLite WAL 保存实际打开/连接过的会话快照。读写在独立 actor 中执行，流式写入合并为每秒最多一次/会话。按最后打开或连接时间滚动保留三天，启动和维护时清理过期项；数据库权限为 0600。打开时先发布缓存，再同步服务端快照，缓存不能使发送按钮提前可用，旧审批不从缓存恢复。归档、删除和退出账号时清理对应缓存。不会为了填充缓存遍历未打开的历史。
+
+远程 Codex 的长对话实测返回约 20 MB、197 段数据，超过旧实现的 16 MB 重组上限，导致断线后反复初始化。重组上限改为有界的 64 MB，并使用分块 UTF-8 解码避免构造数千万个中间字符串。独立测试覆盖超过 16 MB 的真实格式分段、中文/emoji、非法 UTF-8 和消息不重放。
+
+新增 SQLite 测试验证重开持久化、设备隔离、滚动三天清理、权威空快照覆盖和删除；后台连接测试验证无需选中会话即可订阅、重复发现不重连、撤销后停止、所有进行中任务保留以及缓存不会覆盖更新的服务端数据。调度 loopback fixture 验证来源隔离、稳定任务键、流式请求、取消和非流式兼容。
+
+后续性能定位发现，长会话首屏即使缩为 6 轮仍有约 7.4 MB 原始数据，JavaScriptCore 字节循环解码约 15 秒。macOS 改为 `CodexPayload` 在 Foundation 中校验、拼接 base64 分段并解码 UTF-8；保留 TypeScript 实现供其他运行环境使用。原生桥测试解码 7.83 MB（含中文、emoji 和跨分段字符）用时 934 ms，并验证错误长度、非法 base64/UTF-8 和超限拒绝。首屏请求最近 6 轮，更早消息以 8 轮分页读取。
+
+最终 Release 实测：m1 的 7,467,656 字节响应在最后一段到齐后 139 ms 完成解码与 JSON 解析，本次没有重连；两台 Codex 与远程 Kimi 设备通道都为已连接。原生 UI 重启后，Codex 在“正在连接”时已经显示 SQLite 缓存中的消息，随后进入“已连接”并出现最新内容；Codex → Kimi → Codex 切换两次均直接显示已连接。自定义分组的创建、会话加入（计数 1）、按设备/项目显示、移除分组保留对话已验收，临时分组已清理。最终 lint、typecheck、81 项 TypeScript 测试、Swift SQLite/导航/解码检查及调度 loopback 测试通过。签名验证通过，新版安装并运行在 `~/Applications/Agent Connect.app`。
+
+## 请求治理、改动面板与本机终端（2026-11-29）
+
+- 请求治理（`src/core/request-governor.ts`）：失败分为可重试、限流、致命三类。配对失效、未配对、登录过期、401/403 等致命错误会挂起该主机的所有订阅，不再自动重连，直到用户手动刷新、重试设备、强制重连、配对、登录或验证。可重试错误由同一主机的全部订阅共用一个半抖动指数退避窗口（上限 2 分钟），同一窗口内的多次失败只计一次。HTTP 429 遵守 `Retry-After`（原生 HTTP 透传该头，范围 1 秒–15 分钟）。账号设备目录因致命错误失败后，60 秒定时刷新跳过该账号，`refresh(force)` 或用户操作解除。写操作从不自动重放。`pool.ready` 改为由订阅事件驱动，不再轮询。
+- 同一 ChatGPT 账号重新登录（本机账号或设备授权）会保留本客户端的设备密钥、注册和逐台配对；换成其他账号才会清空。
+- 设备设置：Kimi 与 Codex 账号卡片在每种状态都提供主操作（连接、验证、添加主机或设备、刷新），右上角菜单提供重新验证、切换账号、断开。
+- 对话缓存（`ConversationCache.swift`）：运行中的对话每 15 秒最多写一次快照，一轮结束后 1 秒内写入，退出应用时再写一次；会话摘要 `conversations.json` 至多每 10 秒写一次。相同快照不重复写入，打开时间戳更新有节流，过期清理至多每 10 分钟一次，读取时过滤过期行。`secure_delete` 只在显式删除时开启，WAL 上限 4 MB。
+- 统计存储迁移到 `token-usage-v1.sqlite`（`TokenStore.swift`），只写变化和删除的行；旧 JSON 首次导入后改名为 `.migrated-backup` 保留。
+- 改动面板也收录其他 Agent 的文件编辑：Claude 的 Edit / MultiEdit / Write、ACP 工具调用中的 `diff` 内容（旧文本 / 新文本）、Kimi Remote 的 Write / Edit 参数，由按行比对生成 diff。ACP 声明 `fs.readTextFile`，只读取当前会话项目目录内 4 MB 以内的 UTF-8 文本（解析符号链接后校验路径），不开放写入。
+- Codex 改动：订阅 `turn/diff/updated`，按轮次保存统一 diff；标题栏「改动」面板提供本轮、全部和工作区（`gitDiffToRemote`，按需读取，缓存 2 分钟，本轮结束或 diff 更新时失效）三种视图。`/` 命令可启动代码审查（`review/start`：未提交改动、基准分支、commit 或自定义要求，可放到新对话），运行中 ⌘↩ 追加指令（`turn/steer`，以 `expectedTurnId` 为前置条件），回退上一轮（`thread/rollback`，只改对话历史，不撤销文件）。主机回报未知方法后，本次连接内隐藏对应入口。
+- 本机终端：使用 SwiftTerm（MIT，1.99.x）与原生 PTY，只在本机运行，不经过 MCP 或手机中转。全局终端支持多标签，从主目录启动（⌃` 或侧栏入口）；本机对话的标题栏「终端」在项目目录打开，切换对话时进程保留。退出应用时结束全部 shell；同时运行上限 12 个。SwiftTerm 带有 SwiftPM 构建插件，构建脚本因此传入 `-skipPackagePluginValidation`。
+
+验证：119 项 TypeScript 测试、typecheck；Swift 独立测试 `tests/conversation-cache.swift`、`tests/token-store.swift`、`tests/diff-model.swift`、`tests/local-shell.swift` 及原有测试；`Agent Connect --desktop-selftest`、`--statistics-selftest`、`--shell-selftest`（在临时目录真实启动 PTY，校验工作目录与输出）。
+
+安装实测（2026-11-29，已登录账号、8 台设备、176 条会话、2 个运行中会话，空闲 120 秒）：CPU 1.17 秒（约 1%），常驻内存约 135 MB；对话缓存 WAL 与统计 WAL 零写入，会话摘要写入 4 次。统计迁移导入 31,568 条记录，文件指纹、检查点与会话模型数量与原 JSON 一致。
+
+### 跟手与界面（2026-11-29）
+
+- 当前对话的状态（消息、运行状态、连接、计划、diff、草稿等）移到独立的 `ConversationState`；`AppModel` 只保留转发属性。流式输出和输入时只刷新对话区，侧栏与会话列表不再重算。滚动使用原生底部锚点，流式跟随每 50 ms 至多一次。
+- 对话标题栏只保留状态、刷新、检查器开关（⌥⌘I）和查找。检查器停靠在右侧，包含改动 / 终端（仅本机对话）/ 工件 / 调度四个页签，实色背景，宽度 340–760 可调，开关状态会保存。
+- `DesignSystem.swift` 统一间距、圆角、字号与面板色；正文区最小字号 10 pt（统计页动画场景除外）。
+- 审批卡片显示工具名、命令或改动预览（等宽、可展开）；对话首次加载显示骨架；提示信息 6 秒后自动消失。
+- 请求计数接入 HTTP 出口，单主机每分钟超过 120 次会提示一次；`requestStats` 返回当前分钟计数。App 激活或 Mac 唤醒时缩短可重试的等待。
+
+安装实测（已登录账号，空闲 120 秒）：CPU 0.94 秒（约 0.8%），物理内存 205 MB（峰值 253 MB）；对话缓存与统计 WAL 零写入，会话摘要写入 4 次。
+

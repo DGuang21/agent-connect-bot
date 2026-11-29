@@ -1,13 +1,15 @@
 {
   "expo": {
-    "name": "agent-connect-client",
+    "name": "Agent Connect",
     "slug": "agent-connect-client",
-    "version": "1.0.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.daguang.agentconnect",
+      "appleTeamId": "8G3A932HJG"
     },
     "android": {
       "adaptiveIcon": {
@@ -20,6 +22,13 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-router",
+      ["expo-camera", { "cameraPermission": "允许 Agent Connect 使用相机扫描 Mac 的配对二维码", "recordAudioAndroid": false, "barcodeScannerEnabled": true }],
+      "./plugins/with-relay-development.cjs"
+    ],
+    "scheme": "agent-connect"
   }
 }

@@ -1,0 +1,572 @@
+import { codexQuota } from './quota';
+import { codexConsumerUsageURL, consumerUsageRequest, parseConsumerUsage } from './codex-account-usage';
+import { codexUsageQuery, codexUsageSplit, codexUsageError, parseCodexUsage, CodexUsageDetails, type CodexUsageRow } from './codex-usage';
+import { checkedArtifact } from './artifacts';
+import { CodexRemoteStream, base64, type CodexSocketIO, type Enrollment, type KeyIdentity } from './codex-stream';
+import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
+import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
+import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
+import type { AppStream } from './stdio';
+import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from './agent';
+export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
+export type CodexIO = CodexSocketIO & {
+  readDesktopLogin?(): Promise<CodexCredentials>; request: Runtime['request']; load(): Promise<CodexCredentials | null>; save(value: CodexCredentials | null): Promise<void>;
+  createKey(): Promise<KeyIdentity>; getKey(id: string): Promise<KeyIdentity>; deleteKey(id: string): Promise<void>;
+  trace?(event: string, data: Record<string, string | number | boolean>): void; authorize(url: string, state: string): Promise<string>; randomSecret(): string;
+};
+const AUTH = 'https://auth.openai.com';
+const BASE = 'https://chatgpt.com/backend-api/wham/remote/control';
+const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+export function codexSession(thread: any): Session {
+  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
+}
+export function codexItem(item: any): Item {
+  const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex' };
+  if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) => c.text || (c.type === 'image' ? '[图片]' : '')).join('\n') };
+  if (item.type === 'agentMessage' || item.type === 'plan') return { ...base, type: item.type === 'plan' ? 'plan' : 'assistant_message', text: item.text || '', ...(item.phase ? { phase: item.phase } : {}) };
+  if (item.type === 'reasoning') return { ...base, type: 'reasoning', text: [...(item.summary || []), ...(item.content || [])].join('\n') };
+  if (item.type === 'commandExecution') return { ...base, type: 'tool_call', name: '终端', input_text: item.command, output: item.aggregatedOutput || '' };
+  if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: (item.changes || []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n') };
+  if (item.type === 'collabAgentToolCall') return { ...base, type: 'subagent', name: item.tool || '协作 Agent', input_text: item.prompt || '', output: JSON.stringify(item.agentsStates || item.receiverThreadIds || {}, null, 2) };
+  return { ...base, type: 'tool_call', name: item.tool || item.name || item.type, input_text: JSON.stringify(item.arguments ?? item.input ?? {}), output: typeof item.result === 'string' ? item.result : item.result ? JSON.stringify(item.result) : '' };
+}
+export function codexTurn(turn: any, index: number): Turn { return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), items: (turn.items || []).map(codexItem) }; }
+export class CodexClient {
+  private credentials: CodexCredentials | null = null;
+  private refresh?: Promise<void>; private remoteRefresh?: Promise<Enrollment>; private enrollmentTask?: Promise<void>;
+  private connections = new Map<string, Promise<AppStream>>();
+  private liveStreams = new Set<AppStream>();
+  private connectionGeneration = 0;
+  private freshThreads = new Map<string, AppStream>();
+  private historyCursors = new Map<string, string>();
+  private threadModels = new Map<string, string>();
+  private activeTurns = new Map<string, string>();
+  private approvals = new Map<string, { stream: AppStream; id: string | number; method: string; params: any }>();
+  private generation = 0;
+  private deviceAccess = new Map<string, Device['pairing']>();
+  private usageDetails = new CodexUsageDetails();
+  private gates = new HostGates();
+  // Explicit user actions (refresh, retry, reconnect, pair, login) re-arm hosts.
+  resetConnections(device?: string) { this.gates.reset(device); }
+  // App activation/wake: shorten long retryable waits so hosts recover promptly.
+  nudgeConnections() { this.gates.nudge(); }
+  private consumerUsageCache = new Map<string, { until: number; result: ReturnType<typeof parseConsumerUsage> }>();
+  constructor(private io: CodexIO, private local?: { available(): Promise<boolean>; connect(): Promise<AppStream> }) {}
+  // Re-authenticating the same ChatGPT account keeps this client's device key,
+  // enrollment and per-host pairings; switching accounts starts clean.
+  private async replaceLogin(next: CodexCredentials) {
+    const previous = this.credentials ?? await this.io.load().catch(() => null);
+    const same = !!previous && sameCodexAccount(previous.accessToken, next.accessToken);
+    if (!same) await this.logout(); else { this.generation++; this.suspend(); }
+    const { key, clientId, accountUserId, enrollment, pairedEnvironmentIds } = same ? previous! : {} as Partial<CodexCredentials>;
+    this.credentials = { ...next, ...(same ? { key, clientId, accountUserId, enrollment, pairedEnvironmentIds } : {}) };
+    if (same) { this.deviceAccess.clear(); for (const id of pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired'); }
+    await this.io.save(this.credentials);
+  }
+  async useDesktopLogin() { if (!this.io.readDesktopLogin) throw new Error('请使用设备授权登录'); await this.replaceLogin(await this.io.readDesktopLogin()); }
+  async restore() {
+    if (this.local) return this.local.available();
+    this.credentials = await this.io.load(); this.deviceAccess.clear();
+    for (const id of this.credentials?.pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired');
+    return !!this.credentials;
+  }
+  suspend() { this.unsupported.clear(); this.connectionGeneration++; for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
+  wake() { for (const stream of this.liveStreams) if (stream instanceof CodexRemoteStream) stream.wake(); }
+  async logout() { this.generation++; this.suspend(); this.approvals.clear(); this.deviceAccess.clear(); this.usageDetails.clear(); this.consumerUsageCache.clear(); this.credentials = null; await this.io.save(null); }
+  private async json(url: string, body?: unknown, headers: Record<string, string> = {}) {
+    const response = await this.io.request(url, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    this.io.trace?.('http', { path: new URL(url).pathname, status: response.status });
+    if (response.status === 429) throw new RateLimitError('Codex 请求过于频繁，请稍后再试', retryAfterMs(response.retryAfter));
+    let data: any; try { data = JSON.parse(response.text); } catch { throw new Error(`Codex 服务响应异常（${response.status}）`); }
+    return { status: response.status, data };
+  }
+  private async acceptTokens(data: any) {
+    if (!data.access_token || !data.refresh_token) throw new Error('Codex 登录响应缺少凭据');
+    await this.replaceLogin({ accessToken: data.access_token, refreshToken: data.refresh_token, expiresAt: claims(data.access_token).exp * 1000 });
+  }
+  async beginLogin() {
+    const { status, data } = await this.json(AUTH + '/api/accounts/deviceauth/usercode', { client_id: CLIENT_ID });
+    if (status !== 200 || !data.device_auth_id) throw new Error('无法开始 Codex 登录，请确认账号允许设备授权');
+    return { ...data, user_code: data.user_code || data.usercode, verification_uri: AUTH + '/codex/device', verification_uri_complete: AUTH + '/codex/device', deadline: Date.now() + 900000, interval: Number(data.interval) || 5 };
+  }
+  async pollLogin(flow: any): Promise<'pending' | 'success'> {
+    if (Date.now() > flow.deadline) throw new Error('Codex 授权码已过期');
+    const generation = this.generation;
+    const { status, data } = await this.json(AUTH + '/api/accounts/deviceauth/token', { device_auth_id: flow.device_auth_id, user_code: flow.user_code });
+    if ([403, 404].includes(status)) return 'pending';
+    if (status !== 200) throw new Error('Codex 设备授权失败');
+    const token = await this.json(AUTH + '/oauth/token', { grant_type: 'authorization_code', client_id: CLIENT_ID, code: data.authorization_code, code_verifier: data.code_verifier, redirect_uri: AUTH + '/deviceauth/callback' });
+    if (generation !== this.generation) throw new Error('登录已取消');
+    if (token.status !== 200) throw new Error('Codex 登录令牌交换失败');
+    await this.acceptTokens(token.data); return 'success';
+  }
+  private async authHeaders(force = false): Promise<Record<string, string>> {
+    if (!this.credentials) throw new Error('请先登录 Codex');
+    if (force || this.credentials.expiresAt < Date.now() + 60000) {
+      if (!this.refresh) this.refresh = (async () => {
+        const generation = this.generation, previous = this.credentials!;
+        if (previous.source === 'desktop') {
+          const latest = await this.io.readDesktopLogin?.();
+          if (!latest || latest.expiresAt < Date.now() + 30000 || identityOf(latest.accessToken).chatgpt_account_id !== identityOf(previous.accessToken).chatgpt_account_id) throw new Error('请先在 Codex 桌面端重新登录');
+          if (generation !== this.generation) throw new Error('登录状态已改变');
+          this.credentials = { ...previous, ...latest }; await this.io.save(this.credentials); return;
+        }
+        const { status, data } = await this.json(AUTH + '/oauth/token', { grant_type: 'refresh_token', refresh_token: previous.refreshToken, client_id: CLIENT_ID });
+        if (generation !== this.generation) throw new Error('登录状态已改变');
+        if (status !== 200) throw new Error('Codex 登录已过期，请重新登录');
+        this.credentials = { ...previous, accessToken: data.access_token, refreshToken: data.refresh_token || previous.refreshToken, expiresAt: claims(data.access_token).exp * 1000 };
+        await this.io.save(this.credentials);
+      })().finally(() => { this.refresh = undefined; });
+      await this.refresh;
+    }
+    const id = identityOf(this.credentials!.accessToken);
+    return { Authorization: `Bearer ${this.credentials!.accessToken}`, 'ChatGPT-Account-Id': id.chatgpt_account_id || id.account_id, originator: 'agent_connect' };
+  }
+  private async backend(tail: string, body?: unknown) {
+    let result = await this.json(BASE + tail, body, await this.authHeaders());
+    if (result.status === 401) result = await this.json(BASE + tail, body, await this.authHeaders(true));
+    if (result.status < 200 || result.status >= 300) throw new Error(result.data.detail || result.data.error?.message || `Codex 请求失败（${result.status}）`);
+    return result.data;
+  }
+  async devices(): Promise<{ devices: Device[] }> {
+    if (this.local) return { devices: [{ device_id: 'localhost', alias: '本机 · Codex', status: await this.local.available() ? 'online' : 'offline', pairing: 'paired' }] };
+    const generation = this.generation;
+    let cursor: string | undefined, items: any[] = [];
+    do { const page = await this.backend('/environments?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')); items.push(...page.items); cursor = page.cursor; } while (cursor && items.length < 1000);
+    const clientId = this.credentials?.clientId;
+    const devices: Device[] = items.map(e => ({ device_id: e.env_id, alias: e.display_name || e.host_name || e.name || 'Codex 主机', status: e.online ? 'online' : 'offline', platform: e.os, pairing: 'unpaired' }));
+    // Account discovery and controller enrollment do not grant access to a host.
+    // Read each host's paired clients, matching this application's own client ID.
+    let at = 0;
+    if (clientId) await Promise.all(Array.from({ length: Math.min(3, devices.length) }, async () => {
+      while (at < devices.length) {
+        const device = devices[at++];
+        try {
+          let cursor: string | undefined, pages = 0;
+          do {
+            const page = await this.backend('/environments/' + encodeURIComponent(device.device_id) + '/clients?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+            if (!Array.isArray(page.items)) throw new Error('配对列表响应异常');
+            if (page.items.some((c: any) => c.client_id === clientId && (!c.enrollment_status || c.enrollment_status === 'enrolled_device_key'))) { device.pairing = 'paired'; break; }
+            cursor = page.cursor;
+            if (++pages >= 100 && cursor) throw new Error('配对列表未读取完整');
+          } while (cursor);
+        } catch { device.pairing = 'unknown'; device.pairingError = '暂时无法核验此设备的配对状态，请刷新重试'; }
+      }
+    }));
+    if (generation !== this.generation || clientId !== this.credentials?.clientId) throw new Error('登录状态已改变');
+    for (const device of devices) {
+      this.deviceAccess.set(device.device_id, device.pairing);
+      if (device.pairing !== 'paired') this.closeDevice(device.device_id);
+    }
+    const found = new Set(devices.map(d => d.device_id));
+    for (const id of this.deviceAccess.keys()) if (!found.has(id)) { this.deviceAccess.delete(id); this.closeDevice(id); }
+    if (this.credentials && clientId) {
+      const pairedEnvironmentIds = devices.filter(d => d.pairing === 'paired').map(d => d.device_id).sort();
+      if (JSON.stringify(pairedEnvironmentIds) !== JSON.stringify(this.credentials.pairedEnvironmentIds)) {
+        this.credentials = { ...this.credentials, pairedEnvironmentIds }; await this.io.save(this.credentials);
+      }
+    }
+    return { devices };
+  }
+  get authorized() { return !!this.local || !!this.credentials?.clientId; }
+  async authorizeDevice() {
+    if (this.enrollmentTask) return this.enrollmentTask;
+    this.enrollmentTask = this.enroll().finally(() => { this.enrollmentTask = undefined; });
+    return this.enrollmentTask;
+  }
+  private async enrollmentProof(challenge: any, key: KeyIdentity, clientId: string, accountUserId: string, path: string) {
+    if (challenge.account_user_id !== accountUserId || challenge.client_id !== clientId || challenge.target_origin !== 'https://chatgpt.com' || challenge.target_path !== '/backend-api/codex/remote/control' + path || challenge.purpose !== 'remote_control_client_enrollment' || challenge.audience !== 'remote_control_client_enrollment' || !/^[A-Za-z0-9_-]{43,}$/.test(challenge.nonce) || challengeExpiration(challenge.challenge_expires_at) <= Date.now()) throw new Error('Codex 注册挑战不匹配或已过期，请重试');
+    const hash = await this.io.sha256(JSON.stringify({ algorithm: key.algorithm, keyId: key.keyId, protectionClass: key.protectionClass, publicKeySpkiDerBase64: key.publicKeySpkiDerBase64 }));
+    if (challenge.device_identity_hash && challenge.device_identity_hash !== hash) throw new Error('Codex 设备身份不匹配');
+    const payload = { accountUserId, audience: challenge.audience, challengeExpiresAt: challenge.challenge_expires_at, challengeId: challenge.challenge_id, clientId, deviceIdentitySha256Base64url: hash, nonce: challenge.nonce, targetOrigin: challenge.target_origin, targetPath: challenge.target_path, type: 'remoteControlClientEnrollment' };
+    const encoded = base64(JSON.stringify({ domain: 'codex-device-key-sign-payload/v1', payload }));
+    const signature = await this.io.sign(key.keyId, encoded);
+    return { challenge_token: challenge.challenge_token, key_id: key.keyId, signature_der_base64: signature.signatureDerBase64, signed_payload_base64: encoded, algorithm: signature.algorithm };
+  }
+  private async saveEnrollment(result: Enrollment, key: KeyIdentity, previous = this.credentials) {
+    if (!previous || result.client_id !== previous.clientId || result.account_user_id !== previous.accountUserId || Date.parse(result.expires_at) <= Date.now() || JSON.stringify(result.scopes) !== JSON.stringify(['remote_control_controller_websocket'])) throw new Error('Codex 注册响应不匹配');
+    const saved = { ...previous, key, enrollment: result, pendingEnrollment: undefined }; await this.io.save(saved); this.credentials = saved;
+  }
+  private async enroll() {
+    await this.authHeaders(); if (!this.credentials) throw new Error('请先登录 Codex');
+    if (this.credentials.key && this.credentials.clientId) { await this.io.getKey(this.credentials.key.keyId); await this.sessionToken(true); return; }
+    const generation = this.generation, identity = identityOf(this.credentials.accessToken);
+    let pending = this.credentials.pendingEnrollment;
+    if (pending) {
+      try { validateStepUp(pending.stepUpToken, this.credentials.accessToken); await this.io.getKey(pending.key.keyId); }
+      catch { await this.io.deleteKey(pending.key.keyId).catch(() => {}); pending = undefined; this.credentials = { ...this.credentials, pendingEnrollment: undefined }; await this.io.save(this.credentials); }
+    }
+    let phase = 'start';
+    try {
+      if (!pending) {
+        const start = await this.backend('/client/enroll/start', {}), key = await this.io.createKey(); let retained = false;
+        try {
+          if (!enrollmentAccountMatches(start.account_user_id, identity)) throw new Error('Codex 注册账号不匹配');
+          const verifier = this.io.randomSecret(), state = this.io.randomSecret(), redirect = 'http://localhost:1457/auth/callback';
+          const query = new URLSearchParams({ response_type: 'code', client_id: CLIENT_ID, redirect_uri: redirect, scope: 'codex.remote_control.enroll', code_challenge: await this.io.sha256(verifier), code_challenge_method: 'S256', state, originator: 'agent_connect', reauth: 'remote_control', max_age: '0', codex_cli_simplified_flow: 'true', allowed_workspace_id: identity.chatgpt_account_id, current_workspace_id: identity.chatgpt_account_id });
+          phase = 'browser'; this.io.trace?.('enrollment', { phase });
+          const callback = new URL(await this.io.authorize(AUTH + '/oauth/authorize?' + query, state));
+          if (callback.searchParams.get('state') !== state || !callback.searchParams.get('code')) throw new Error('Codex 验证被取消或响应不匹配');
+          phase = 'token';
+          const token = await this.json(AUTH + '/oauth/token', { grant_type: 'authorization_code', code: callback.searchParams.get('code'), code_verifier: verifier, client_id: CLIENT_ID, redirect_uri: redirect });
+          if (token.status !== 200) throw new Error(`Codex 二次验证失败（${token.status}）`);
+          phase = 'identity'; validateStepUp(token.data.access_token, this.credentials.accessToken);
+          if (generation !== this.generation) throw new Error('登录已退出');
+          pending = { key, start, stepUpToken: token.data.access_token };
+          // Kept only in encrypted credential storage. Lets a fresh authorization
+          // survive a transient enrollment/proof failure without another login.
+          this.credentials = { ...this.credentials, pendingEnrollment: pending }; await this.io.save(this.credentials); retained = true;
+        } finally { if (!retained) await this.io.deleteKey(key.keyId); }
+      }
+      if (challengeExpiration(pending.start.device_key_challenge.challenge_expires_at) < Date.now() + 10000) {
+        pending = { ...pending, start: await this.backend('/client/enroll/start', {}) };
+        if (!enrollmentAccountMatches(pending.start.account_user_id, identity)) throw new Error('Codex 注册账号不匹配');
+        this.credentials = { ...this.credentials, pendingEnrollment: pending }; await this.io.save(this.credentials);
+      }
+      const { key, start, stepUpToken } = pending;
+      phase = 'proof'; this.io.trace?.('enrollment', { phase });
+      const proof = await this.enrollmentProof(start.device_key_challenge, key, start.client_id, start.account_user_id, '/client/enroll/finish');
+      if (generation !== this.generation) throw new Error('登录已退出');
+      phase = 'finish';
+      const result = await this.backend('/client/enroll/finish', { client_id: start.client_id, step_up_token: stepUpToken, device_identity: { key_id: key.keyId, public_key_spki_der_base64: key.publicKeySpkiDerBase64, algorithm: key.algorithm, protection_class: key.protectionClass }, device_key_proof: proof });
+      phase = 'save';
+      await this.saveEnrollment(result, key, { ...this.credentials, clientId: start.client_id, accountUserId: start.account_user_id });
+      this.io.trace?.('enrollment', { phase: 'complete' });
+    } catch (error) { this.io.trace?.('enrollment_failed', { phase, message: error instanceof Error ? error.message : 'Unknown failure' }); throw error; }
+  }
+
+  private async sessionToken(force = false) {
+    const c = this.credentials;
+    if (!c?.key || !c.clientId || !c.accountUserId) throw new Error('请先在连接管理中完成 Codex 设备验证与配对');
+    if (!force && c.enrollment && Date.parse(c.enrollment.expires_at) > Date.now() + 30000) return c.enrollment;
+    if (this.remoteRefresh) return this.remoteRefresh;
+    this.remoteRefresh = this.refreshSession(c).finally(() => { this.remoteRefresh = undefined; });
+    return this.remoteRefresh;
+  }
+  private async refreshSession(c: CodexCredentials) {
+    const generation = this.generation;
+    const start = await this.backend('/client/refresh/start', { client_id: c.clientId });
+    const proof = await this.enrollmentProof(start.device_key_challenge, c.key!, c.clientId!, c.accountUserId!, '/client/refresh/finish');
+    const result = await this.backend('/client/refresh/finish', { client_id: c.clientId, device_key_proof: proof });
+    if (generation !== this.generation) throw new Error('登录状态已改变');
+    await this.saveEnrollment(result, c.key!); return result as Enrollment;
+  }
+  async pair(code: string, expectedEnvironmentId?: string) {
+    if (!this.credentials?.clientId) throw new Error('请先完成设备验证');
+    const generation = this.generation, clientId = this.credentials.clientId;
+    const text = code.trim(); let pairingCode: string | null = null;
+    if (text.includes('://')) { const url = new URL(text); if (!['chatgpt.com', 'www.chatgpt.com'].includes(url.hostname) && url.protocol !== 'codex:') throw new Error('请使用 Codex 显示的配对链接'); pairingCode = url.searchParams.get('pairing_code') || url.searchParams.get('pairingCode'); if (!pairingCode) throw new Error('链接中没有配对码'); }
+    if (!pairingCode && !/^[a-z0-9]{8}$/i.test(text.replace(/[-\s]/g, ''))) throw new Error('请输入 8 位配对码');
+    const result = await this.backend('/client/pair', { client_id: clientId, ...(pairingCode ? { pairing_code: pairingCode } : { manual_pairing_code: text.replace(/[^a-z0-9]/gi, '').toUpperCase() }) });
+    if (generation !== this.generation || clientId !== this.credentials?.clientId) throw new Error('登录状态已改变');
+    if (typeof result.environment_id !== 'string' || !result.environment_id) throw new Error('配对响应缺少目标设备，尚未加入任何主机，请刷新核验');
+    const device = result.environment_id;
+    this.credentials = { ...this.credentials!, pairedEnvironmentIds: [...new Set([...(this.credentials?.pairedEnvironmentIds || []), device])].sort() };
+    await this.io.save(this.credentials); this.deviceAccess.set(device, 'paired'); this.closeDevice(device);
+    if (expectedEnvironmentId && device !== expectedEnvironmentId) throw new Error('该配对码属于另一台主机，已按服务端返回的实际设备更新。所选主机仍需使用它自己的配对码。');
+    return result;
+  }
+  private closeDevice(device: string) { const connection = this.connections.get(device); this.connections.delete(device); void connection?.then(stream => { stream.close(); this.liveStreams.delete(stream); }).catch(() => {}); }
+  onUsage?: (device: string, frame: Frame) => void;
+  private observeUsage(device: string, stream: AppStream) {
+    const generation = this.connectionGeneration;
+    stream.subscribe(message => {
+      const p = message.params;
+      if (generation === this.connectionGeneration && message.method === 'thread/tokenUsage/updated' && typeof p?.threadId === 'string' && p.tokenUsage?.total) {
+        this.onUsage?.(device, { type: 'usage', session_id: p.threadId, usage: p.tokenUsage });
+      }
+    });
+  }
+  private async stream(device: string) {
+    this.io.trace?.('connection', { device, phase: 'requested', cached: this.connections.has(device) });
+    if (this.local) {
+      if (!this.connections.has(device)) {
+        const pending = this.local.connect().then(stream => { this.liveStreams.add(stream); this.observeUsage(device, stream); stream.subscribeClose(() => { this.liveStreams.delete(stream); this.connections.delete(device); }); return stream; }).catch(error => { this.connections.delete(device); throw error; });
+        this.connections.set(device, pending);
+      }
+      return this.connections.get(device)!;
+    }
+    if (this.deviceAccess.get(device) !== 'paired') throw new Error('这台 Codex 主机尚未完成配对，请在管理连接中单独接入');
+    let promise = this.connections.get(device);
+    if (!promise) {
+      const generation = this.connectionGeneration;
+      promise = (async () => {
+        const enrollment = await this.sessionToken(), headers = await this.authHeaders();
+        if (generation !== this.connectionGeneration) throw new Error('Codex 连接已取消');
+        // A host may drop the first initialization during reconnect. Rebuild only
+        // the transport handshake; never replay turn/start or other user writes.
+        for (let attempt = 0; ; attempt++) {
+          if (generation !== this.connectionGeneration) throw new Error('Codex 连接已取消');
+          const stream = new CodexRemoteStream(this.io, device, this.credentials!.key!, enrollment, headers);
+          this.liveStreams.add(stream); this.observeUsage(device, stream);
+          let opened = false;
+          stream.onDisconnect = error => { this.io.trace?.('connection', { device, phase: 'disconnected', message: error.message }); this.liveStreams.delete(stream); if (opened && this.connections.get(device) === promise) this.connections.delete(device); };
+          try { await stream.open(); opened = true; this.io.trace?.('connection', { device, phase: 'ready' }); return stream; }
+          catch (error) {
+            stream.close(); this.liveStreams.delete(stream);
+            if (attempt >= 1 || !(error instanceof Error) || !/initialize.*超时|Codex 连接中断|Codex 远程连接失败/.test(error.message)) throw error;
+          }
+        }
+      })().catch(error => { if (this.connections.get(device) === promise) this.connections.delete(device); throw error; });
+      this.connections.set(device, promise);
+    }
+    return promise;
+  }
+  async sessions(device: string, cursor?: string) {
+    const page = await (await this.stream(device)).rpc('thread/list', { limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}) });
+    for (const [id, state] of Object.entries(page.readStates || {})) this.readStates.set(device + ':' + id, state);
+    return { items: page.data.map((t: any) => ({ ...codexSession(t), ...(page.readStates?.[t.id] ? { unread: page.readStates[t.id].firstUnread != null } : {}) })), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+  }
+  private readStates = new Map<string, any>();
+  private dispatchConfigs = new Map<string, MCPServer[]>();
+  configureDispatch(session: string, servers: MCPServer[]) { if (!this.local) throw new Error('仅支持本机主 Agent'); this.dispatchConfigs.set(session, servers); }
+  private dispatchConfig(servers?: MCPServer[]) { return servers?.length ? { mcp_servers: Object.fromEntries(servers.map(s => [s.name, { url: s.url, http_headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) }])) } : undefined; }
+  async deviceOptions(device: string): Promise<DeviceOptions> {
+    const result = await (await this.stream(device)).rpc('model/list', {});
+    return { actions: ['archive', 'delete', 'fork', 'rename'], models: (result.data || []).map((m: any) => ({ id: m.model || m.id, name: m.displayName || m.model })), workspace: true, dispatch: !!this.local };
+  }
+  async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
+  async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
+    const result = await (await this.stream(device)).rpc(action === 'rename' ? 'thread/name/set' : 'thread/' + action, { threadId: session, ...(action === 'rename' ? { name: value } : {}), ...(action === 'fork' ? { excludeTurns: true, deferGoalContinuation: true } : {}) });
+    if (action === 'fork') return codexSession(result.thread);
+  }
+  async setRead(device: string, session: string, read: boolean) {
+    const key = device + ':' + session, state = this.readStates.get(key);
+    if (!state?.revision) return false;
+    if (read && state.firstUnread === null) return true;
+    const result = await (await this.stream(device)).rpc('thread/readState/update', { threadId: session, expectedRevision: state.revision, operation: { type: read ? 'read' : 'unread' } });
+    this.readStates.set(key, result.readState); return true;
+  }
+  async createSession(device: string, cwd: string, options?: CreateOptions) {
+    const stream = await this.stream(device);
+    if (options?.mcpServers?.length && !this.local) throw new Error('远程 Codex 无法访问本机调度 MCP，请选择本机主 Agent');
+    const config = this.dispatchConfig(options?.mcpServers);
+    const result = await stream.rpc('thread/start', { cwd, ...(options?.model ? { model: options.model } : {}), ...(config ? { config, developerInstructions: dispatchInstructions } : {}) });
+    if (options?.mcpServers) this.configureDispatch(result.thread.id, options.mcpServers); this.freshThreads.set(result.thread.id, stream); if (result.thread.model) this.threadModels.set(result.thread.id, result.thread.model); return codexSession(result.thread);
+  }
+  async send(device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
+    const stream = await this.stream(device), input: any[] = [{ type: 'text', text: text + textAttachments(options), text_elements: [] }];
+    for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
+    if (options?.skill) input.push({ type: 'skill', name: options.skill.name, path: options.skill.path });
+    if (options?.goal) await this.goal(device, threadId, options.goal);
+    const extra: any = {};
+    if (options?.model) extra.model = options.model;
+    if (options?.permission) extra.approvalPolicy = options.permission;
+    if (options?.plan != null || options?.mode) {
+      const models = await stream.rpc('model/list', {}), model = options.model || this.threadModels.get(threadId) || models.data?.find((m: any) => m.isDefault)?.model || models.data?.[0]?.model;
+      if (!model) throw new Error('无法确定计划模式使用的模型');
+      extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: 'medium', developer_instructions: null } };
+    }
+    const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(threadId); if (options?.model) this.threadModels.set(threadId, options.model); return result;
+  }
+  async quota(device: string) { return codexQuota(await (await this.stream(device)).rpc('account/rateLimits/read', { excludeResetCreditDetails: true })); }
+  async usageSummary(device: string) {
+    const result = await (await this.stream(device)).rpc('command/exec', {
+      command: ['python3', '-c', codexUsageQuery], timeoutMs: 10000, outputBytesCap: 3_000_000,
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    });
+    return parseCodexUsage(result);
+  }
+  async usageBreakdown(device: string, rows: CodexUsageRow[], update: (rows: CodexUsageRow[]) => void) {
+    const stream = await this.stream(device), generation = this.generation;
+    const result = await this.usageDetails.read(device, rows, (method, params, timeout) => stream.rpc(method, params, timeout), found => { if (this.generation === generation) update(found); });
+    if (!result.matched && rows.length && (result.issues['no-data'] || result.issues.unsupported || result.issues.auth)) {
+      try {
+        const consumer = await this.consumerUsage(rows.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 3));
+        if (generation === this.generation) result.consumer = { sampled: consumer.rows.length, available: consumer.rows.filter(r => r.status === 'available' || r.status === 'partial').length, asOf: consumer.asOf };
+      } catch { /* Preserve the precise RPC result; never turn a failed lookup into zero spend. */ }
+    }
+    return result;
+  }
+  private async consumerUsage(rows: CodexUsageRow[]) {
+    const generation = this.generation;
+    let headers: Record<string, string>;
+    if (this.local) {
+      const login = await this.io.readDesktopLogin?.();
+      if (!login || login.expiresAt <= Date.now()) throw new Error('本机 Codex 登录暂不可用');
+      const identity = identityOf(login.accessToken), account = identity.chatgpt_account_id || identity.account_id;
+      if (!account) throw new Error('本机 Codex 登录缺少账号标识');
+      headers = { Authorization: `Bearer ${login.accessToken}`, 'ChatGPT-Account-Id': account, originator: 'agent_connect' };
+    } else headers = await this.authHeaders();
+    const payload = consumerUsageRequest(rows), key = headers['ChatGPT-Account-Id'] + '/' + JSON.stringify(payload);
+    const saved = this.consumerUsageCache.get(key); if (saved && saved.until > Date.now()) return saved.result;
+    const response = await this.json(codexConsumerUsageURL, payload, { ...headers, 'User-Agent': 'agent-connect/0.4.0' });
+    if (response.status !== 200) throw new Error(`Codex 个人套餐用量返回 ${response.status}`);
+    const result = parseConsumerUsage(response.data, payload.threads.map(t => t.thread_id));
+    if (generation === this.generation) { if (this.consumerUsageCache.size > 32) this.consumerUsageCache.clear(); this.consumerUsageCache.set(key, { until: Date.now() + 300000, result }); }
+    return result;
+  }
+  // Read-only diagnostic. The newest index rows test a different cohort from
+  // the UI's largest-counter-first enrichment. No thread content / resume.
+  async usageProtocolProbe(device: string) {
+    const stream = await this.stream(device);
+    const account = await stream.rpc('account/read', { refreshToken: false }, 15000).then(r => ({ type: r.account?.type, requiresOpenaiAuth: r.requiresOpenaiAuth }), error => ({ issue: codexUsageError(error) }));
+    const rows = (await this.usageSummary(device)).slice(0, 6);
+    const results: any[] = [];
+    for (let i = 0; i < rows.length; i += 2) {
+      results.push(...await Promise.all(rows.slice(i, i + 2).map(async row => {
+        try {
+          const result = await stream.rpc('account/usage/read', { threadId: row.session }, 15000);
+          const split = codexUsageSplit(result, row.session);
+          return { recent: !!row.updatedAt, indexTotal: row.total, responseFields: Object.keys(result || {}), threadUsage: result?.threadUsage === null ? 'null' : result?.threadUsage === undefined ? 'absent' : 'present', groups: result?.threadUsage?.groups?.length, split: split || null };
+        } catch (error) { return { issue: codexUsageError(error) }; }
+      })));
+    }
+    const profile = await stream.rpc('account/usage/read', {}, 15000).then(r => ({ fields: Object.keys(r || {}), summaryFields: Object.keys(r?.summary || {}), lifetimeTokens: r?.summary?.lifetimeTokens, dailyBuckets: r?.dailyUsageBuckets?.length }), error => ({ issue: codexUsageError(error) }));
+    const consumer = await this.consumerUsage(rows).then(r => ({ asOf: r.asOf, rows: r.rows.map(({ session: _, ...row }) => row) }), error => ({ issue: codexUsageError(error) }));
+    return { account, sampled: rows.length, results, profile, consumer };
+  }
+  async mcpStatus(device: string, session: string) {
+    const rpc = await this.stream(device), rows: { name: string; status: string; tools: number }[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const result = await rpc.rpc('mcpServerStatus/list', { threadId: session, limit: 100, ...(cursor ? { cursor } : {}) });
+      rows.push(...(result.data || []).map((v: any) => ({ name: v.name, status: v.authStatus === 'notLoggedIn' ? '需要登录' : '已配置', tools: Object.keys(v.tools || {}).length })));
+      if (!result.nextCursor || result.nextCursor === cursor) break; cursor = result.nextCursor;
+    }
+    return rows;
+  }
+  async readFile(device: string, _session: string, path: string) { return checkedArtifact(await (await this.stream(device)).rpc('fs/readFile', { path })); }
+  async capabilities(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
+    const stream = await this.stream(device);
+    const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), stream.rpc('model/list', {}), stream.rpc('thread/goal/get', { threadId: session })]);
+    return { permissions: [{ id: "untrusted", name: "谨慎确认" }, { id: "on-request", name: "按需确认" }, { id: "never", name: "不请求审批" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
+      modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? (models.value.data || []).map((m: any) => ({ id: m.model || m.id, name: m.displayName || m.model })) : [],
+      plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
+      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
+  }
+  // A method rejected as unknown is hidden for the rest of this connection.
+  private unsupported = new Map<string, Set<string>>();
+  private async optional<T>(device: string, method: string, params: unknown, timeout?: number): Promise<T> {
+    if (this.unsupported.get(device)?.has(method)) throw new Error('这台主机的 Codex 版本不支持此操作');
+    try { return await (await this.stream(device)).rpc(method, params, timeout); }
+    catch (error: any) {
+      if (error?.code === -32601 || /method not found|unknown (variant|method)/i.test(error?.message || '')) { const set = this.unsupported.get(device) || new Set<string>(); set.add(method); this.unsupported.set(device, set); throw new Error('这台主机的 Codex 版本不支持此操作'); }
+      throw error;
+    }
+  }
+  async review(device: string, session: string, target: ReviewTarget, detached = false) {
+    const result: any = await this.optional(device, 'review/start', { threadId: session, target, ...(detached ? { delivery: 'detached' } : {}) });
+    return { reviewThreadId: result?.reviewThreadId || session };
+  }
+  // Steering requires the active turn id; a mismatch fails instead of misdirecting.
+  async steer(device: string, session: string, text: string, messageId: string) {
+    const expectedTurnId = this.activeTurns.get(session); if (!expectedTurnId) throw new Error('当前没有正在运行的任务，请直接发送消息');
+    return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input: [{ type: 'text', text, text_elements: [] }] });
+  }
+  // Only rewrites conversation history; files changed by the agent are untouched.
+  async rollback(device: string, session: string, turns: number) {
+    if (!Number.isInteger(turns) || turns < 1 || turns > 50) throw new Error('回退轮数无效');
+    if (this.activeTurns.has(session)) throw new Error('请先停止当前任务');
+    return this.optional(device, 'thread/rollback', { threadId: session, numTurns: turns });
+  }
+  async workspaceDiff(device: string, cwd: string) {
+    const result: any = await this.optional(device, 'gitDiffToRemote', { cwd }, 30000);
+    return { sha: String(result?.sha || ''), diff: typeof result?.diff === 'string' ? result.diff : '' };
+  }
+  async goal(device: string, session: string, objective?: string) { return (await this.stream(device)).rpc(objective ? 'thread/goal/set' : 'thread/goal/get', { threadId: session, ...(objective ? { objective } : {}) }); }
+  async abort(device: string, threadId: string) { const turnId = this.activeTurns.get(threadId); if (!turnId) throw new Error('没有正在运行的任务，请刷新状态'); return (await this.stream(device)).rpc('turn/interrupt', { threadId, turnId }); }
+  async answer(_device: string, _session: string, interaction: string, body: any) {
+    const request = this.approvals.get(interaction); if (!request) throw new Error('审批已过期，请刷新会话');
+    let result: any;
+    if (request.method.endsWith('/requestApproval')) result = { decision: body.decision === 'approved' ? 'accept' : 'decline' };
+    else if (request.method === 'item/tool/requestUserInput') {
+      const answers: Record<string, { answers: string[] }> = {};
+      for (const question of request.params.questions || []) { const answer = body.answers?.[question.id]; answers[question.id] = { answers: answer?.kind === 'other' ? [answer.text] : answer?.kind === 'multi' ? answer.option_ids : answer?.option_id ? [answer.option_id] : [] }; }
+      result = { answers };
+    } else throw new Error('此审批类型请在 Codex 桌面端处理');
+    request.stream.respond(request.id, result); this.approvals.delete(interaction);
+  }
+  async older(device: string, session: string, _agent: string, ordinal: number): Promise<{ turns: Turn[]; has_more: boolean }> {
+    const cursor = this.historyCursors.get(session); if (!cursor) return { turns: [], has_more: false };
+    const page = await (await this.stream(device)).rpc('thread/turns/list', { threadId: session, cursor, limit: 8, sortDirection: 'desc', itemsView: 'full' });
+    if (page.nextCursor) this.historyCursors.set(session, page.nextCursor); else this.historyCursors.delete(session);
+    return { turns: page.data.slice().reverse().map((t: any, i: number) => codexTurn(t, ordinal - page.data.length + i)), has_more: !!page.nextCursor };
+  }
+  watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
+    let stopped = false, connecting = false, unclose: (() => void) | undefined, unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setTimeout>, attempts = 0, ordinal = 0; const ordinals = new Map<string, number>();
+    let unpark: (() => void) | undefined;
+    // Watchers of one host share a gate: a fatal error parks every watcher until
+    // an explicit user action; retryable errors share one jittered backoff.
+    const schedule = (error?: unknown) => {
+      clearTimeout(timer); if (stopped) return;
+      const state = error === undefined ? this.gates.check(device) : this.gates.failure(device, error);
+      if (state.fatal) { onStatus(state.fatal); unpark?.(); unpark = this.gates.park(device, () => { unpark = undefined; if (!stopped) void connect(); }); return; }
+      attempts++; timer = setTimeout(connect, Math.max(state.wait, 250));
+    };
+    const connect = async () => {
+      if (stopped || connecting) return;
+      const gate = this.gates.check(device);
+      if (gate.fatal || gate.wait > 0) { schedule(); return; }
+      clearTimeout(timer); connecting = true;
+      onStatus(attempts ? '正在重连' : '正在连接');
+      try {
+        const stream = await this.stream(device); if (stopped) return;
+        unsubscribe?.(); unclose?.();
+        for (const [id, request] of this.approvals) if (request.params.threadId === session) this.approvals.delete(id);
+        unclose = stream.subscribeClose(error => { if (!stopped) { onStatus(error.message); unsubscribe?.(); schedule(error); } });
+        const queued: any[] = []; let loading = !!session;
+        const handle = (message: any) => {
+          if (stopped) return;
+          const p = message.params || {}, method = message.method;
+          if (method === 'thread/started' && p.thread) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });
+          // Read revisions belong to the device stream, not just the selected
+          // thread. Apply them even during bootstrap so a subsequent read
+          // receipt never uses the stale revision from thread/list.
+          if (method === 'thread/readState/changed' && p.threadId && p.readState) {
+            this.readStates.set(device + ':' + p.threadId, p.readState);
+            if (session === p.threadId) onFrame({ session_id: session, agent_id: 'main', type: 'read_state', unread: p.readState.firstUnread != null });
+            return;
+          }
+          if (p.threadId !== session) return;
+          if (loading) { queued.push(message); return; }
+          const base = { session_id: session, agent_id: 'main' };
+          if (method === 'turn/plan/updated') onFrame({ ...base, type: 'plan', entries: p.plan || [], explanation: p.explanation });
+          if (method === 'thread/goal/updated') onFrame({ ...base, type: 'goal', goal: p.goal });
+          if (method === 'thread/goal/cleared') onFrame({ ...base, type: 'goal', goal: null });
+          if (method === 'thread/tokenUsage/updated') onFrame({ ...base, type: 'usage', usage: p.tokenUsage });
+          if (method === 'turn/diff/updated' && p.turnId) onFrame({ ...base, type: 'turn.diff', turn_id: p.turnId, diff: typeof p.diff === 'string' ? p.diff : '' });
+          if (method === 'turn/started' || method === 'turn/completed') { if (!ordinals.has(p.turn.id)) ordinals.set(p.turn.id, ++ordinal); const turn = codexTurn(p.turn, ordinals.get(p.turn.id)!); if (method === 'turn/started') this.activeTurns.set(session!, p.turn.id); else this.activeTurns.delete(session!); onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn }); }
+          if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(p.item) });
+          if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
+          if (message.id != null && (method?.endsWith('/requestApproval') || method === 'item/tool/requestUserInput')) {
+            const id = String(message.id); this.approvals.set(id, { stream, id: message.id, method, params: p });
+            if (method === 'item/permissions/requestApproval') { onStatus('权限范围审批请在 Codex 桌面端处理'); return; }
+            onFrame({ ...base, type: 'interaction', status: 'pending', interaction_id: id, kind: method.endsWith('/requestApproval') ? 'approval' : 'question', request: method.endsWith('/requestApproval') ? { tool_name: method.includes('fileChange') ? '文件修改' : '终端命令', action: p.reason || p.command || 'Codex 请求执行操作', tool_input_display: p.command || p.changes } : { questions: (p.questions || []).map((q: any) => ({ ...q, allow_other: true, options: (q.options || []).map((o: any) => ({ ...o, id: o.label })) })) } });
+          }
+          if (method === 'serverRequest/resolved') { const id = String(p.requestId); this.approvals.delete(id); onFrame({ ...base, type: 'interaction', status: 'resolved', interaction_id: id }); }
+          if (method === 'error') onStatus(p.error?.message || 'Codex 执行出错');
+        };
+        unsubscribe = stream.subscribe(handle);
+        if (session) {
+          // thread/start already subscribes this connection. Before the first
+          // turn there is no persisted rollout for thread/resume to load.
+          const fresh = this.freshThreads.get(session) === stream;
+          if (!fresh) {
+            const resumed = await stream.rpc('thread/resume', { threadId: session, excludeTurns: true, ...(this.dispatchConfigs.has(session) ? { config: this.dispatchConfig(this.dispatchConfigs.get(session)) } : {}) });
+            if (typeof resumed.model === 'string') onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model });
+            if (resumed.model || resumed.thread?.model) this.threadModels.set(session, resumed.model || resumed.thread.model);
+          }
+          // Recent turns can contain large image/tool payloads. Keep bootstrap
+          // bounded; older turns remain available through the native cursor.
+          const page = fresh ? { data: [], nextCursor: null } : await stream.rpc('thread/turns/list', { threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'full' });
+          if (stopped) { unsubscribe(); unclose?.(); return; }
+          const turns: Turn[] = page.data.slice().reverse().map(codexTurn); ordinal = turns.length;
+          ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
+          if (page.nextCursor) this.historyCursors.set(session, page.nextCursor); else this.historyCursors.delete(session);
+          const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(session, active.turn_id); else this.activeTurns.delete(session);
+          onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
+          void stream.rpc('thread/goal/get', { threadId: session }).then(result => { if (!stopped) onFrame({ type: 'goal', session_id: session, goal: result.goal }); }).catch(() => {});
+          // The response is authoritative for notifications received before it. Only
+          // pending server requests need replay; replaying old deltas duplicates text.
+          loading = false; for (const m of queued) if (m.id != null || ['serverRequest/resolved', 'thread/tokenUsage/updated', 'turn/plan/updated', 'thread/goal/updated', 'thread/goal/cleared', 'turn/diff/updated'].includes(m.method)) handle(m);
+        }
+        attempts = 0; this.gates.success(device); onStatus('已连接');
+      } catch (error) { if (stopped) return; this.io.trace?.('connection', { device, phase: 'watch-failed', message: error instanceof Error ? error.message : 'Codex 连接失败' }); onStatus(error instanceof Error ? error.message : 'Codex 连接失败'); connecting = false; schedule(error); }
+      finally { connecting = false; }
+    };
+    void connect();
+    return () => { stopped = true; clearTimeout(timer); unpark?.(); unsubscribe?.(); unclose?.(); };
+  }
+}

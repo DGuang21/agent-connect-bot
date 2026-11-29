@@ -1,0 +1,13 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { packager } from '@electron/packager';
+const version = JSON.parse(await fs.readFile('package.json', 'utf8')).version;
+const stage = path.resolve('.desktop-stage');
+await fs.rm(stage, { recursive: true, force: true });
+await fs.mkdir(stage, { recursive: true });
+await fs.cp('desktop', path.join(stage, 'desktop'), { recursive: true });
+await fs.cp('dist', path.join(stage, 'dist'), { recursive: true });
+await fs.cp('node_modules/ws', path.join(stage, 'node_modules/ws'), { recursive: true });
+await fs.writeFile(path.join(stage, 'package.json'), JSON.stringify({ name: 'agent-connect', version, main: 'desktop/main.cjs', dependencies: { ws: '*' } }));
+const result = await packager({ dir: stage, name: 'Agent Connect', executableName: 'Agent Connect', appBundleId: 'com.daguang.agentconnect', platform: 'darwin', arch: 'arm64', out: 'release', overwrite: true, extraResource: ['build/keyservice-derived/Build/Products/Release/AgentKeyService.app'], asar: true, prune: false, electronVersion: JSON.parse(await fs.readFile('node_modules/electron/package.json', 'utf8')).version });
+console.log(result.join('\n'));

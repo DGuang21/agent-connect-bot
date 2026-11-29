@@ -1,0 +1,27 @@
+services:
+  relay:
+    image: ${RELAY_IMAGE:?Set a versioned image}
+    container_name: agent-connect-relay
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      RELAY_REGISTRATION_KEY: ${RELAY_REGISTRATION_KEY:?Set registration key}
+      RELAY_TRUST_PROXY: "1"
+    volumes:
+      - relay-data:/data
+    read_only: true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  relay-data:

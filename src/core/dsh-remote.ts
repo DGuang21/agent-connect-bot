@@ -1,0 +1,189 @@
+import { noCapabilities, textAttachments, type ChatAgent, type CreateOptions, type DeviceOptions, type SendOptions, type SessionAction } from './agent';
+import type { Device, Frame, Session } from './kimi';
+import type { StdioRPC } from './stdio';
+import { dshHistory } from './dsh-history';
+import type { UsageRecord } from './usage';
+
+type Config = { url: string; name: string };
+type IO = { load(): Promise<Config | null>; save(value: Config | null): Promise<void>; connect(): Promise<StdioRPC>; uuid(): string };
+type State = { records: Map<number, any>; cursor: number; before: number; hasMore: boolean; live?: { id: string; turn: number; text: string; reasoning: string; index: number; blocks: Map<number, { type: string; text: string }> }; publish?: () => void };
+// Only a client of an already running DSH Web service. No CLI/ACP startup and
+// no file-system history reads. All discovery is session/list metadata.
+export class DSHRemoteClient implements ChatAgent {
+  private config: Config | null = null;
+  private connection?: Promise<StdioRPC>;
+  private states = new Map<string, State>();
+  private rows: any[] = [];
+  private stops = new Set<() => void>();
+  private generation = 0;
+  onUsage?: (records: UsageRecord[]) => void;
+  get authorized() { return !!this.config; }
+  get publicConfig() { return this.config ? { configured: true, name: this.config.name, origin: new URL(this.config.url).origin } : { configured: false }; }
+  private get deviceID() { const url = new URL(this.config!.url); return url.origin + url.pathname; }
+  async restore() { this.config = await this.io.load(); return !!this.config; }
+  constructor(private io: IO) {}
+  async configure(value: Config | null) {
+    if (value) {
+      const url = new URL(value.url.trim());
+      if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) throw new Error('远程地址请使用 HTTPS；本机可使用 localhost HTTP');
+      value = { url: url.href, name: value.name.trim() || 'DSH' };
+    }
+    await this.io.save(value); this.suspend(); this.config = value; this.rows = []; this.states.clear();
+  }
+  private connect(): Promise<StdioRPC> {
+    if (!this.config) return Promise.reject(new Error('请先接入已运行的 DSH 远程服务'));
+    if (!this.connection) {
+      const url = this.config.url, generation = this.generation;
+      const pending = this.io.connect().then(async rpc => {
+        if (generation !== this.generation) { rpc.close(); throw new Error('连接已取消'); }
+        rpc.subscribeClose(() => { if (this.connection === pending) this.connection = undefined; });
+        try { await rpc.rpc('configure', { url }); return rpc; } catch (e) { rpc.close(); throw e; }
+      }).catch(e => { if (this.connection === pending) this.connection = undefined; throw e; });
+      this.connection = pending;
+    }
+    return this.connection;
+  }
+  private async call(endpoint: string, request?: any) { return (await this.connect()).rpc('call', { endpoint: 'session/' + endpoint, args: request === undefined ? {} : { request } }, 35000); }
+  async devices(): Promise<{ devices: Device[] }> {
+    if (!this.config) return { devices: [] };
+    try {
+      this.rows = (await this.call('list', {})).items || [];
+      return { devices: [{ device_id: this.deviceID, alias: this.config.name, status: 'online' }] };
+    } catch { return { devices: [] }; }
+  }
+  private session(row: any): Session {
+    return { id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
+  }
+  async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.map(row => this.session(row)), has_more: false }; }
+  async usageSummary() {
+    const devices = (await this.devices()).devices;
+    if (!devices.length) return { sources: [] };
+    const records = this.emitUsage(this.rows);
+    return { sources: [{ id: JSON.stringify(['deepseek', this.deviceID]), provider: 'deepseek', name: this.config!.name, remote: true, state: records.length ? 'ready' : 'unavailable', detail: records.length ? 'DSH 会话列表的原生用量投影' : '服务未返回独立用量摘要', updated: Date.now() / 1000 }] };
+  }
+  private emitUsage(rows: any[]) {
+    const records: UsageRecord[] = [];
+    for (const row of rows) {
+      if (row.parentSessionId) continue; // inherited fork spend is not new spend
+      const p = row.projections?.values, u = p?.tokenUsage;
+      if (!u || !['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'].every(k => Number.isSafeInteger(u[k]) && u[k] >= 0)) continue;
+      const input = u.uncachedInputTokens + u.cacheReadTokens + u.cacheWriteTokens;
+      const model = p.modelSelection?.lastUsed?.model || p.modelSelection?.next?.model || '未归属模型';
+      records.push({ id: `deepseek/${row.sessionId}/remote-projection`, provider: 'deepseek', session: row.sessionId, agentID: JSON.stringify(['deepseek', this.deviceID]), agentName: this.config!.name, channel: '远程 Agent', model, input, output: u.outputTokens, cached: u.cacheReadTokens, cacheWrite: u.cacheWriteTokens, total: input + u.outputTokens, source: 'summary:dsh-remote', kind: 'snapshot', modelBasis: 'session' });
+    }
+    if (records.length) this.onUsage?.(records);
+    return records;
+  }
+  private async models() {
+    const catalog = await this.call('modelCatalog');
+    return (catalog.groups || []).flatMap((group: any) => (group.models || []).map((m: any) => ({ id: JSON.stringify([group.id, m.id]), name: m.name || m.id })));
+  }
+  async deviceOptions(): Promise<DeviceOptions> { return { actions: ['rename', 'fork'], models: await this.models().catch(() => []), workspace: false, dispatch: false }; }
+  async capabilities() { return { ...noCapabilities(), files: true, models: await this.models().catch(() => []), note: '连接已运行的 DSH。工具审批请在 DSH 原客户端处理。' }; }
+  private async selectModel(session: string, model?: string) {
+    if (!model) return;
+    const [provider, id] = JSON.parse(model);
+    if (typeof provider !== 'string' || typeof id !== 'string') throw new Error('模型选项无效');
+    await this.call('selectModel', { sessionId: session, provider, model: id });
+  }
+  async createSession(_device: string, cwd: string, options?: CreateOptions) {
+    if (options?.mcpServers?.length) throw new Error('此 DSH 服务尚未提供动态 MCP 接入');
+    const row = await this.call('create', { cwd });
+    await this.selectModel(row.sessionId, options?.model);
+    return this.session({ ...row, cwd, updatedAt: Date.now() });
+  }
+  async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
+    if (action !== 'rename' && action !== 'fork') throw new Error('当前 DSH 远程协议不提供此操作');
+    const row = await this.call(action, { sessionId: session, ...(action === 'rename' ? { title: value } : {}) });
+    const original = this.rows.find(r => r.sessionId === session) || { sessionId: session };
+    return this.session({ ...original, sessionId: row.sessionId || session, projections: action === 'rename' ? { values: { title: value } } : original.projections, updatedAt: Date.now() });
+  }
+  async send(_device: string, session: string, text: string, messageId: string, options?: SendOptions) {
+    if ((options?.attachments || []).some(a => a.text == null)) throw new Error('DSH 此连接目前支持文本附件');
+    await this.selectModel(session, options?.model);
+    // Do not retry a prompt after a timeout: it may already be accepted.
+    return this.call('prompt', { requestId: messageId, sessionId: session, mode: 'queue', content: [{ type: 'text', text: text + textAttachments(options) }] });
+  }
+  abort(_device: string, session: string) { return this.call('cancel', { sessionId: session }); }
+  async answer() { throw new Error('请在 DSH 原客户端处理审批'); }
+  private streamChunk(s: State, chunk: any) {
+    const live = s.live; if (!live) return;
+    if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
+      const block = live.blocks.get(chunk.index) || { type: chunk.type === 'text-delta' ? 'text' : 'reasoning', text: '' };
+      block.text += chunk.text; live.blocks.set(chunk.index, block);
+    } else if (chunk.type === 'block-end' && ['text', 'reasoning'].includes(chunk.block?.type)) live.blocks.set(chunk.index, { type: chunk.block.type, text: chunk.block.text || '' });
+    const blocks = [...live.blocks].sort(([a], [b]) => a - b).map(([, b]) => b);
+    live.text = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n');
+    live.reasoning = blocks.filter(b => b.type === 'reasoning').map(b => b.text).join('\n');
+  }
+  private state(id: string) { let s = this.states.get(id); if (!s) { s = { records: new Map(), cursor: 0, before: 0, hasMore: false }; this.states.set(id, s); } return s; }
+  watch(_device: string, session: string | undefined, frame: (f: Frame) => void, status: (s: string) => void) {
+    if (!session) return () => {};
+    const s = this.state(session), stream = this.io.uuid(); let stopped = false, unsubscribe: (() => void) | undefined, close: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined, snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+    const publish = () => {
+      const page = dshHistory({ records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })), cursor: s.cursor, hasMore: s.hasMore });
+      if (s.live) {
+        const live = s.live, turnID = 'dsh-turn:' + live.turn;
+        let turn = page.turns.find(t => t.turn_id === turnID);
+        if (!turn) { turn = { turn_id: turnID, ordinal: live.turn, items: [], status: 'running' }; page.turns.push(turn); }
+        if (live.reasoning) turn.items.push({ item_id: 'dsh-live-reasoning:' + live.id, type: 'reasoning', text: live.reasoning });
+        if (live.text) turn.items.push({ item_id: 'dsh-live:' + live.id, type: 'assistant_message', text: live.text });
+      }
+      frame({ type: 'turns', session_id: session, agent_id: 'main', turns: page.turns, has_more: s.hasMore, history_replay: true });
+    };
+    s.publish = publish;
+    const schedule = () => { if (!snapshotTimer) snapshotTimer = setTimeout(() => { snapshotTimer = undefined; if (!stopped) publish(); }, 70); };
+    const retry = () => { if (!stopped && !timer) { status('DSH 未运行或连接中断'); timer = setTimeout(() => { timer = undefined; void start(); }, 5000); } };
+    const start = async () => {
+      unsubscribe?.(); close?.();
+      try {
+        const rpc = await this.connect(); if (stopped) return;
+        unsubscribe = rpc.subscribe(m => {
+          if (m.method !== 'stream' || m.params?.id !== stream || stopped) return;
+          const wire = m.params.frame;
+          if (['error', 'end', 'closed', 'close'].includes(wire.type)) { retry(); return; }
+          if (wire.type !== 'item') return;
+          const value = wire.value;
+          if (value.type === 'snapshot') {
+            s.records.clear(); s.live = undefined;
+            for (const r of value.records || []) if (r.type === 'event') s.records.set(r.event.seq, r.event);
+            s.cursor = value.cursor; s.before = s.records.size ? Math.min(...s.records.keys()) : 0;
+            const active = value.assistantStream?.activeAttempt;
+            if (active) { s.live = { id: active.attemptId, turn: active.turn, text: '', reasoning: '', index: active.nextIndex - 1, blocks: new Map() }; for (const chunk of active.stream || []) this.streamChunk(s, chunk); } s.hasMore = value.hasMore === true;
+            const row = this.rows.find(r => r.sessionId === session);
+            if (row) this.emitUsage([{ ...row, projections: value.projections }]);
+            const context = value.projections?.values?.contextPressure;
+            if (context) frame({ type: 'context', context_tokens: context.pressureTokens, max_context_tokens: context.contextWindow });
+            status('已连接'); publish();
+          } else if (value.type === 'event') {
+            s.records.set(value.event.seq, value.event); s.cursor = Math.max(s.cursor, value.event.seq);
+            if (value.event.type === 'assistant/message') s.live = undefined;
+            schedule();
+          } else if (value.type === 'assistant-stream') {
+            const f = value.frame;
+            if (f.type === 'start') s.live = { id: f.attemptId, turn: f.turn, text: '', reasoning: '', index: -1, blocks: new Map() };
+            else if (f.type === 'chunk' && s.live && s.live.id === f.attemptId && f.index > s.live.index) {
+              s.live.index = f.index;
+              this.streamChunk(s, f.chunk);
+            } else if (f.type === 'end' && s.live?.id === f.attemptId && f.outcome?.kind === 'abandoned') s.live = undefined;
+            schedule();
+          }
+        });
+        close = rpc.subscribeClose(retry);
+        await rpc.rpc('watch', { id: stream, endpoint: 'session/follow', args: { request: { address: { kind: 'session', sessionId: session }, maxMessages: 30, assistantStream: true } } });
+        if (stopped) void rpc.rpc('unwatch', { id: stream }).catch(() => {});
+      } catch { retry(); }
+    };
+    status('正在连接'); void start();
+    const stop = () => { stopped = true; clearTimeout(timer); clearTimeout(snapshotTimer); unsubscribe?.(); close?.(); if (s.publish === publish) s.publish = undefined; void this.connection?.then(r => r.rpc('unwatch', { id: stream })).catch(() => {}); this.stops.delete(stop); };
+    this.stops.add(stop); return stop;
+  }
+  async older(_device: string, session: string) {
+    const s = this.state(session); if (!s.hasMore) return { turns: [], has_more: false };
+    const page = await this.call('page', { address: { kind: 'session', sessionId: session }, throughSeq: s.cursor, beforeSeq: s.before, maxMessages: 30 });
+    for (const r of page.records || []) if (r.type === 'event') s.records.set(r.event.seq, r.event);
+    s.before = Math.min(...s.records.keys()); s.hasMore = page.hasMore === true; s.publish?.();
+    return dshHistory({ ...page, records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })) });
+  }
+  suspend() { this.generation++; for (const stop of [...this.stops]) stop(); void this.connection?.then(rpc => rpc.close()).catch(() => {}); this.connection = undefined; }
+}

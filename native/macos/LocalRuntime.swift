@@ -1,0 +1,113 @@
+import Foundation
+import AppKit
+
+enum ClientPreferences {
+    static var testOverride: [String: Any]?
+    static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/preferences.json")
+    static func load() -> [String: Any] { testOverride ?? (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:] }
+    static func save(_ value: [String: Any]) throws {
+        if testOverride != nil { testOverride = value; return }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONSerialization.data(withJSONObject: value).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+@MainActor final class LocalRuntime {
+    private final class Child { let process = Process(); let input = Pipe(); let output = Pipe(); let errors = Pipe(); let writes = DispatchQueue(label: "agent-connect.stdin"); var bytes = Data() }
+    private var children: [String: Child] = [:]
+    var event: ((String, [String: Any]) -> Void)?
+    static let agents = ["codex-local", "kimi-local", "claude", "hermes", "openclaw", "deepseek"]
+    static var searchPaths: [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return [home + "/.local/devtools/node/current/bin", home + "/.local/bin", home + "/.kimi-code/bin", home + "/Library/pnpm/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    }
+    static func executable(_ agent: String) -> String? {
+        let settings = ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:]
+        if let custom = settings[agent]?["path"] as? String, !custom.isEmpty { return FileManager.default.isExecutableFile(atPath: custom) ? custom : nil }
+        if agent == "codex-local" {
+            let bundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+            if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        }
+        let binary = ["codex-local": "codex", "kimi-local": "kimi", "claude": "claude", "hermes": "hermes-acp", "openclaw": "openclaw", "deepseek": "dsh"][agent] ?? ""
+        return searchPaths.map { $0 + "/" + binary }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    static func catalog() -> [[String: Any]] {
+        let settings = ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:]
+        return agents.filter { $0 != "deepseek" }.map { id in ["id": id, "path": executable(id) ?? "", "installed": executable(id) != nil, "enabled": settings[id]?["enabled"] as? Bool ?? (id != "openclaw")] }
+    }
+    func start(_ p: [String: Any]) throws -> String {
+        let agent = p["agent"] as? String ?? "", cwd = p["cwd"] as? String ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let remoteClient = agent == "deepseek-remote"
+        guard Self.agents.contains(agent) || remoteClient else { throw appError("未知 Agent") }
+        guard cwd.hasPrefix("/"), FileManager.default.fileExists(atPath: cwd) else { throw appError("项目目录不存在") }
+        guard children.count < 18 else { throw appError("本机连接数量已达上限，请关闭部分对话") }
+        let id = UUID().uuidString, child = Child()
+        if remoteClient {
+            guard let node = Self.searchPaths.map({ $0 + "/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }), let helper = Bundle.main.path(forResource: "dsh-remote-client", ofType: "cjs") else { throw appError("未找到 DSH 远程客户端运行环境") }
+            child.process.executableURL = URL(fileURLWithPath: node); child.process.arguments = [helper]
+        } else {
+            guard agent != "deepseek", let program = Self.executable(agent) else { throw appError("DSH 请通过已运行的远程服务接入") }
+            child.process.executableURL = URL(fileURLWithPath: program)
+            let prefix = ["codex-local": ["app-server"], "kimi-local": ["acp"], "hermes": [], "openclaw": ["acp"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]][agent]!
+            child.process.arguments = prefix + (p["args"] as? [String] ?? [])
+        }
+        child.process.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        var env = ProcessInfo.processInfo.environment; env["PATH"] = Self.searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? ""); env["NO_COLOR"] = "1"; env["TERM"] = "dumb"
+        env.removeValue(forKey: "CLAUDECODE"); child.process.environment = env
+        child.process.standardInput = child.input; child.process.standardOutput = child.output; child.process.standardError = child.errors
+        child.output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            Task { @MainActor in self?.consume(id, data) }
+        }
+        child.errors.fileHandleForReading.readabilityHandler = { handle in if handle.availableData.isEmpty { handle.readabilityHandler = nil } }
+        child.process.terminationHandler = { [weak self] process in Task { @MainActor in self?.stop(id, message: "本机 \(agent) 已退出（\(process.terminationStatus)），请检查终端中的登录与配置") } }
+        children[id] = child
+        do { try child.process.run() } catch { children.removeValue(forKey: id); throw appError("无法启动本机 Agent：\(error.localizedDescription)") }
+        return id
+    }
+    private func consume(_ id: String, _ data: Data) {
+        guard let child = children[id] else { return }; child.bytes.append(data)
+        guard child.bytes.count <= 32 * 1024 * 1024 else { stop(id, message: "Agent 响应过大，连接已关闭"); return }
+        while let end = child.bytes.firstIndex(of: 10) {
+            let line = child.bytes.prefix(upTo: end); child.bytes.removeSubrange(...end)
+            if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { event?(id, ["message": object]) }
+        }
+    }
+    func write(_ id: String, _ value: Any, completion: @escaping (Error?) -> Void) throws {
+        guard let child = children[id], child.process.isRunning else { throw appError("本机 Agent 连接已关闭") }
+        var data = try JSONSerialization.data(withJSONObject: value); data.append(10)
+        guard data.count <= 20 * 1024 * 1024 else { throw appError("请求过大") }
+        let payload = data
+        child.writes.async {
+            var failure: Error?
+            do { try child.input.fileHandleForWriting.write(contentsOf: payload) } catch { failure = error }
+            DispatchQueue.main.async { completion(failure) }
+        }
+    }
+    func stop(_ id: String, message: String = "连接已关闭") {
+        guard let child = children.removeValue(forKey: id) else { return }
+        child.output.fileHandleForReading.readabilityHandler = nil; child.errors.fileHandleForReading.readabilityHandler = nil
+        try? child.input.fileHandleForWriting.close()
+        if child.process.isRunning { child.process.terminate() }
+        event?(id, ["closed": message])
+    }
+    func stopAll() { for id in Array(children.keys) { stop(id) } }
+}
+
+// DSH ACP omits dates. Use only local file metadata to keep inbox ordering truthful.
+enum DSHMetadata {
+    static func list() -> [String: [String: String]] {
+        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh/sessions")
+        let scopes = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        var result: [String: [String: String]] = [:]
+        for scope in scopes {
+            for session in (try? FileManager.default.contentsOfDirectory(at: scope, includingPropertiesForKeys: nil)) ?? [] {
+                let file = session.appendingPathComponent("session.v3.jsonl.zstd")
+                if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate { result[session.lastPathComponent] = ["updatedAt": ISO8601DateFormatter().string(from: date)] }
+            }
+        }
+        return result
+    }
+}

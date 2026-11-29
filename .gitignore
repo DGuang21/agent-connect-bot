@@ -39,3 +39,9 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+release/
+.desktop-stage/
+artifacts/
+build/
+*.private.json
