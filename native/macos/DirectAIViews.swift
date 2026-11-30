@@ -91,14 +91,14 @@ struct DirectAIChatView: View {
         if let chat {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    if !windowControls { QuietIconButton(symbol: "sidebar.left", title: "切换对话列表") { model.compactConversationList.toggle() } }
+                    if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
                     AgentMark(provider: "assistant", size: 24)
                     VStack(alignment: .leading, spacing: 4) { Text(chat.title).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(chat.profileName + " · " + chat.model).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
                     DispatchTasksButton(source: chatID)
                     Button { showHistory = true } label: { Label("查找", systemImage: "magnifyingglass").font(.system(size: 11)) }.buttonStyle(QuietButtonStyle()).keyboardShortcut("f", modifiers: [.command, .shift]).popover(isPresented: $showHistory) { ChatHistoryView(messages: messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environmentObject(model).environmentObject(model.chat) }
                     QuietIconButton(symbol: "slider.horizontal.3", title: "AI 模型设置") { model.settingsTab = "models"; model.connectionsPresented = true }
-                }.padding(.leading, windowControls ? DS.trafficLightInset : 24).padding(.trailing, 24).frame(height: DS.headerHeight).windowDragArea()
+                }.padding(.leading, windowControls ? DS.trafficLightInset : model.dualColumnMode && model.compactConversationList ? DS.trafficLightInset - DS.Rail.width : 24).padding(.trailing, 24).frame(height: DS.headerHeight).windowDragArea()
                 Divider().opacity(0.45)
                 ScrollViewReader { proxy in
                     ScrollView {

@@ -27,6 +27,12 @@ struct ChatDetail: View {
     @EnvironmentObject private var chat: ConversationState
     /// The chat is the leftmost pane while a preview is open, so it sits under the traffic lights.
     var windowControls: Bool { model.artifact != nil && !model.artifactExpanded }
+    /// Clears the traffic lights when the chat starts under them (preview open, or only the 56 pt rail beside it).
+    private var headerLeading: CGFloat {
+        if windowControls { return DS.trafficLightInset }
+        if model.dualColumnMode && model.compactConversationList { return DS.trafficLightInset - DS.Rail.width }
+        return 16
+    }
     @State private var followsBottom = true
     @State private var showHistory = false
     @State private var inspectorOpen = UserDefaults.standard.bool(forKey: "chat.inspector")
@@ -42,7 +48,8 @@ struct ChatDetail: View {
             HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    if !windowControls { QuietIconButton(symbol: "sidebar.left", title: model.compactConversationList ? "显示对话列表 ⌘\\" : "收起对话列表 ⌘\\") { model.compactConversationList.toggle() } }
+                    // The collapse button lives in the sidebar's own title row; once the list is hidden it moves here.
+                    if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
                     // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
                     HStack(spacing: 6) {
                         if !selected.project.isEmpty {
@@ -85,7 +92,7 @@ struct ChatDetail: View {
                         }.foregroundStyle(inspectorOpen ? Color.agentAccent : .secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
                     }.buttonStyle(QuietButtonStyle(selected: inspectorOpen)).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
                         .accessibilityLabel(inspectorOpen ? "关闭检查器" : "打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
-                }.padding(.leading, windowControls ? DS.trafficLightInset : 12).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
+                }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
                 Rectangle().fill(DS.hairline).frame(height: 0.5)
                 ScrollViewReader { proxy in
                     ScrollView {

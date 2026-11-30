@@ -18,8 +18,11 @@ enum DS {
     enum Rail { static let width: CGFloat = 56, button: CGFloat = 36, symbol: CGFloat = 16, mark: CGFloat = 18 }
     /// Height shared by every column header so titles and dividers line up across panes.
     static let headerHeight: CGFloat = 48
-    /// Leading inset for headers that sit under the traffic-light buttons.
-    static let trafficLightInset: CGFloat = 78
+    /// Traffic lights sit centred in the header: first button at 18 pt, 20 pt apart.
+    static let trafficLightLeading: CGFloat = 18
+    static let trafficLightSpacing: CGFloat = 20
+    /// Leading inset for headers that sit under the traffic-light buttons (last button ends at 72 pt).
+    static let trafficLightInset: CGFloat = 86
     static let readingWidth: CGFloat = 760
     /// Opaque panel surfaces (popovers and inspectors must not show content through).
     static let panel = Color.adaptive(0xFFFFFF, 0x1C1C1E)

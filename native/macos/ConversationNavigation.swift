@@ -27,8 +27,8 @@ struct ConversationScopeMenu: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Text(model.scopeTitle).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                Text(model.scopeTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary.opacity(0.45)).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.3))
             }.padding(.vertical, 5).contentShape(Rectangle())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true).help("切换全部、Agent 或设备的对话")
@@ -52,12 +52,12 @@ struct SidebarSearchButton: View {
                 RailGlyph(symbol: "magnifyingglass", selected: !model.search.isEmpty, badge: model.search.isEmpty ? nil : Color.agentAccent)
             } else {
                 HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 18)
-                    Text(model.search.isEmpty ? "搜索对话" : model.search).font(.system(size: 12)).lineLimit(1)
+                    Image(systemName: "magnifyingglass").font(.system(size: 14)).frame(width: 18)
+                    Text(model.search.isEmpty ? "搜索" : model.search).font(.system(size: 13.5)).lineLimit(1)
                     Spacer(minLength: 0)
-                    Text("⌘F").font(.system(size: 10)).foregroundStyle(.tertiary)
-                }.foregroundStyle(model.search.isEmpty ? Color.secondary : Color.agentAccent)
-                    .padding(.horizontal, 10).frame(height: 32)
+                    Text("⌘F").font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.3))
+                }.foregroundStyle(model.search.isEmpty ? Color.primary.opacity(0.85) : Color.agentAccent)
+                    .padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
             }
         }.buttonStyle(QuietButtonStyle(selected: !compact && !model.search.isEmpty))
             .help(model.search.isEmpty ? "搜索对话 ⌘F" : "搜索：" + model.search).accessibilityLabel("搜索对话 ⌘F")

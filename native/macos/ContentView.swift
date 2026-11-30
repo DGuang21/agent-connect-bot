@@ -261,9 +261,31 @@ struct SidebarView: View {
 struct WindowChrome: NSViewRepresentable {
     final class ChromeView: NSView {
         private weak var configured: NSWindow?
+        private var observers: [NSObjectProtocol] = []
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             configure()
+            placeTrafficLights()
+        }
+        override func layout() { super.layout(); placeTrafficLights() }
+        /// Centre the traffic lights in the 48 pt column header, as Kimi Code does. AppKit lays the
+        /// buttons out inside a 28 pt title-bar container, so the container is made header-tall
+        /// first (the approach Electron uses for `trafficLightPosition`) and the buttons centred in it.
+        func placeTrafficLights() {
+            guard let window, !window.styleMask.contains(.fullScreen),
+                  let close = window.standardWindowButton(.closeButton), let titlebar = close.superview, let container = titlebar.superview else { return }
+            var frame = container.frame
+            if abs(frame.height - DS.headerHeight) > 0.5 || abs(frame.maxY - window.frame.height) > 0.5 {
+                frame.size.height = DS.headerHeight
+                frame.origin.y = window.frame.height - DS.headerHeight
+                container.frame = frame
+            }
+            let size = close.frame.size, y = (titlebar.frame.height - size.height) / 2
+            for (index, type) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+                guard let button = window.standardWindowButton(type) else { continue }
+                let origin = NSPoint(x: DS.trafficLightLeading + CGFloat(index) * DS.trafficLightSpacing, y: y)
+                if abs(button.frame.origin.x - origin.x) > 0.5 || abs(button.frame.origin.y - origin.y) > 0.5 { button.setFrameOrigin(origin) }
+            }
         }
         /// Applied once per window. The window is not movable by its background:
         /// that makes AppKit recompute drag regions for the whole SwiftUI tree on
@@ -276,6 +298,30 @@ struct WindowChrome: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = false
+            // AppKit puts the buttons back on resize and on leaving full screen.
+            for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.placeTrafficLights(); self?.scheduleTrafficLights() } })
+            }
+            // The title bar lays its buttons out again on its own passes (title updates, key changes,
+            // hover). Each reset moves a button, so watching the buttons' and container's frames puts
+            // them back in the same pass, before anything is drawn.
+            let close = window.standardWindowButton(.closeButton)
+            let watched = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) } + [close?.superview?.superview].compactMap { $0 }
+            for view in watched {
+                view.postsFrameChangedNotifications = true
+                observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: view, queue: nil) { [weak self] _ in MainActor.assumeIsolated { self?.placeTrafficLights(); self?.scheduleTrafficLights() } })
+            }
+            scheduleTrafficLights()
+        }
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+        /// A button's frame cannot be changed from inside its own frame-change notification
+        /// (AppKit finishes its layout pass afterwards), so the last button AppKit moves is
+        /// corrected on the next run-loop turn, once per pass.
+        private var trafficLightsPending = false
+        func scheduleTrafficLights() {
+            guard !trafficLightsPending else { return }
+            trafficLightsPending = true
+            DispatchQueue.main.async { [weak self] in self?.trafficLightsPending = false; self?.placeTrafficLights() }
         }
     }
     func makeNSView(context: Context) -> ChromeView { ChromeView() }
@@ -333,13 +379,13 @@ struct ConversationList: View {
                             ForEach(entries) { entry in
                                 switch entry {
                                 case let .header(_, title, detail, first):
-                                    Text(title).help(detail).font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.32)).padding(.horizontal, 10).padding(.top, first ? 6 : 18).padding(.bottom, 6)
+                                    Text(title).help(detail).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.32)).padding(.horizontal, 10).padding(.top, first ? 8 : 18).padding(.bottom, 5)
                                 case let .row(item):
                                     row(item)
                                 }
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
-                        }.padding(.leading, embedded ? 2 : 8).padding(.trailing, 8).padding(.bottom, 16)
+                        }.padding(.horizontal, 8).padding(.bottom, 16)
                     }.scrollIndicators(.automatic).focusable().focused($listFocused).focusEffectDisabled()
                         .onMoveCommand { direction in
                             let items = groups.flatMap(\.items)
