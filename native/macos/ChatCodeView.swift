@@ -40,7 +40,7 @@ enum ChatCodeHighlight {
     static func render(_ text: String, language: String) -> NSAttributedString {
         let key = (language + "\n" + text) as NSString
         if let found = cache.object(forKey: key) { return found }
-        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 4
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 3
         let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
         if !["text", "txt", "log"].contains(language) {
             let rules: [(String, NSColor)] = [
@@ -68,18 +68,25 @@ struct ChatToolRecord: View {
         guard let data = item.input.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data), let pretty = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]), let text = String(data: pretty, encoding: .utf8) else { return item.input }
         return text
     }
+    @State private var hovering = false
+    private var additions: Int { item.fileDiffs.reduce(0) { $0 + $1.additions } }
+    private var deletions: Int { item.fileDiffs.reduce(0) { $0 + $1.deletions } }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { expanded.toggle(); if output.isEmpty { tab = "input" } } label: {
+            Button { withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }; if output.isEmpty { tab = "input" } } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: item.activityIcon).frame(width: 14)
-                    Text(item.activityTitle).fontWeight(.medium).lineLimit(1)
-                    if !item.activitySummary.isEmpty { Text(item.activitySummary).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle).layoutPriority(-1) }
+                    Image(systemName: item.activityIcon).font(.system(size: 11)).frame(width: 14)
+                    Text(item.activityTitle).foregroundStyle(hovering || expanded ? Color.primary : Color.secondary).lineLimit(1)
+                    if !item.activitySummary.isEmpty { Text(item.activitySummary).font(.system(size: 11.5, design: item.activityKind == .command ? .monospaced : .default)).foregroundStyle(item.activityKind == .command ? Color.primary.opacity(0.6) : Color.secondary.opacity(0.8)).lineLimit(1).truncationMode(.tail).layoutPriority(-1) }
                     Spacer(minLength: 0)
-                    if item.running { ProgressView().controlSize(.mini) }
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 0 : -90))
-                }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.vertical, 8).padding(.horizontal, 10).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel((expanded ? "收起 " : "展开 ") + item.activityTitle)
+                    if additions + deletions > 0 {
+                        HStack(spacing: 4) { Text("+\(additions)").foregroundStyle(.green); Text("−\(deletions)").foregroundStyle(.red) }.font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    }
+                    if item.running { ProgressView().controlSize(.mini).scaleEffect(0.8) }
+                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0)).opacity(hovering || expanded ? 0.9 : 0)
+                }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 5).padding(.horizontal, 8)
+                    .background(hovering && !expanded ? DS.rowHover : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
+            }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityLabel((expanded ? "收起 " : "展开 ") + item.activityTitle)
             if expanded {
                 Divider().opacity(0.4)
                 if prose {
@@ -96,7 +103,7 @@ struct ChatToolRecord: View {
                     if content.count > 48000 { Text("显示前 48,000 字符 · 复制可获取完整内容").font(.system(size: 10)).foregroundStyle(.tertiary).padding(10) }
                 }
             }
-        }.background(expanded ? Color.primary.opacity(0.025) : .clear, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(expanded ? Color.primary.opacity(0.07) : .clear))
+        }.background(expanded ? DS.codeSurface : .clear, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(expanded ? DS.hairline : .clear))
     }
     private func tabButton(_ title: String, _ id: String) -> some View { Button { tab = id; copied = false } label: { Text(title).font(.system(size: 10, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4).background(tab == id ? Color.primary.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 5)) }.buttonStyle(.plain).foregroundStyle(tab == id ? .primary : .secondary) }
 }

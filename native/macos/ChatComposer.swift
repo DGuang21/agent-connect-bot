@@ -65,37 +65,34 @@ struct ComposerView: View {
         return all.filter { filter.isEmpty || ($0.title + " " + $0.detail + " " + $0.id).localizedCaseInsensitiveContains(filter) }
     }
     var body: some View {
-        VStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 ComposerAttachments()
                 ComposerSelections()
                 ZStack(alignment: .topLeading) {
-                    if model.draft.isEmpty { Text("发消息，或输入 / 选择技能与命令").font(.system(size: 14)).foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 7).allowsHitTesting(false) }
+                    if model.draft.isEmpty { Text(placeholder).font(DS.Font.reading).foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
                     NativeMessageEditor(text: $model.draft, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
                         .frame(height: editorHeight).accessibilityLabel("消息")
+                }.padding(.horizontal, 4)
+                HStack(spacing: 4) {
+                    addMenu
+                    modeChips
+                    Spacer(minLength: 8)
+                    modelControls
+                    ContextIndicator(usage: model.contextUsage).fixedSize()
+                    sendButton
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) { toolControls; Spacer(minLength: 8); modelControls; sendControls }
-                    VStack(spacing: 6) {
-                        HStack(spacing: 4) { toolControls; Spacer(); ContextIndicator(usage: model.contextUsage) }
-                        HStack(spacing: 4) { modelControls; Spacer(minLength: 2); sendButton }
-                    }
-                }
-            }.padding(12).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(editorFocused ? Color.agentAccent.opacity(0.35) : Color.primary.opacity(0.10)))
-                .shadow(color: .black.opacity(0.035), radius: 14, y: 4)
+            }.padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(editorFocused ? Color.agentAccent.opacity(0.35) : Color.primary.opacity(0.11)))
+                .shadow(color: .black.opacity(editorFocused ? 0.06 : 0.035), radius: 12, y: 3)
                 .overlay(alignment: .topLeading) { if panel != nil { commandPanel.offset(y: -commandPanelHeight - 8) } }
                 .zIndex(1)
-            HStack(spacing: 10) {
-                Button { open("commands") } label: { Label("快捷命令", systemImage: "slash.circle") }
-                Divider().frame(height: 10)
-                Button(action: showHistory) { Label("我的提问", systemImage: "text.bubble") }
-                Button(action: previousQuestion) { Image(systemName: "chevron.up").frame(width: 20, height: 18) }.help("定位上一个提问").accessibilityLabel("定位上一个提问")
-                Button(action: nextQuestion) { Image(systemName: "chevron.down").frame(width: 20, height: 18) }.help("下一个提问或回到最新").accessibilityLabel("定位下一个提问")
-                Spacer()
-                Text(model.running ? (model.capabilities.steer == true ? "正在执行 · ⌘↩ 追加指令" : "正在执行 · 可以继续编辑草稿") : "⌘↩ 发送 · ↩ 换行")
-            }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary.opacity(0.75)).padding(.horizontal, 5)
-        }.padding(.horizontal, 28).padding(.top, 10).padding(.bottom, 10).frame(maxWidth: 808).frame(maxWidth: .infinity)
+            if model.running {
+                Text(model.capabilities.steer == true ? "正在执行 · ⌘↩ 追加指令到当前任务" : "正在执行 · 可以继续编辑草稿")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary).frame(maxWidth: .infinity, alignment: .center).transition(.opacity)
+            }
+        }.padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 14).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
+            .background { Group { Button("", action: previousQuestion).keyboardShortcut(.upArrow, modifiers: [.command, .option]); Button("", action: nextQuestion).keyboardShortcut(.downArrow, modifiers: [.command, .option]); Button("", action: showHistory).keyboardShortcut("h", modifiers: [.command, .shift]) }.opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
             .popover(isPresented: $showGoal) { goalEditor }
             .sheet(isPresented: $showMCP) { ConversationMCPView() }
             .popover(isPresented: $showReview) { ReviewLauncher() }
@@ -105,17 +102,34 @@ struct ComposerView: View {
             .onChange(of: query) { _, _ in selection = 0 }
             .onChange(of: model.selectedID) { _, _ in palette = nil; dismissedSlash = nil; recall.reset() }
     }
-    private var toolControls: some View {
-        HStack(spacing: 2) {
-            if model.capabilities.images || model.capabilities.files { toolButton("paperclip", "添加附件", label: "附件", action: model.addAttachments) }
-            if !model.capabilities.skills.isEmpty { toolButton("wand.and.stars", "添加 Skill", label: "Skill") { open("skills") } }
-            toolButton("puzzlepiece.extension", "MCP 工具", label: "MCP") { showMCP = true }
-            if model.capabilities.plan { toolButton("list.bullet.clipboard", model.composer.plan ? "退出 Plan" : "Plan · 先制定计划", active: model.composer.plan) { model.composer.plan.toggle() } }
-            if model.capabilities.goal { toolButton("scope", "设定 Goal", active: !model.composer.goal.isEmpty) { showGoal = true } }
-        }
+    private var placeholder: String { model.running && model.capabilities.steer == true ? "追加指令，或输入 / 查看命令" : "给 \(agentDisplayName(model.selected?.provider ?? "")) 发消息，输入 / 查看命令" }
+    private var addMenu: some View {
+        Menu {
+            if model.capabilities.images || model.capabilities.files { Button("添加图片或文件…", systemImage: "paperclip", action: model.addAttachments) }
+            if !model.capabilities.skills.isEmpty { Button("选择 Skill…", systemImage: "wand.and.stars") { open("skills") } }
+            Button("MCP 工具…", systemImage: "puzzlepiece.extension") { showMCP = true }
+            if model.capabilities.plan || model.capabilities.goal { Divider() }
+            if model.capabilities.plan { Toggle(isOn: $model.composer.plan) { Label("先制定计划（Plan）", systemImage: "list.bullet.clipboard") } }
+            if model.capabilities.goal { Button(model.composer.goal.isEmpty ? "设定持续目标（Goal）…" : "编辑持续目标…", systemImage: "scope") { showGoal = true } }
+            if model.capabilities.review == true && !model.running { Divider(); Button("代码审查…", systemImage: "checkmark.seal") { showReview = true } }
+            if model.capabilities.rollback == true && !model.running && model.messages.contains(where: { $0.type == "user_message" }) { Button("回退上一轮…", systemImage: "arrow.uturn.backward") { confirmRollback = true } }
+            Divider()
+            Button("所有命令", systemImage: "command") { open("commands") }
+            Button("我的提问 ⇧⌘H", systemImage: "text.bubble", action: showHistory)
+        } label: {
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7)).frame(width: 30, height: 30).background(Color.primary.opacity(0.05), in: Circle()).contentShape(Circle())
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("附件、Skill、MCP 与更多命令").accessibilityLabel("更多操作")
     }
-    private func toolButton(_ icon: String, _ title: String, label: String? = nil, active: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) { HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 12)); if let label { Text(label).font(.system(size: 10, weight: .medium)) } }.foregroundStyle(active ? Color.agentAccent : .secondary).padding(.horizontal, label == nil ? 8 : 7).frame(height: 29).background(active ? Color.agentAccent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
+    @ViewBuilder private var modeChips: some View {
+        if model.composer.plan { chip("Plan", symbol: "list.bullet.clipboard") { model.composer.plan = false } }
+        if !model.composer.goal.isEmpty { chip("Goal", symbol: "scope", detail: model.composer.goal) { model.composer.goal = "" } }
+    }
+    private func chip(_ title: String, symbol: String, detail: String? = nil, remove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 10))
+            Text(title).font(.system(size: 11, weight: .medium))
+            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).frame(width: 12, height: 12) }.buttonStyle(.plain).accessibilityLabel("关闭 " + title)
+        }.foregroundStyle(Color.agentAccent).padding(.leading, 8).padding(.trailing, 5).frame(height: 24).background(Color.agentAccent.opacity(0.09), in: Capsule()).help(detail ?? title)
     }
     private var modelControls: some View {
         HStack(spacing: 6) {
@@ -123,8 +137,8 @@ struct ComposerView: View {
                 Menu {
                     FlatMenuChoice(title: "沿用会话模型", value: "", selection: $model.composer.model)
                     ForEach(model.availableModels) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.model) }
-                } label: { controlLabel(modelLabel, icon: "cpu") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.primary).help("切换模型").accessibilityLabel("切换模型")
+                } label: { controlLabel(modelLabel) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("切换模型").accessibilityLabel("切换模型")
             }
             if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
                 Menu {
@@ -134,26 +148,25 @@ struct ComposerView: View {
                     }
                     let modes = model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }
                     if !modes.isEmpty { Divider(); ForEach(modes) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.mode) } }
-                } label: { controlLabel(permissionLabel, icon: "shield") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.primary).help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
+                } label: { controlLabel(permissionLabel) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
             }
         }
     }
-    private var sendControls: some View { HStack(spacing: 8) { ContextIndicator(usage: model.contextUsage).fixedSize(); sendButton } }
     private var sendButton: some View {
         Group {
             if model.running {
                 if model.capabilities.steer == true {
-                    Button(action: model.steer) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.055), in: Circle()) }.buttonStyle(.plain).disabled(!model.canSteer).help("追加指令到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
+                    Button(action: model.steer) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()) }.buttonStyle(.plain).disabled(!model.canSteer).help("追加指令到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
                 }
-                Button { if let key = model.selectedID { model.action("stop", ["key": key]) } } label: { Image(systemName: "stop.fill").font(.system(size: 11)).frame(width: 30, height: 30).background(Color.primary.opacity(0.075), in: Circle()) }.buttonStyle(.plain).help("停止任务").accessibilityLabel("停止任务")
+                Button { if let key = model.selectedID { model.action("stop", ["key": key]) } } label: { Image(systemName: "stop.fill").font(.system(size: 10)).foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 30, height: 30).background(Color.primary.opacity(0.85), in: Circle()) }.buttonStyle(.plain).help("停止任务").accessibilityLabel("停止任务")
             } else {
-                Button(action: submit) { Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }.foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(canSend ? Color.agentAccent : Color.primary.opacity(0.055), in: Circle()) }.buttonStyle(.plain).disabled(!canSend).help("发送消息 ⌘↩").accessibilityLabel("发送消息")
+                Button(action: submit) { Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }.foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()).animation(.easeOut(duration: 0.12), value: canSend) }.buttonStyle(.plain).disabled(!canSend).help("发送消息 ⌘↩").accessibilityLabel("发送消息")
             }
         }
     }
-    private func controlLabel(_ title: String, icon: String) -> some View {
-        HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 11)); Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)) }.padding(.horizontal, 8).frame(height: 29).frame(maxWidth: 180).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+    private func controlLabel(_ title: String) -> some View {
+        HStack(spacing: 4) { Text(title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary) }.foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 170).contentShape(Rectangle())
     }
     private var commandPanel: some View {
         VStack(alignment: .leading, spacing: 0) {

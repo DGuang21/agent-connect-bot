@@ -2,6 +2,17 @@ import SwiftUI
 import AppKit
 
 extension ChatMessage {
+    private static let questionReply = try! NSRegularExpression(pattern: #"<send_user_message_question_reply>\s*([\s\S]*?)\s*</send_user_message_question_reply>"#)
+    /// Codex records answers to `request_user_input` as a tagged JSON user message.
+    var questionAnswers: [(question: String, answer: String)]? {
+        guard type == "user_message", let match = Self.questionReply.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let range = Range(match.range(at: 1), in: text),
+              let data = String(text[range]).data(using: .utf8), let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        let answers = rows.compactMap { row -> (String, String)? in
+            let answer = row["answer"] as? String ?? (row["answers"] as? [String])?.joined(separator: "、") ?? ""
+            return answer.isEmpty ? nil : (row["question"] as? String ?? "问题", answer)
+        }
+        return answers.isEmpty ? nil : answers
+    }
     private static let browserDirective = try! NSRegularExpression(pattern: #"^::browser-complete\{title="([^"\n]*)"\}\s*$"#)
     var browserCompletion: String? {
         guard type == "assistant_message", let match = Self.browserDirective.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let range = Range(match.range(at: 1), in: text) else { return nil }
@@ -27,40 +38,50 @@ struct ChatDetail: View {
             DirectAIChatView(store: model.directAI, chatID: id, windowControls: windowControls)
         } else if let selected = model.selected {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     if !windowControls { QuietIconButton(symbol: "sidebar.left", title: model.compactConversationList ? "显示对话列表 ⌘\\" : "收起对话列表 ⌘\\") { model.compactConversationList.toggle() } }
-                    AgentMark(provider: selected.provider, size: 24)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(selected.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(selected.title)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(selected.title)
                         HStack(spacing: 5) {
-                            Circle().fill(model.connection == "已连接" ? Color.green.opacity(0.7) : Color.orange).frame(width: 4, height: 4)
-                            Text(model.connection.isEmpty ? "正在连接" : model.connection).fixedSize()
-                            Text("·")
-                            Text(model.deviceName(selected.deviceId) + (selected.project.isEmpty ? "" : " / " + selected.project)).lineLimit(1).truncationMode(.middle)
-                        }.font(.system(size: 11)).foregroundStyle(Color.secondary.opacity(0.85))
-                    }
+                            AgentMark(provider: selected.provider, size: 12)
+                            Text(model.agentName(selected.provider))
+                            Text("·").foregroundStyle(.tertiary)
+                            Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "") + (selected.project.isEmpty ? "" : " / " + selected.project)).lineLimit(1).truncationMode(.middle)
+                            if model.connection != "已连接" {
+                                Text("·").foregroundStyle(.tertiary)
+                                Circle().fill(Color.orange).frame(width: 5, height: 5)
+                                Text(model.connection.isEmpty ? "正在连接" : model.connection).foregroundStyle(.orange).fixedSize()
+                            }
+                        }.font(.system(size: 11)).foregroundStyle(.secondary)
+                    }.padding(.leading, windowControls ? 0 : 4)
                     Spacer(minLength: 8)
                     if let issue = model.readSyncIssues[selected.id] {
-                        Button { model.retryReadSync(selected) } label: { Image(systemName: "icloud.slash").font(.system(size: 12)).foregroundStyle(.orange) }.buttonStyle(QuietButtonStyle()).help("已读状态尚未同步，点击重试。\n" + issue).accessibilityLabel("同步已读状态")
+                        HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
                     }
                     if model.connection != "已连接" {
-                        Button { model.action("select", ["key": selected.id, "force": true]) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }.buttonStyle(QuietButtonStyle()).help("重新连接当前对话").accessibilityLabel("重新连接当前对话")
+                        HeaderIconButton(symbol: "arrow.clockwise", title: "重新连接当前对话") { model.action("select", ["key": selected.id, "force": true]) }
                     } else {
-                        Button { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } } label: { Image(systemName: "arrow.clockwise").font(.system(size: 12)) }.buttonStyle(QuietButtonStyle()).help("刷新会话状态").accessibilityLabel("刷新会话状态")
+                        HeaderIconButton(symbol: "arrow.clockwise", title: "刷新会话状态") { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } }
                     }
+                    HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
+                        .keyboardShortcut("f", modifiers: [.command, .shift])
+                        .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                            ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environmentObject(model).environmentObject(model.chat)
+                        }
                     // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
                     let pending = model.chat.changedFileCount
                     Button { withAnimation(.easeOut(duration: 0.18)) { inspectorOpen.toggle() } } label: {
-                        HStack(spacing: 5) { Image(systemName: "sidebar.right"); if pending > 0 && !inspectorOpen { Text("\(pending)").monospacedDigit() } }.font(.system(size: 11)).padding(.horizontal, 8).frame(height: 28)
-                    }.buttonStyle(QuietButtonStyle(selected: inspectorOpen)).help("改动、终端、工件与调度 ⌥⌘I").accessibilityLabel(inspectorOpen ? "关闭检查器" : "打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
-                    Button { showHistory.toggle() } label: { Label("查找", systemImage: "magnifyingglass").font(.system(size: 11)).padding(.horizontal, 8).frame(height: 28) }.buttonStyle(QuietButtonStyle()).help("搜索与定位消息 ⇧⌘F").keyboardShortcut("f", modifiers: [.command, .shift]).popover(isPresented: $showHistory, arrowEdge: .trailing) {
-                        ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environmentObject(model).environmentObject(model.chat)
-                    }
-                }.padding(.leading, windowControls ? 94 : 18).padding(.trailing, 18).frame(height: 56)
-                Divider().opacity(0.45)
+                        HStack(spacing: 5) {
+                            Image(systemName: "sidebar.right").font(.system(size: 13))
+                            if pending > 0 { Text("\(pending)").font(.system(size: 11, weight: .medium)).monospacedDigit() }
+                        }.foregroundStyle(inspectorOpen ? Color.agentAccent : .secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
+                    }.buttonStyle(QuietButtonStyle(selected: inspectorOpen)).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
+                        .accessibilityLabel(inspectorOpen ? "关闭检查器" : "打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
+                }.padding(.leading, windowControls ? DS.trafficLightInset : 12).padding(.trailing, 12).frame(height: DS.headerHeight)
+                Divider().opacity(0.6)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 26) {
+                        LazyVStack(alignment: .leading, spacing: 28) {
                             if model.hasMoreHistory { HStack { Spacer(); Button(model.olderBusy ? "正在加载…" : "查看更早的消息") { followsBottom = false; model.older() }.buttonStyle(.borderless).disabled(model.olderBusy); Spacer() } }
                             if model.messages.isEmpty {
                                 if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
@@ -83,15 +104,15 @@ struct ChatDetail: View {
                             TaskProgressView().environmentObject(model).environmentObject(model.chat)
                             DispatchInlineSummary(source: selected.id)
                             ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environmentObject(model) }
-                            if model.running && (model.chatBlocks.last?.isUser ?? true) { HStack(spacing: 8) { ProgressView().controlSize(.mini); Text("\(model.agentName(selected.provider)) 正在处理").font(.caption).foregroundStyle(.secondary) } }
+                            if model.running && (model.chatBlocks.last?.isUser ?? true) { ThinkingIndicator(provider: selected.provider) }
                             Color.clear.frame(height: 1).id("bottom")
-                        }.padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: 808).frame(maxWidth: .infinity)
+                        }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 24).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
                             .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
                     }
                     .scrollIndicators(.hidden)
                     // New content grows from the bottom natively; explicit follow is coalesced below.
                     .defaultScrollAnchor(.bottom)
-                    .overlay(alignment: .bottomTrailing) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 13, weight: .semibold)).padding(11).background(.regularMaterial, in: Circle()).shadow(color: .black.opacity(0.08), radius: 5, y: 2) }.buttonStyle(.plain).help("回到最新消息").padding(20) } }
+                    .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 30).background(DS.panel, in: Circle()).overlay(Circle().strokeBorder(DS.hairline)).shadow(color: .black.opacity(0.10), radius: 6, y: 2) }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
                     // Streaming text changes many times per second; follow at most once per frame.
                     .onChange(of: model.messages.last?.text) { _, _ in
                         guard followsBottom, !followPending else { return }
@@ -144,24 +165,34 @@ struct MessageView: View, Equatable {
     var body: some View {
         if let title = item.browserCompletion {
             Label("浏览器操作已完成", systemImage: "checkmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7).help(title)
+        } else if let answers = item.questionAnswers {
+            HStack { Spacer(minLength: 80); QuestionAnswerCard(answers: answers) }
         } else if item.type == "user_message" {
-            VStack(alignment: .trailing, spacing: 0) {
+            VStack(alignment: .trailing, spacing: 4) {
                 HStack(alignment: .top) {
-                    Spacer(minLength: 38)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(item.text).textSelection(.enabled).font(.system(size: 14)).lineSpacing(5).lineLimit(!expanded && item.text.count > 700 ? 7 : nil).fixedSize(horizontal: false, vertical: true)
-                        if item.text.count > 700 { Button(expanded ? "收起提问" : "展开完整提问") { expanded.toggle() }.buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.agentAccent) }
-                        ForEach(Array(item.attachmentNames.enumerated()), id: \.offset) { _, name in Label(name, systemImage: "paperclip").font(.caption).foregroundStyle(.secondary).padding(7).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6)) }
-                    }.padding(.horizontal, 15).padding(.vertical, 11).background(Color.adaptive(0xEFEEEB, 0x292C33), in: RoundedRectangle(cornerRadius: 15))
-                        .frame(maxWidth: 600, alignment: .trailing)
+                    Spacer(minLength: 80)
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !item.attachmentNames.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(Array(item.attachmentNames.enumerated()), id: \.offset) { _, name in
+                                    Label(name, systemImage: "paperclip").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 4).background(Color.primary.opacity(0.05), in: Capsule())
+                                }
+                            }
+                        }
+                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(4).lineLimit(!expanded && item.text.count > 700 ? 8 : nil).fixedSize(horizontal: false, vertical: true)
+                        if item.text.count > 700 { Button(expanded ? "收起" : "展开全部") { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } }.buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.agentAccent) }
+                    }.padding(.horizontal, 14).padding(.vertical, 10).background(DS.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .frame(maxWidth: 560, alignment: .trailing)
                 }
-            }.overlay(alignment: .bottomTrailing) { messageActions(user: true).offset(y: 25) }.padding(.bottom, 10).onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
+                messageActions(user: true)
+            }.onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
         } else if item.type == "assistant_message" {
-            VStack(alignment: .leading, spacing: compact ? 6 : 12) {
-                if showHeader { HStack(spacing: 8) { AgentMark(provider: provider, size: 23); Text(agentDisplayName(provider)).font(.system(size: 12, weight: .semibold)) } }
+            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+                if showHeader { HStack(spacing: 8) { AgentMark(provider: provider, size: 20); Text(agentDisplayName(provider)).font(.system(size: 13, weight: .semibold)) } }
                 MarkdownContent(text: item.text, fileCards: item.artifacts)
+                    .foregroundStyle(compact ? Color.primary.opacity(0.82) : Color.primary)
                 ForEach(item.artifacts) { reference in ArtifactCard(reference: reference) }
-                if !item.text.isEmpty && !compact { messageActions(user: false).padding(.top, -4) }
+                if !item.text.isEmpty && !compact { messageActions(user: false) }
             }.frame(maxWidth: .infinity, alignment: .leading).onHover { hovering = $0 }.contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) } }
         } else {
             VStack(alignment: .leading, spacing: 8) {
@@ -172,14 +203,16 @@ struct MessageView: View, Equatable {
     }
     private func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string); copied = true }
     private func messageActions(user: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
-            actionButton("quote.bubble", "引用到输入框") { model.reuseMessage(item.text, quote: true) }
-            if user { actionButton("square.and.pencil", "再次编辑") { model.reuseMessage(item.text) } }
-        }.foregroundStyle(.secondary).opacity(hovering || copied ? 1 : 0).accessibilityHidden(false)
+            actionButton("text.quote", "引用到输入框") { model.reuseMessage(item.text, quote: true) }
+            if user { actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) } }
+        }.foregroundStyle(.secondary).opacity(hovering || copied ? 1 : 0).animation(.easeOut(duration: 0.12), value: hovering)
+            .padding(.leading, user ? 0 : -6).accessibilityHidden(false)
+            .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
     private func actionButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 11)).frame(width: 25, height: 22).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
+        Button(action: action) { Image(systemName: icon).font(.system(size: 11)).frame(width: 26, height: 24).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
     }
 
 
@@ -190,7 +223,7 @@ struct MarkdownContent: View {
     var fileCards: [ArtifactReference] = []
     var body: some View {
         let parts = ChatMarkdownBlock.parse(text)
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
                 switch part {
                 case let .code(language, text, complete): CodeBlock(part: language + "\n" + text, complete: complete)
@@ -217,28 +250,40 @@ struct CodeBlock: View {
     @State private var expanded = false
     @State private var wrap = false
     @State private var copied = false
+    @State private var hovering = false
     var body: some View {
         let split = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         let language = String(split.first ?? "").trimmingCharacters(in: .whitespaces).lowercased()
         let code = split.count > 1 ? String(split[1]).trimmingCharacters(in: .newlines) : part
         let lines = code.filter { $0 == "\n" }.count + 1
         VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 10))
-                Text(language.isEmpty ? "代码" : language).font(.system(size: 10, weight: .medium, design: .monospaced))
-                if !complete { Text("正在生成").foregroundStyle(.tertiary) }
+            HStack(spacing: 6) {
+                Text(language.isEmpty ? "code" : language).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                if !complete { ProgressView().controlSize(.mini).scaleEffect(0.7); Text("正在生成").font(.system(size: 11)).foregroundStyle(.tertiary) }
                 Spacer()
-                Button { wrap.toggle() } label: { Image(systemName: "text.word.spacing") }.help(wrap ? "取消自动换行" : "自动换行").accessibilityLabel("代码自动换行")
-                if complete { Button { model.previewCode(code, language: language) } label: { Label("预览", systemImage: "arrow.up.right.square") } }
-                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }.help("复制代码").accessibilityLabel("复制代码")
-            }.font(.system(size: 10)).foregroundStyle(.secondary).buttonStyle(.plain).padding(.horizontal, 13).frame(height: 34).background(Color.primary.opacity(0.025))
-            Divider().opacity(0.35)
-            ChatCodeView(text: String(code.prefix(100000)), language: language, wrap: wrap).frame(height: min(expanded ? 520 : 248, max(50, CGFloat(lines) * 20 + 24)))
-            if lines > 11 {
-                Divider().opacity(0.35)
-                HStack { Text("\(lines) 行").foregroundStyle(.tertiary); Spacer(); Button(expanded ? "收起" : "展开代码") { expanded.toggle() }.foregroundStyle(Color.agentAccent) }.font(.system(size: 10)).buttonStyle(.plain).padding(.horizontal, 13).frame(height: 29)
+                Group {
+                    codeButton("text.word.spacing", wrap ? "取消自动换行" : "自动换行", active: wrap) { wrap.toggle() }
+                    if complete { codeButton("arrow.up.right.square", "在侧栏预览") { model.previewCode(code, language: language) } }
+                    Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string); copied = true } label: {
+                        HStack(spacing: 4) { Image(systemName: copied ? "checkmark" : "doc.on.doc"); Text(copied ? "已复制" : "复制") }.font(.system(size: 11)).padding(.horizontal, 7).frame(height: 24)
+                    }.buttonStyle(QuietButtonStyle()).foregroundStyle(.secondary).help("复制代码").accessibilityLabel("复制代码")
+                }.opacity(hovering || copied ? 1 : 0.55)
+            }.padding(.leading, 14).padding(.trailing, 6).frame(height: 34)
+            Divider().opacity(0.5)
+            ChatCodeView(text: String(code.prefix(100000)), language: language, wrap: wrap).frame(height: min(expanded ? 560 : 280, max(44, CGFloat(lines) * 19 + 24)))
+            if lines > 13 {
+                Divider().opacity(0.5)
+                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                    HStack(spacing: 5) { Text(expanded ? "收起" : "展开全部 \(lines) 行"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)) }
+                        .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).frame(height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
-        }.background(Color.adaptive(0xF6F5F2, 0x202329), in: RoundedRectangle(cornerRadius: 10)).clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.075)))
+        }.background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.hairline)).onHover { hovering = $0 }
+            .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
+    }
+    private func codeButton(_ symbol: String, _ title: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.system(size: 11)).frame(width: 24, height: 24) }.buttonStyle(QuietButtonStyle(selected: active)).foregroundStyle(active ? Color.agentAccent : .secondary).help(title).accessibilityLabel(title)
     }
 }
 final class MessageTextView: NSTextView {
@@ -298,13 +343,21 @@ struct InteractionView: View {
     let interaction: AgentInteraction
     @State private var answers: [String: String] = [:]
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(interaction.kind == "approval" ? "需要你的确认" : "Agent 有几个问题", systemImage: "hand.raised").font(.headline).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: interaction.kind == "approval" ? "hand.raised.fill" : "questionmark.bubble.fill").font(.system(size: 12)).foregroundStyle(.orange)
+                Text(interaction.kind == "approval" ? "需要你的确认" : "Agent 有几个问题").font(.system(size: 13, weight: .semibold))
+                if interaction.kind == "approval", let tool = interaction.request["tool_name"] as? String, !tool.isEmpty { Text(tool).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 2).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4)) }
+                Spacer(minLength: 0)
+            }
             if interaction.kind == "approval" {
-                if let tool = interaction.request["tool_name"] as? String, !tool.isEmpty { Text(tool).font(DS.Font.captionStrong).foregroundStyle(.secondary) }
-                Text(interaction.request["action"] as? String ?? "是否允许这次操作？").textSelection(.enabled)
+                Text(interaction.request["action"] as? String ?? "是否允许这次操作？").font(DS.Font.reading).textSelection(.enabled)
                 ApprovalPreview(value: interaction.request["tool_input_display"])
-                HStack { Button("拒绝") { model.answer(interaction, ["decision": "rejected"]) }.keyboardShortcut(.cancelAction); Button("允许这一次") { model.answer(interaction, ["decision": "approved"]) }.buttonStyle(.borderedProminent) }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("拒绝") { model.answer(interaction, ["decision": "rejected"]) }.keyboardShortcut(.cancelAction).controlSize(.large)
+                    Button("允许这一次") { model.answer(interaction, ["decision": "approved"]) }.buttonStyle(.borderedProminent).controlSize(.large)
+                }
             } else {
                 let questions = interaction.request["questions"] as? [[String: Any]] ?? []
                 ForEach(Array(questions.enumerated()), id: \.offset) { _, question in
@@ -324,6 +377,32 @@ struct InteractionView: View {
                     model.answer(interaction, ["answers": values])
                 }.buttonStyle(.borderedProminent)
             }
-        }.padding(18).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 12)).overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.2)) }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(DS.panel, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.orange.opacity(0.35)) }
+            .shadow(color: .black.opacity(0.05), radius: 10, y: 3)
+    }
+}
+
+/// A compact record of answers the user gave to an Agent's question.
+struct QuestionAnswerCard: View {
+    let answers: [(question: String, answer: String)]
+    @State private var expanded = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.bubble").font(.system(size: 12)).foregroundStyle(Color.agentAccent)
+                    Text(answers.count == 1 ? "回答了 Agent 的问题" : "回答了 Agent 的 \(answers.count) 个问题").font(.system(size: 12, weight: .medium))
+                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(expanded ? 90 : 0))
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            ForEach(Array(answers.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 3) {
+                    if expanded { Text(row.question).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                    Text(row.answer).font(DS.Font.reading).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: 560, alignment: .leading)
+            .background(DS.userBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }

@@ -10,12 +10,25 @@ enum DS {
         static let body = SwiftUI.Font.system(size: 13)
         static let title = SwiftUI.Font.system(size: 14, weight: .semibold)
         static let mono = SwiftUI.Font.system(size: 11.5, design: .monospaced)
+        static let reading = SwiftUI.Font.system(size: 14)
     }
+    /// One size for every navigation control so brand marks and SF Symbols share a grid.
+    enum Rail { static let width: CGFloat = 56, button: CGFloat = 34, symbol: CGFloat = 15, mark: CGFloat = 18 }
+    /// Height shared by every column header so titles and dividers line up across panes.
+    static let headerHeight: CGFloat = 52
+    /// Leading inset for headers that sit under the traffic-light buttons.
+    static let trafficLightInset: CGFloat = 78
+    static let readingWidth: CGFloat = 760
     /// Opaque panel surfaces (popovers and inspectors must not show content through).
-    static let panel = Color.adaptive(0xFFFFFF, 0x1F2127)
-    static let panelHeader = Color.adaptive(0xF7F6F9, 0x24262D)
+    static let panel = Color.adaptive(0xFFFFFF, 0x1E1F23)
+    static let panelHeader = Color.adaptive(0xFAFAF9, 0x232428)
     static let hairline = Color.primary.opacity(0.08)
     static let selection = Color.agentAccent.opacity(0.12)
+    static let rowSelection = Color.adaptive(0xE9E7F3, 0x2E2C3D)
+    static let rowHover = Color.primary.opacity(0.045)
+    static let userBubble = Color.adaptive(0xF1F0EE, 0x2A2B30)
+    static let codeSurface = Color.adaptive(0xF7F6F4, 0x1A1B1F)
+    static let inlineCode = Color.adaptive(0xEEECE8, 0x2D2F35)
 }
 
 /// Segmented tab bar used by the conversation inspector.
@@ -30,16 +43,51 @@ struct InspectorTabs<Tab: Hashable & Identifiable>: View {
             ForEach(tabs) { tab in
                 Button { selection = tab } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: symbol(tab)).font(.system(size: 11))
-                        Text(title(tab)).font(DS.Font.captionStrong)
-                        if badge(tab) > 0 { Text("\(badge(tab))").font(.system(size: 10, weight: .semibold)).monospacedDigit().padding(.horizontal, 5).padding(.vertical, 1).background(Color.primary.opacity(0.08), in: Capsule()) }
+                        Text(title(tab)).font(.system(size: 12, weight: selection == tab ? .semibold : .regular))
+                        if badge(tab) > 0 { Text("\(badge(tab))").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(selection == tab ? Color.agentAccent : Color.secondary).padding(.horizontal, 5).frame(minWidth: 16, minHeight: 15).background(selection == tab ? Color.agentAccent.opacity(0.12) : Color.primary.opacity(0.07), in: Capsule()) }
                     }
-                    .foregroundStyle(selection == tab ? Color.agentAccent : .secondary)
+                    .foregroundStyle(selection == tab ? Color.primary : .secondary)
                     .padding(.horizontal, 10).frame(height: 28)
-                    .background(selection == tab ? DS.selection : .clear, in: RoundedRectangle(cornerRadius: DS.Radius.s))
+                    .background(selection == tab ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 7))
                     .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(title(tab)).accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
         }
+    }
+}
+
+/// 28pt square title-bar control with hover feedback; one size across every header.
+struct HeaderIconButton: View {
+    let symbol: String
+    let title: String
+    var tint: Color = .secondary
+    var selected = false
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(selected ? Color.agentAccent : tint).frame(width: 28, height: 28)
+        }.buttonStyle(QuietButtonStyle(selected: selected)).help(title).accessibilityLabel(title)
+    }
+}
+
+/// Shown while the Agent has accepted a message but not produced output yet.
+struct ThinkingIndicator: View {
+    let provider: String
+    @State private var phase = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        HStack(spacing: 8) {
+            AgentMark(provider: provider, size: 18)
+            HStack(spacing: 4) {
+                ForEach(0..<3) { index in
+                    Circle().fill(Color.secondary).frame(width: 5, height: 5).opacity(reduceMotion ? 0.5 : phase == index ? 0.9 : 0.25)
+                }
+            }
+        }
+        .task {
+            guard !reduceMotion else { return }
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(380)); withAnimation(.easeInOut(duration: 0.3)) { phase = (phase + 1) % 3 } }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(agentDisplayName(provider)) 正在处理")
     }
 }

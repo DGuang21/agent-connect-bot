@@ -50,15 +50,15 @@ struct SidebarQuotaView: View {
     @State private var expanded = false
     var body: some View {
         Button { expanded.toggle(); if expanded { model.refreshQuotas() } } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 13))
-                if !compact {
+            if compact { RailGlyph(symbol: "gauge.with.dots.needle.33percent", selected: expanded) } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 13))
                     Text("额度").font(.system(size: 12, weight: .medium))
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
-                }
-            }.foregroundStyle(.secondary).padding(.horizontal, compact ? 0 : 10).frame(width: compact ? 40 : nil, height: compact ? 38 : 32).contentShape(Rectangle())
-        }.buttonStyle(QuietButtonStyle()).accessibilityLabel("额度，点击加载设备额度").help("点击后获取设备额度")
+                }.foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
+            }
+        }.buttonStyle(QuietButtonStyle(bare: compact)).accessibilityLabel("额度，点击加载设备额度").help("点击后获取设备额度")
             .popover(isPresented: $expanded, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack { Text("设备额度").font(.system(size: 13, weight: .semibold)); Spacer(); Button { model.refreshQuotas() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(model.loadingQuotas).help("刷新额度") }.padding(16)

@@ -48,13 +48,18 @@ struct TaskProgressView: View {
                 Button { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } } label: {
                     HStack(spacing: 9) {
                         Image(systemName: completed == model.planSteps.count && !model.planSteps.isEmpty ? "checkmark.circle.fill" : "list.bullet.clipboard").foregroundStyle(Color.agentAccent)
-                        Text(model.planSteps.isEmpty ? "当前目标" : completed == model.planSteps.count ? "计划已完成" : "任务计划").font(.system(size: 11, weight: .semibold))
-                        if !model.planSteps.isEmpty { Text("\(completed) / \(model.planSteps.count)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary) }
+                        Text(model.planSteps.isEmpty ? "当前目标" : completed == model.planSteps.count ? "计划已完成" : "任务计划").font(.system(size: 12, weight: .semibold))
+                        if !model.planSteps.isEmpty {
+                            Text("\(completed) / \(model.planSteps.count)").font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary)
+                            ProgressView(value: Double(completed), total: Double(max(1, model.planSteps.count))).progressViewStyle(.linear).frame(width: 60).tint(.agentAccent)
+                        }
                         Spacer()
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.tertiary)
                     }.contentShape(Rectangle()).padding(12)
                 }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起任务计划" : "展开任务计划")
-                if !expanded, let activeStep { Text(activeStep).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal, 12).padding(.bottom, 12) }
+                if !expanded, let preview = activeStep ?? (model.planSteps.isEmpty && !model.goalSummary.isEmpty ? model.goalSummary : nil) {
+                    Text(preview).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal, 12).padding(.bottom, 12).padding(.top, -4)
+                }
                 if expanded {
                     Divider().opacity(0.4).padding(.horizontal, 12)
                     VStack(alignment: .leading, spacing: 11) {
@@ -67,7 +72,7 @@ struct TaskProgressView: View {
                         }
                     }.padding(12)
                 }
-            }.background(Color.agentAccent.opacity(0.035), in: RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.agentAccent.opacity(0.09)))
+            }.background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.hairline))
         }
     }
 }

@@ -26,8 +26,8 @@ struct ConversationInspector: View {
                               symbol: { ["changes": "plusminus", "terminal": "terminal", "artifacts": "doc.richtext", "dispatch": "point.3.connected.trianglepath.dotted"][$0.rawValue]! }, badge: badge)
                 Spacer(minLength: 0)
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24) }.buttonStyle(QuietButtonStyle()).help("关闭检查器").accessibilityLabel("关闭检查器")
-            }.padding(.horizontal, DS.Space.m).frame(height: 48).background(DS.panelHeader)
-            Divider()
+            }.padding(.horizontal, 10).frame(height: DS.headerHeight)
+            Divider().opacity(0.6)
             Group {
                 switch tab {
                 case .changes: ChangesPanel()

@@ -1,25 +1,26 @@
 import SwiftUI
 
 // A fixed navigation rail leaves the two resizable panes to conversations and
-// content. Buttons keep full VoiceOver labels and hover help without text rows.
+// content. Every control shares one square so brand marks and symbols align.
 struct SidebarRail: View {
     @EnvironmentObject var model: AppModel
     private func selected(_ scope: String) -> Bool { !model.showingStatistics && !model.showingNewConversation && model.scope == scope }
     var body: some View {
         VStack(spacing: 0) {
+            Color.clear.frame(height: DS.headerHeight - 6)
             SidebarRailButton(title: "新建对话 ⌘N", symbol: "square.and.pencil", selected: model.showingNewConversation, action: model.newConversation)
-                .padding(.top, 42).padding(.bottom, 12)
+                .padding(.bottom, 14)
             ScrollView {
-                VStack(spacing: 5) {
+                VStack(spacing: 4) {
                     SidebarSearchButton(compact: true)
                     SidebarRailButton(title: "全部对话 · \(model.conversations.count) · ⌘1", symbol: "bubble.left.and.bubble.right", selected: selected("all")) { model.browse("all") }
-                    SidebarRailButton(title: "进行中 · ⌘2", symbol: "waveform", selected: selected("running")) { model.browse("running") }
-                    Divider().padding(.horizontal, 12).padding(.vertical, 9)
+                    SidebarRailButton(title: "进行中 · ⌘2", symbol: "waveform", selected: selected("running"), badge: model.conversations.contains(where: \.isRunning) ? Color.agentAccent : nil) { model.browse("running") }
+                    RailGap()
                     ForEach(model.brandIDs, id: \.self) { provider in
                         SidebarRailButton(title: model.agentName(provider), provider: provider, selected: selected("provider:" + provider)) { model.browse("provider:" + provider) }
                     }
                     if !model.deviceGroups.isEmpty {
-                        Divider().padding(.horizontal, 12).padding(.vertical, 9)
+                        RailGap()
                         Menu {
                             ForEach([true, false], id: \.self) { local in
                                 Section(local ? "本机" : "远程设备") {
@@ -33,23 +34,43 @@ struct SidebarRail: View {
                             Divider()
                             Button("管理设备…") { model.settingsTab = "devices"; model.connectionsPresented = true }
                         } label: {
-                            Image(systemName: "desktopcomputer").font(.system(size: 16)).frame(width: 40, height: 38)
-                                .foregroundStyle(model.scope?.hasPrefix("host:") == true && !model.showingStatistics ? Color.agentAccent : .secondary)
-                                .overlay(alignment: .topTrailing) { Circle().fill(model.onlineDevices.isEmpty ? Color.secondary : .green).frame(width: 5, height: 5).padding(6) }
-                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            RailGlyph(symbol: "desktopcomputer", selected: model.scope?.hasPrefix("host:") == true && !model.showingStatistics,
+                                      badge: model.onlineDevices.isEmpty ? Color.secondary.opacity(0.6) : Color.green)
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                             .help("选择设备 · \(model.onlineDevices.count) 个 Agent 在线").accessibilityLabel("选择设备")
                     }
-                }.frame(width: 48).padding(.bottom, 12)
+                }.frame(width: DS.Rail.width).padding(.bottom, 12)
             }.scrollIndicators(.hidden)
-            VStack(spacing: 5) {
-                Divider().padding(.horizontal, 12).padding(.bottom, 6)
+            VStack(spacing: 4) {
                 SidebarQuotaView(compact: true)
                 SidebarRailButton(title: "统计", symbol: "chart.xyaxis.line", selected: model.showingStatistics) { model.artifact = nil; model.showingStatistics = true }
                 SidebarRailButton(title: "本机终端 ⌃`", symbol: "terminal", selected: model.showingTerminal) { model.showingTerminal = true }
+                RailGap()
                 SidebarRailButton(title: "展开完整侧栏 ⌥⌘S", symbol: "sidebar.left") { model.setDualColumnMode(false) }
                 SidebarRailButton(title: "设置 ⌘,", symbol: "gearshape") { model.connectionsPresented = true }
-            }.frame(width: 48).padding(.bottom, 12)
-        }.frame(maxWidth: .infinity).background(Color.workspaceSidebar.gradient)
+            }.frame(width: DS.Rail.width).padding(.bottom, 14)
+        }.frame(maxWidth: .infinity).background(Color.workspaceSidebar)
+    }
+}
+
+private struct RailGap: View { var body: some View { Color.clear.frame(height: 10) } }
+
+/// The visual part of a rail control, shared by buttons and menus.
+struct RailGlyph: View {
+    var symbol = "cpu"
+    var provider: String?
+    var selected = false
+    var badge: Color?
+    var body: some View {
+        Group {
+            if let provider { AgentMark(provider: provider, size: DS.Rail.mark).saturation(selected ? 1 : 0.85).opacity(selected ? 1 : 0.92) }
+            else { Image(systemName: symbol).font(.system(size: DS.Rail.symbol, weight: .regular)).symbolRenderingMode(.monochrome) }
+        }
+        .foregroundStyle(selected ? Color.agentAccent : Color.secondary)
+        .frame(width: DS.Rail.button, height: DS.Rail.button)
+        .background(selected ? DS.rowSelection : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color.workspaceSidebar, lineWidth: 1.5)).offset(x: -5, y: 5) } }
+        .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -60,14 +81,12 @@ private struct SidebarRailButton: View {
     var selected = false
     var badge: Color?
     let action: () -> Void
+    @State private var hovering = false
     var body: some View {
         Button(action: action) {
-            Group {
-                if let provider { AgentMark(provider: provider, size: 21) }
-                else { Image(systemName: symbol).font(.system(size: 16, weight: selected ? .semibold : .regular)) }
-            }.foregroundStyle(selected ? Color.agentAccent : .secondary).frame(width: 40, height: 38)
-                .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 5, height: 5).padding(5) } }
-        }.buttonStyle(QuietButtonStyle(selected: selected)).help(title).accessibilityLabel(title)
+            RailGlyph(symbol: symbol, provider: provider, selected: selected, badge: badge)
+                .background(!selected && hovering ? DS.rowHover : .clear, in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).onHover { hovering = $0 }.help(title).accessibilityLabel(title)
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

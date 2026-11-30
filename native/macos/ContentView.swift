@@ -2,8 +2,9 @@ import SwiftUI
 
 extension Color {
     static let agentAccent = Color(red: 0.39, green: 0.36, blue: 0.74)
-    static let workspaceCanvas = Color.adaptive(0xFCFBF9, 0x191B20)
-    static let workspaceSidebar = Color.adaptive(0xF3F2F5, 0x202228)
+    static let workspaceCanvas = Color.adaptive(0xFFFFFF, 0x1A1B1E)
+    static let workspaceSidebar = Color.adaptive(0xF4F4F3, 0x151618)
+    static let workspaceList = Color.adaptive(0xF9F9F8, 0x1C1D20)
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
@@ -34,17 +35,20 @@ struct CountBadge: View {
 }
 struct QuietButtonStyle: ButtonStyle {
     var selected = false
+    /// Rail glyphs draw their own selection; only hover/press feedback is added.
+    var bare = false
     func makeBody(configuration: Configuration) -> some View {
-        QuietButtonBody(content: configuration.label, selected: selected, pressed: configuration.isPressed)
+        QuietButtonBody(content: configuration.label, selected: selected, bare: bare, pressed: configuration.isPressed)
     }
     private struct QuietButtonBody<Content: View>: View {
         let content: Content
         let selected: Bool
+        let bare: Bool
         let pressed: Bool
         @State private var hovering = false
         var body: some View {
-            content.background(selected ? Color.agentAccent.opacity(0.10) : Color.primary.opacity(pressed ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(RoundedRectangle(cornerRadius: 8)).onHover { hovering = $0 }
+            content.background(selected && !bare ? DS.rowSelection : Color.primary.opacity(pressed ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: bare ? 9 : 8))
+                .contentShape(RoundedRectangle(cornerRadius: bare ? 9 : 8)).onHover { hovering = $0 }
         }
     }
 }
@@ -59,7 +63,7 @@ struct ContentView: View {
     private var layoutPrefix: String { model.dualColumnMode ? "rail-" : "" }
     private var sidebar: NativePane {
         model.dualColumnMode
-            ? NativePane("sidebar", minimum: 52, ideal: 52, maximum: 52, content: AnyView(SidebarRail().environmentObject(model)))
+            ? NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environmentObject(model)))
             : NativePane("sidebar", minimum: 176, ideal: 192, maximum: 240, content: AnyView(SidebarView().environmentObject(model)))
     }
     private var conversationList: NativePane {
@@ -218,14 +222,12 @@ struct ConversationList: View {
     private var groups: [ConversationListGroup] { model.listGroups }
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 7) {
-                    ConversationScopeMenu()
-                    Text(model.filtered.count.formatted()).font(.system(size: 10, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.secondary).padding(.horizontal, 6).padding(.vertical, 3).background(.primary.opacity(0.045), in: Capsule()).help("已加载对话")
-                    Spacer(minLength: 0)
-                    ConversationLayoutMenu()
-                }
-            }.padding(.horizontal, 17).padding(.top, model.dualColumnMode ? 37 : 17).padding(.bottom, 8)
+            HStack(spacing: 6) {
+                ConversationScopeMenu()
+                Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).help("已加载对话")
+                Spacer(minLength: 0)
+                ConversationLayoutMenu()
+            }.padding(.leading, 16).padding(.trailing, 10).frame(height: DS.headerHeight)
             if model.filtered.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: model.search.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
@@ -236,9 +238,9 @@ struct ConversationList: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
+                        LazyVStack(alignment: .leading, spacing: 1) {
                             ForEach(groups) { group in
-                                Text(group.title).help(group.detail).font(.system(size: 10, weight: .medium)).foregroundStyle(Color.secondary.opacity(0.85)).padding(.horizontal, 10).padding(.top, 13).padding(.bottom, 5)
+                                Text(group.title).help(group.detail).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, group.id == groups.first?.id ? 4 : 16).padding(.bottom, 4)
                                 ForEach(group.items) { item in
                                     Button { model.select(item.id); listFocused = true } label: {
                                         ConversationRow(item: item, device: model.devices.first(where: { $0.id == item.deviceId }).map { model.groupName($0) } ?? model.deviceName(item.deviceId), selected: model.selectedID == item.id, unread: model.unreadIDs.contains(item.id), pinned: model.pinnedIDs.contains(item.id))
@@ -253,7 +255,7 @@ struct ConversationList: View {
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
                         }.padding(.horizontal, 8).padding(.bottom, 16)
-                    }.scrollIndicators(.hidden).focusable().focused($listFocused).focusEffectDisabled()
+                    }.scrollIndicators(.automatic).focusable().focused($listFocused).focusEffectDisabled()
                         .onMoveCommand { direction in
                             let items = groups.flatMap(\.items)
                             guard !items.isEmpty, direction == .up || direction == .down else { return }
@@ -267,7 +269,7 @@ struct ConversationList: View {
             if let scope = model.scope, scope.hasPrefix("device:"), let device = model.devices.first(where: { $0.id == String(scope.dropFirst(7)) }), let error = device.error {
                 VStack(alignment: .leading, spacing: 8) { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary); Button("重试连接") { model.action("retryDevice", ["id": device.id]) } }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06))
             }
-        }.navigationTitle("").background(Color.adaptive(0xF8F8FA, 0x1D1F24))
+        }.navigationTitle("").background(Color.workspaceList)
             .onExitCommand { model.search = "" }
             .sheet(isPresented: $model.groupManagerPresented) { ConversationGroupManager(conversation: model.groupConversationID) }
     }
@@ -279,28 +281,30 @@ struct ConversationRow: View {
     var selected = false
     var unread = false
     var pinned = false
+    private var deviceLabel: String { device.replacingOccurrences(of: ".local", with: "").replacingOccurrences(of: "本机 · ", with: "") }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            AgentMark(provider: item.provider, size: 20)
-                .frame(width: 24, height: 28).help(model.agentName(item.provider))
-            VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 12, weight: selected || unread ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Color.agentAccent.opacity(0.8)).help("已置顶") }
-                if item.needsAttention { Image(systemName: "hand.raised.fill").foregroundStyle(.orange).font(.system(size: 10)).help("需要处理") }
-                else if unread { Circle().fill(Color.blue).frame(width: 5, height: 5).help("未读回复") }
-                else if item.isRunning { Image(systemName: "waveform").font(.system(size: 10)).foregroundStyle(Color.agentAccent).help("进行中") }
+            AgentMark(provider: item.provider, size: 18).padding(.top, 1).help(model.agentName(item.provider))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13, weight: unread ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    status
+                }
+                HStack(spacing: 4) {
+                    Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                    Text("·")
+                    Text(deviceLabel).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(ChatFormatting.relativeTime(item.date)).monospacedDigit().fixedSize()
+                }.font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            HStack(spacing: 4) {
-                Image(systemName: "folder").font(.system(size: 10))
-                Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                Text("·").foregroundStyle(.tertiary)
-                Text(device.replacingOccurrences(of: ".local", with: "").replacingOccurrences(of: "本机 · ", with: "")).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }.font(.system(size: 10)).foregroundStyle(Color.secondary.opacity(0.8))
-            }
-        }.padding(.vertical, 11).padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Color.agentAccent.opacity(0.12) : .clear, lineWidth: 1))
-            .overlay(alignment: .leading) { if selected { Capsule().fill(Color.agentAccent).frame(width: 3, height: 22).padding(.leading, 1) } }
+        }.padding(.vertical, 9).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder private var status: some View {
+        if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 11)).help("需要处理") }
+        else if item.isRunning { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 12, height: 12).help("进行中") }
+        else if unread { Circle().fill(Color.agentAccent).frame(width: 7, height: 7).help("未读回复") }
+        else if pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tertiary).help("已置顶") }
     }
 }
+

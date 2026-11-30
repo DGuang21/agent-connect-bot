@@ -28,11 +28,11 @@ struct ConversationScopeMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 6) {
-                Text(model.scopeTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                Text(model.scopeTitle).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
             }.padding(.vertical, 5).contentShape(Rectangle())
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             .fixedSize(horizontal: false, vertical: true).help("切换全部、Agent 或设备的对话")
             .accessibilityLabel("对话范围：" + model.scopeTitle)
     }
@@ -50,19 +50,18 @@ struct SidebarSearchButton: View {
     }
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").font(.system(size: compact ? 16 : 14)).frame(width: 20)
-                if !compact {
+            if compact {
+                RailGlyph(symbol: "magnifyingglass", selected: !model.search.isEmpty, badge: model.search.isEmpty ? nil : Color.agentAccent)
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).frame(width: 18)
                     Text(model.search.isEmpty ? "搜索对话" : model.search).font(.system(size: 12)).lineLimit(1)
                     Spacer(minLength: 0)
                     Text("⌘F").font(.system(size: 10)).foregroundStyle(.tertiary)
-                }
-            }.foregroundStyle(model.search.isEmpty ? Color.secondary : Color.agentAccent)
-                .padding(.horizontal, compact ? 0 : 10).frame(width: compact ? 40 : nil, height: compact ? 38 : 34)
-                .overlay(alignment: .topTrailing) {
-                    if compact && !model.search.isEmpty { Circle().fill(Color.agentAccent).frame(width: 5, height: 5).padding(5) }
-                }
-        }.buttonStyle(QuietButtonStyle(selected: !model.search.isEmpty))
+                }.foregroundStyle(model.search.isEmpty ? Color.secondary : Color.agentAccent)
+                    .padding(.horizontal, 10).frame(height: 32)
+            }
+        }.buttonStyle(QuietButtonStyle(selected: !compact && !model.search.isEmpty))
             .help(model.search.isEmpty ? "搜索对话 ⌘F" : "搜索：" + model.search).accessibilityLabel("搜索对话 ⌘F")
             .popover(isPresented: $presented, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 12) {

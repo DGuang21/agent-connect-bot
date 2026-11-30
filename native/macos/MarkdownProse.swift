@@ -4,32 +4,43 @@ import SwiftUI
 struct MarkdownProse: View, Equatable {
     let text: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(Array(ProseBlock.parse(text).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case let .heading(level, text):
-                    InlineProse(text: text).font(.system(size: level == 1 ? 21 : level == 2 ? 18 : 15, weight: .semibold)).padding(.top, 7)
-                case let .paragraph(text):
-                    InlineProse(text: text).font(.system(size: 14)).lineSpacing(6)
-                case let .list(rows):
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                                Text(row.marker).font(.system(size: 12)).foregroundStyle(.secondary).frame(minWidth: 12, alignment: .trailing)
-                                InlineProse(text: row.text).font(.system(size: 14)).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
-                            }.padding(.leading, CGFloat(min(4, row.indent)) * 12)
+        let blocks = ProseBlock.parse(text)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                Group {
+                    switch block {
+                    case let .heading(level, text):
+                        InlineProse(text: text).font(.system(size: level == 1 ? 19 : level == 2 ? 16.5 : 14.5, weight: .semibold)).lineSpacing(3)
+                    case let .paragraph(text):
+                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(5)
+                    case let .list(rows):
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(row.marker).font(.system(size: row.marker == "•" ? 14 : 13.5, weight: row.marker == "•" ? .bold : .regular)).monospacedDigit().foregroundStyle(.tertiary).frame(minWidth: 14, alignment: .trailing)
+                                    InlineProse(text: row.text).font(DS.Font.reading).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
+                                }.padding(.leading, CGFloat(min(4, row.indent)) * 18)
+                            }
                         }
+                    case let .quote(text):
+                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(5).foregroundStyle(.secondary).padding(.leading, 14).padding(.vertical, 2)
+                            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1.5).fill(Color.primary.opacity(0.14)).frame(width: 3) }
+                    case let .table(rows):
+                        ProseTable(rows: rows)
+                    case .divider:
+                        Divider().opacity(0.6).padding(.vertical, 6)
                     }
-                case let .quote(text):
-                    InlineProse(text: text).font(.system(size: 13)).lineSpacing(5).foregroundStyle(.secondary).padding(.leading, 13).padding(.vertical, 3)
-                        .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1).fill(Color.agentAccent.opacity(0.25)).frame(width: 2) }
-                case let .table(rows):
-                    ProseTable(rows: rows)
-                case .divider:
-                    Divider().opacity(0.5).padding(.vertical, 5)
-                }
+                }.padding(.top, index == 0 ? 0 : Self.spacing(before: block, after: blocks[index - 1]))
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+extension MarkdownProse {
+    /// Headings get room above them; consecutive body blocks stay close together.
+    static func spacing(before block: ProseBlock, after previous: ProseBlock) -> CGFloat {
+        if case let .heading(level, _) = block { return level <= 2 ? 22 : 16 }
+        if case .heading = previous { return 8 }
+        return 12
     }
 }
 private struct InlineProse: View {
@@ -46,7 +57,14 @@ private enum InlineMarkdownCache {
     private static let cache: NSCache<NSString, Entry> = { let c = NSCache<NSString, Entry>(); c.countLimit = 512; c.totalCostLimit = 2 * 1024 * 1024; return c }()
     static func render(_ text: String) -> AttributedString {
         if let found = cache.object(forKey: text as NSString) { return found.text }
-        let value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        var value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        // Inline code reads as code: monospaced, tinted, slightly smaller than body text.
+        for run in value.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            value[run.range].font = .system(size: 12.5, design: .monospaced)
+            value[run.range].backgroundColor = DS.inlineCode
+            value[run.range].foregroundColor = Color.adaptive(0x8A3B2E, 0xF0A58F)
+        }
+        for run in value.runs where run.link != nil { value[run.range].foregroundColor = .agentAccent; value[run.range].underlineStyle = .single }
         if text.utf8.count < 65536 { cache.setObject(Entry(value), forKey: text as NSString, cost: max(128, text.utf8.count * 8)) }
         return value
     }
@@ -65,12 +83,12 @@ private struct ProseTable: View {
                     if index > 0 { Divider().opacity(0.5) }
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(widths.enumerated()), id: \.offset) { column, width in
-                            InlineProse(text: column < row.count ? row[column] : "").font(.system(size: 12, weight: index == 0 ? .semibold : .regular)).lineSpacing(4)
-                                .frame(width: width - 24, alignment: .leading).padding(12)
+                            InlineProse(text: column < row.count ? row[column] : "").font(.system(size: 12.5, weight: index == 0 ? .semibold : .regular)).lineSpacing(3)
+                                .frame(width: width - 24, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 9)
                         }
-                    }.background(index == 0 ? Color.primary.opacity(0.04) : .clear)
+                    }.background(index == 0 ? DS.codeSurface : .clear)
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.08)))
+            }.clipShape(RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(DS.hairline))
         }
     }
 }

@@ -221,3 +221,16 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 安装实测（已登录账号，空闲 120 秒）：CPU 0.94 秒（约 0.8%），物理内存 205 MB（峰值 253 MB）；对话缓存与统计 WAL 零写入，会话摘要写入 4 次。
 
+### 界面重做（2026-11-30）
+
+- 尺寸统一：`DS.Rail` 规定左侧图标栏宽 56 pt；所有按钮都是 34 pt 方格，SF Symbol 15 pt，品牌图标 18 pt，菜单与按钮共用 `RailGlyph`。各栏标题高度都是 `DS.headerHeight`（52 pt），交通灯旁的内边距是 `DS.trafficLightInset`。阅读区宽度上限 `DS.readingWidth`（760 pt）。
+- 颜色：侧栏、列表、对话区和检查器的背景色都在 `ContentView.swift`、`DesignSystem.swift` 中定义，浅色是同一组暖灰，深色是同一组中性灰。选中态统一用 `DS.rowSelection`。菜单按钮统一使用 `.menuStyle(.button)` 加 `.buttonStyle(.plain)`，不再出现系统边框和颜色不一致。
+- 对话列表：每行显示标题，下面一行是「项目 · 设备 · 相对时间」，时间由 `ChatFormatting.relativeTime` 生成。右侧只显示一个状态：需要处理、进行中、未读或置顶。
+- 消息：Agent 身份只在每轮回复开头显示一次。执行过程按 `ActivityKind` 归类，收起时显示「思考 · 运行 3 条命令 · 修改 2 个文件」这样的摘要；展开后是时间线，每个步骤一行，命令会去掉 `/bin/zsh -lc` 包装，改文件的步骤显示 +/− 行数，没有内容的思考条目隐藏。Codex 回答问题时用的 `<send_user_message_question_reply>` 显示为「回答了 Agent 的问题」卡片。复制、引用、编辑按钮只在鼠标悬停时出现。等待 Agent 首次输出时显示三点动画。
+- Markdown：行内代码用等宽字体加底色；标题按级别加上间距；列表缩进 18 pt；引用使用灰色竖线；表格表头加底色。代码块头部显示语言、自动换行、预览和复制，超过 13 行可展开。
+- 输入框：附件、Skill、MCP、Plan、Goal、代码审查、回退和全部命令收进左侧「+」菜单，Plan 和 Goal 开启后显示为可关闭的标签。右侧依次是模型、权限、上下文和发送。⌥⌘↑ 和 ⌥⌘↓ 定位上一个或下一个提问，⇧⌘H 打开「我的提问」。
+- 改动面板：改为单列文件卡片，点开显示 diff。diff 隐藏 git 头信息，左侧显示新旧行号，增删行使用浅色底，深色模式有对应配色。
+- 新建对话：标题居中，下面一行说明任务会在哪台设备上由哪个 Agent 执行。Agent、项目、模型选择器统一成同一种样式，没有选项目时以橙色提示。
+
+验证：`swiftc -parse-as-library native/macos/ChatFormatting.swift tests/chat-formatting.swift`（命令包装去除和相对时间），以及原有的 Swift 独立测试；124 项 TypeScript 测试、lint、typecheck；Release 构建；浅色和深色模式实机截图检查对话、执行过程展开、改动面板和新建对话页。
+

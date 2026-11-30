@@ -63,7 +63,7 @@ struct ConversationLayoutMenu: View {
             Divider()
             Button("新建分组…", systemImage: "folder.badge.plus") { managing = true }
             if !model.customGroups.isEmpty { Button("管理分组…") { managing = true } }
-        } label: { Image(systemName: "line.3.horizontal.decrease").font(.system(size: 13)).frame(width: 27, height: 27).foregroundStyle(.secondary) }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("列表布局与自定义分组").accessibilityLabel("列表布局与分组").sheet(isPresented: $managing) { ConversationGroupManager() }
+        } label: { Image(systemName: "line.3.horizontal.decrease").font(.system(size: 13)).frame(width: 27, height: 27).foregroundStyle(.secondary).contentShape(Rectangle()) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("列表布局与自定义分组").accessibilityLabel("列表布局与分组").sheet(isPresented: $managing) { ConversationGroupManager() }
     }
     private func choice(_ title: String, _ value: String) -> some View {
         Button { model.conversationGrouping = value; UserDefaults.standard.set(value, forKey: "conversations.grouping") } label: { if model.conversationGrouping == value { Label(title, systemImage: "checkmark") } else { Text(title) } }
