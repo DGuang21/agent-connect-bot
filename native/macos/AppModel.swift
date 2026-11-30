@@ -36,7 +36,7 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
     let id: String; let type: String; let text: String; let name: String; let input: String; let output: String; let running: Bool; let attachmentNames: [String]
     init(_ value: [String: Any], turn: String) {
         turnID = turn; phase = value["phase"] as? String ?? ""
-        // Codex/Claude/ACP send structured changes; Kimi-style edit tools are derived from their arguments.
+        // Codex and Claude send structured changes; Kimi-style edit tools are derived from their arguments.
         if value["type"] as? String == "file_change" { fileDiffs = DiffFile.fromChanges(value["changes"] as? [[String: Any]] ?? []) }
         else if value["type"] as? String == "tool_call", value["status"] as? String != "running", let arguments = value["input"] as? [String: Any] { fileDiffs = DiffFile.fromToolCall(name: value["name"] as? String ?? "", input: arguments) }
         else { fileDiffs = [] }
@@ -164,6 +164,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var featureSessionDevices = Set<String>()
     @Published var featureLoading = Set<String>()
     @Published var stopping = false
+    private var lastInteractionKey = Data()
     @Published var pinnedIDs = Set(UserDefaults.standard.stringArray(forKey: "conversations.pinned") ?? [])
     @Published var unreadIDs = Set(UserDefaults.standard.stringArray(forKey: "inbox.unread") ?? [])
     var seenDates = UserDefaults.standard.dictionary(forKey: "inbox.seen") as? [String: String] ?? [:]
@@ -263,21 +264,26 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             if let id = selectedID, !conversations.contains(where: { $0.id == id }) { select(nil) }
             if let scope, scope.hasPrefix("device:"), !connectedDevices.contains(where: { $0.id == String(scope.dropFirst(7)) }) { self.scope = "all" }
         } else if kind == "chat", value["key"] as? String == selectedID {
-            connection = value["status"] as? String ?? ""
-            if let data = try? JSONSerialization.data(withJSONObject: value["capabilities"] ?? [:]), let caps = try? JSONDecoder().decode(AgentCapabilities.self, from: data) { capabilities = caps }
+            // Snapshots arrive up to 10× a second with mostly unchanged fields.
+            // Assign only what changed so an idle conversation does not re-render.
+            func assign<T: Equatable>(_ path: ReferenceWritableKeyPath<AppModel, T>, _ value: T) { if self[keyPath: path] != value { self[keyPath: path] = value } }
+            assign(\.connection, value["status"] as? String ?? "")
+            if let data = try? JSONSerialization.data(withJSONObject: value["capabilities"] ?? [:]), let caps = try? JSONDecoder().decode(AgentCapabilities.self, from: data) { assign(\.capabilities, caps) }
             let chat = value["conversation"] as? [String: Any] ?? [:], turns = chat["turns"] as? [[String: Any]] ?? []
-            conversationModel = chat["model"] as? String ?? ""
+            assign(\.conversationModel, chat["model"] as? String ?? "")
             let diffs = chat["diffs"] as? [String: String] ?? [:]; if diffs != turnDiffs { turnDiffs = diffs }
-            contextUsage = (try? JSONSerialization.data(withJSONObject: chat["context"] ?? [:])).flatMap { try? JSONDecoder().decode(ContextUsage.self, from: $0) }
+            assign(\.contextUsage, (try? JSONSerialization.data(withJSONObject: chat["context"] ?? [:])).flatMap { try? JSONDecoder().decode(ContextUsage.self, from: $0) })
             let plan = chat["plan"] as? [[String: Any]] ?? []
-            planSteps = plan.enumerated().map { PlanStep(id: $0.offset, text: $0.element["step"] as? String ?? $0.element["content"] as? String ?? "", status: $0.element["status"] as? String ?? "pending") }
+            assign(\.planSteps, plan.enumerated().map { PlanStep(id: $0.offset, text: $0.element["step"] as? String ?? $0.element["content"] as? String ?? "", status: $0.element["status"] as? String ?? "pending") })
             let goal = chat["goal"] as? [String: Any] ?? [:]
-            goalSummary = [goal["objective"] as? String, goal["status"] as? String].compactMap { $0 }.joined(separator: " · ")
+            assign(\.goalSummary, [goal["objective"] as? String, goal["status"] as? String].compactMap { $0 }.joined(separator: " · "))
             let usage = chat["usage"] as? [String: Any] ?? [:], total = usage["total"] as? [String: Any] ?? usage
-            if let tokens = total["totalTokens"] as? Int { usageSummary = "\(tokens.formatted()) tokens" }
-            else if let input = total["input_tokens"] as? Int, let output = total["output_tokens"] as? Int { usageSummary = "输入 \(input.formatted()) · 输出 \(output.formatted()) tokens" }
-            else if let tokens = total["contextTokens"] as? Int { usageSummary = "上下文 \(tokens.formatted())" + ((total["maxContextTokens"] as? Int).map { " / " + $0.formatted() } ?? "") }
-            else { usageSummary = "" }
+            let summary: String
+            if let tokens = total["totalTokens"] as? Int { summary = "\(tokens.formatted()) tokens" }
+            else if let input = total["input_tokens"] as? Int, let output = total["output_tokens"] as? Int { summary = "输入 \(input.formatted()) · 输出 \(output.formatted()) tokens" }
+            else if let tokens = total["contextTokens"] as? Int { summary = "上下文 \(tokens.formatted())" + ((total["maxContextTokens"] as? Int).map { " / " + $0.formatted() } ?? "") }
+            else { summary = "" }
+            assign(\.usageSummary, summary)
             var nextLookup: [String: ChatMessage] = [:]
             let nextMessages = turns.flatMap { t -> [ChatMessage] in
                 let turn = t["turn_id"] as? String ?? ""
@@ -291,10 +297,15 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             messageLookup = nextLookup
             if messages != nextMessages { messages = nextMessages }
             let wasRunning = running
-            running = turns.contains { $0["status"] as? String == "running" }; hasMoreHistory = chat["hasMore"] as? Bool ?? false
+            assign(\.running, turns.contains { $0["status"] as? String == "running" }); assign(\.hasMoreHistory, chat["hasMore"] as? Bool ?? false)
             if wasRunning && !running, let selected { markRead(selected) }
-            interactions = (chat["interactions"] as? [[String: Any]] ?? []).map { AgentInteraction(id: $0["interaction_id"] as? String ?? "", kind: $0["kind"] as? String ?? "", request: $0["request"] as? [String: Any] ?? [:]) }
-            if let error = chat["error"] as? String { self.error = error }
+            let rawInteractions = chat["interactions"] as? [[String: Any]] ?? []
+            let interactionKey = (try? JSONSerialization.data(withJSONObject: rawInteractions, options: [.sortedKeys])) ?? Data()
+            if interactionKey != lastInteractionKey {
+                lastInteractionKey = interactionKey
+                interactions = rawInteractions.map { AgentInteraction(id: $0["interaction_id"] as? String ?? "", kind: $0["kind"] as? String ?? "", request: $0["request"] as? [String: Any] ?? [:]) }
+            }
+            if let error = chat["error"] as? String, self.error != error { self.error = error }
         } else if kind == "login" {
             accountBusy = nil
             if let failure = value["error"] as? String { error = failure; loginPrompt = nil }

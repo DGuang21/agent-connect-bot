@@ -26,7 +26,7 @@ struct ConversationInspector: View {
                               symbol: { ["changes": "plusminus", "terminal": "terminal", "artifacts": "doc.richtext", "dispatch": "point.3.connected.trianglepath.dotted"][$0.rawValue]! }, badge: badge)
                 Spacer(minLength: 0)
                 Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24) }.buttonStyle(QuietButtonStyle()).help("关闭检查器").accessibilityLabel("关闭检查器")
-            }.padding(.horizontal, 10).frame(height: DS.headerHeight)
+            }.padding(.horizontal, 10).frame(height: DS.headerHeight).windowDragArea()
             Divider().opacity(0.6)
             Group {
                 switch tab {
@@ -38,8 +38,6 @@ struct ConversationInspector: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DS.panel)
-        // The window uses a full-size content view; keep the tab bar at the top edge like the chat header.
-        .ignoresSafeArea(.container, edges: .top)
         .onChange(of: tabs) { _, value in if !value.contains(tab) { tab = .changes } }
     }
     private var artifacts: some View {

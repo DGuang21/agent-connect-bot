@@ -50,6 +50,45 @@ extension AppModel {
         }
     }
 }
+/// Files a reply links to, as one compact list card (three rows, then an expander).
+struct ArtifactList: View {
+    @EnvironmentObject var model: AppModel
+    let references: [ArtifactReference]
+    @State private var expanded = false
+    var body: some View {
+        if references.count == 1, let only = references.first { ArtifactCard(reference: only) } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.on.doc").font(.system(size: 12)).foregroundStyle(DS.textMuted)
+                    Text("\(references.count) 个文件").font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.85))
+                    Spacer()
+                }.padding(.horizontal, 14).frame(height: 38)
+                Rectangle().fill(DS.hairline).frame(height: 0.5)
+                VStack(spacing: 0) {
+                    ForEach(expanded ? references : Array(references.prefix(3))) { reference in
+                        Button { model.previewFile(reference) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: reference.symbol).font(.system(size: 12)).foregroundStyle(DS.textMuted).frame(width: 16)
+                                Text(reference.title).font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1)
+                                Text(URL(fileURLWithPath: reference.path).lastPathComponent).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 6)
+                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium)).foregroundStyle(DS.textFaint)
+                            }.padding(.horizontal, 14).frame(height: 30).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle()).help("打开预览 · " + reference.path)
+                    }
+                }.padding(.vertical, 4)
+                if references.count > 3 {
+                    Rectangle().fill(DS.hairline).frame(height: 0.5)
+                    Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                        HStack(spacing: 5) { Text(expanded ? "收起" : "还有 \(references.count - 3) 个文件"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)) }
+                            .font(.system(size: 12.5)).foregroundStyle(DS.textMuted).padding(.horizontal, 14).frame(height: 34).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }.background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.strongLine, lineWidth: 0.5))
+        }
+    }
+}
 struct ArtifactCard: View {
     @EnvironmentObject var model: AppModel
     let reference: ArtifactReference
@@ -86,7 +125,7 @@ struct ArtifactPreviewView: View {
                 Spacer(minLength: 4)
                 iconButton(model.artifactExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", model.artifactExpanded ? "返回并排预览" : "专注预览") { model.artifactExpanded.toggle() }
                 iconButton("xmark", "关闭工件预览") { model.artifact = nil }.keyboardShortcut(.cancelAction)
-            }.padding(.leading, model.artifactExpanded ? DS.trafficLightInset : 16).padding(.trailing, 12).frame(height: DS.headerHeight)
+            }.padding(.leading, model.artifactExpanded ? DS.trafficLightInset : 16).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
             Divider().opacity(0.6)
             HStack(spacing: 5) {
                 if artifact.isHTML || ["md", "markdown"].contains(artifact.ext) {

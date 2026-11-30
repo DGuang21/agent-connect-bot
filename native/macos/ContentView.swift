@@ -2,9 +2,11 @@ import SwiftUI
 
 extension Color {
     static let agentAccent = Color(red: 0.39, green: 0.36, blue: 0.74)
-    static let workspaceCanvas = Color.adaptive(0xFFFFFF, 0x1A1B1E)
-    static let workspaceSidebar = Color.adaptive(0xF4F4F3, 0x151618)
-    static let workspaceList = Color.adaptive(0xF9F9F8, 0x1C1D20)
+    // Neutral surfaces in the spirit of Kimi Code's desktop tokens: a white
+    // canvas, one solid sidebar tone for rail and list, no tinted vibrancy.
+    static let workspaceCanvas = Color.adaptive(0xFFFFFF, 0x141415)
+    static let workspaceSidebar = Color.adaptive(0xF8F9FA, 0x0E0E0F)
+    static let workspaceList = workspaceSidebar
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
@@ -107,6 +109,14 @@ struct ContentView: View {
     private var conversationList: NativePane {
         NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environmentObject(model)))
     }
+    /// Dual-column mode: rail and list share one pane, so there is no seam between them.
+    private var navigation: NativePane {
+        NativePane("navigation", minimum: DS.Rail.width + 252, ideal: DS.Rail.width + 300, maximum: DS.Rail.width + 420, content: AnyView(NavigationColumn().environmentObject(model)))
+    }
+    private var leading: [NativePane] {
+        if model.dualColumnMode && !model.compactConversationList { return [navigation] }
+        return [sidebar] + (model.compactConversationList ? [] : [conversationList])
+    }
     private var chatPane: NativePane { NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environmentObject(model).environmentObject(model.chat))) }
     /// One `NativeColumns` for every screen: only the pane list changes, so panes
     /// that stay visible keep their views and nothing is torn down to a blank window.
@@ -119,9 +129,9 @@ struct ContentView: View {
             return (model.artifactExpanded ? "artifact-focus" : "artifact", (model.artifactExpanded ? [] : [chatPane]) + [preview])
         }
         if model.showingNewConversation {
-            return (layoutPrefix + "compose", [sidebar] + (model.dualColumnMode ? [conversationList] : []) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environmentObject(model)))])
+            return (layoutPrefix + "compose", (model.dualColumnMode ? leading : [sidebar]) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environmentObject(model)))])
         }
-        return (layoutPrefix + (model.compactConversationList ? "focused-chat" : "conversations"), [sidebar] + (model.compactConversationList ? [] : [conversationList]) + [chatPane])
+        return (layoutPrefix + (model.compactConversationList ? "focused-chat" : "conversations"), leading + [chatPane])
     }
     var body: some View {
         let layout = layout
@@ -154,10 +164,9 @@ struct ContentView: View {
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DS.hairline))
                     .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
                     .padding(.top, DS.headerHeight + 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+
             }
         }
-        .animation(.easeOut(duration: 0.18), value: model.error ?? model.managementNotice)
         .alert(model.pendingConversationAction?.action == "rename" ? "重命名对话" : "删除这个对话？", isPresented: Binding(get: { model.pendingConversationAction != nil }, set: { if !$0 { model.pendingConversationAction = nil } })) {
             if model.pendingConversationAction?.action == "rename" {
                 TextField("对话名称", text: $model.renameValue)
@@ -227,7 +236,7 @@ struct SidebarView: View {
                     QuietIconButton(symbol: "gearshape", title: "设置") { model.connectionsPresented = true }
                 }.padding(.leading, 10)
             }.padding(.horizontal, 12).padding(.bottom, 10)
-        }.background(SidebarMaterial())
+        }.background(Color.workspaceSidebar)
     }
     private func nav(_ title: String, _ symbol: String, _ key: String, _ count: Int) -> some View {
         Button { model.browse(key) } label: {
@@ -251,22 +260,26 @@ struct SidebarView: View {
 }
 struct WindowChrome: NSViewRepresentable {
     final class ChromeView: NSView {
+        private weak var configured: NSWindow?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             configure()
         }
+        /// Applied once per window. The window is not movable by its background:
+        /// that makes AppKit recompute drag regions for the whole SwiftUI tree on
+        /// every content change, which pegs the CPU while a reply streams. Column
+        /// headers opt in to dragging with `windowDragArea()` instead.
         func configure() {
-            guard let window else { return }
+            guard let window, window !== configured else { return }
+            configured = window
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
-            window.isMovableByWindowBackground = true
+            window.isMovableByWindowBackground = false
         }
     }
     func makeNSView(context: Context) -> ChromeView { ChromeView() }
-    func updateNSView(_ view: ChromeView, context: Context) {
-        DispatchQueue.main.async { [weak view] in view?.configure() }
-    }
+    func updateNSView(_ view: ChromeView, context: Context) {}
 }
 private enum ConversationListEntry: Identifiable {
     case header(id: String, title: String, detail: String, first: Bool)
@@ -275,6 +288,8 @@ private enum ConversationListEntry: Identifiable {
 }
 struct ConversationList: View {
     @EnvironmentObject var model: AppModel
+    /// Inside `NavigationColumn` the title row and background belong to the column.
+    var embedded = false
     @FocusState private var listFocused: Bool
     private var groups: [ConversationListGroup] { model.listGroups }
     private var entries: [ConversationListEntry] {
@@ -294,13 +309,14 @@ struct ConversationList: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ConversationScopeMenu()
-                Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).help("已加载对话")
-                Spacer(minLength: 0)
-                ConversationLayoutMenu()
-            }.padding(.leading, 16).padding(.trailing, 10).frame(height: DS.headerHeight)
-            Divider().opacity(0.6)
+            if !embedded {
+                HStack(spacing: 6) {
+                    ConversationScopeMenu()
+                    Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).help("已加载对话")
+                    Spacer(minLength: 0)
+                    ConversationLayoutMenu()
+                }.padding(.leading, 16).padding(.trailing, 10).frame(height: DS.headerHeight).windowDragArea()
+            }
             if model.filtered.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: model.search.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
@@ -323,7 +339,7 @@ struct ConversationList: View {
                                 }
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
-                        }.padding(.horizontal, 8).padding(.bottom, 16)
+                        }.padding(.leading, embedded ? 2 : 8).padding(.trailing, 8).padding(.bottom, 16)
                     }.scrollIndicators(.automatic).focusable().focused($listFocused).focusEffectDisabled()
                         .onMoveCommand { direction in
                             let items = groups.flatMap(\.items)
@@ -338,11 +354,13 @@ struct ConversationList: View {
             if let scope = model.scope, scope.hasPrefix("device:"), let device = model.devices.first(where: { $0.id == String(scope.dropFirst(7)) }), let error = device.error {
                 VStack(alignment: .leading, spacing: 8) { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary); Button("重试连接") { model.action("retryDevice", ["id": device.id]) } }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06))
             }
-        }.navigationTitle("").background(SidebarMaterial())
+        }.navigationTitle("").background { if !embedded { Color.workspaceSidebar } }
             .onExitCommand { model.search = "" }
             .sheet(isPresented: $model.groupManagerPresented) { ConversationGroupManager(conversation: model.groupConversationID) }
     }
 }
+/// Kimi Code style row: title with the time (or status) on the right, then a
+/// quiet second line with the Agent mark, project folder and host.
 struct ConversationRow: View {
     @EnvironmentObject var model: AppModel
     let item: AgentConversation
@@ -352,28 +370,41 @@ struct ConversationRow: View {
     var pinned = false
     private var deviceLabel: String { device.replacingOccurrences(of: ".local", with: "").replacingOccurrences(of: "本机 · ", with: "") }
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            AgentMark(provider: item.provider, size: 18).padding(.top, 1).help(model.agentName(item.provider))
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13, weight: unread ? .semibold : .regular)).foregroundStyle(.primary).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    status
-                }
-                HStack(spacing: 4) {
-                    Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                    Text("·")
-                    Text(deviceLabel).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(ChatFormatting.relativeTime(item.date)).monospacedDigit().fixedSize()
-                }.font(.system(size: 11)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13, weight: unread || selected ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                trailing
             }
-        }.padding(.vertical, 9).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 5) {
+                AgentMark(provider: item.provider, size: 12).help(model.agentName(item.provider))
+                Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                if !deviceLabel.isEmpty { Text("·").foregroundStyle(DS.textFaint); Text(deviceLabel).lineLimit(1).truncationMode(.middle) }
+                Spacer(minLength: 0)
+            }.font(.system(size: 11.5)).foregroundStyle(DS.textFaint)
+        }.padding(.vertical, 8).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
-    @ViewBuilder private var status: some View {
-        if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 11)).help("需要处理") }
-        else if item.isRunning { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 12, height: 12).help("进行中") }
+    @ViewBuilder private var trailing: some View {
+        if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 12)).help("需要处理") }
+        // A static ring: one spinner per running row kept the whole window redrawing every frame.
+        else if item.isRunning { RunningRing().help("进行中") }
         else if unread { Circle().fill(Color.agentAccent).frame(width: 7, height: 7).help("未读回复") }
-        else if pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tertiary).help("已置顶") }
+        else {
+            HStack(spacing: 4) {
+                if pinned { Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(DS.textFaint).help("已置顶") }
+                Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(DS.textFaint).fixedSize()
+            }
+        }
+    }
+}
+
+/// Static "in progress" ring like Kimi Code's list: a partial arc, no animation.
+struct RunningRing: View {
+    var size: CGFloat = 12
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.agentAccent.opacity(0.18), lineWidth: 1.6)
+            Circle().trim(from: 0, to: 0.7).stroke(Color.agentAccent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).rotationEffect(.degrees(-90))
+        }.frame(width: size, height: size)
     }
 }
 

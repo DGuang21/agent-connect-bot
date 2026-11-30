@@ -186,10 +186,8 @@ enum AccountStore {
             case "processStart": complete(id, try localRuntime.start(p))
             case "processWrite": try localRuntime.write(string("processId"), p["value"] ?? [:]) { [weak self] error in if let error { self?.complete(id, NSNull(), error) } else { self?.complete(id) } }
             case "processStop": localRuntime.stop(string("processId")); complete(id)
-            case "dshMetadata": DispatchQueue.global(qos: .utility).async { let value = DSHMetadata.list(); DispatchQueue.main.async { self.complete(id, value) } }
             case "deepseekQuota": Task { do { complete(id, try await DeepSeekBalance.read()) } catch { complete(id, NSNull(), error) } }
             case "localArtifact": complete(id, try ArtifactFiles.local(path: string("path"), cwd: string("cwd")))
-            case "localReadText": complete(id, try ArtifactFiles.readText(path: string("path"), cwd: string("cwd"), line: p["line"] as? Int, limit: p["limit"] as? Int))
             case "binaryHTTP":
                 var request = URLRequest(url: try checkedURL(string("url"))); request.allHTTPHeaderFields = p["headers"] as? [String: String]
                 ArtifactDownload().start(request) { [weak self] result in DispatchQueue.main.async { switch result { case .success(let data): self?.complete(id, data); case .failure(let error): self?.complete(id, NSNull(), error) } } }

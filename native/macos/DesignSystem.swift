@@ -22,16 +22,21 @@ enum DS {
     static let trafficLightInset: CGFloat = 78
     static let readingWidth: CGFloat = 760
     /// Opaque panel surfaces (popovers and inspectors must not show content through).
-    static let panel = Color.adaptive(0xFFFFFF, 0x1E1F23)
-    static let panelHeader = Color.adaptive(0xFAFAF9, 0x232428)
+    static let panel = Color.adaptive(0xFFFFFF, 0x1C1C1E)
+    static let panelHeader = Color.adaptive(0xFFFFFF, 0x1C1C1E)
+    /// Hairlines and fills use the text colour at low opacity, so they read the same on every surface.
     static let hairline = Color.primary.opacity(0.08)
+    static let strongLine = Color.primary.opacity(0.13)
     static let selection = Color.agentAccent.opacity(0.12)
-    /// Neutral selection like the system sidebar; accent stays on icons and badges.
-    static let rowSelection = Color.primary.opacity(0.075)
-    static let rowHover = Color.primary.opacity(0.04)
-    static let userBubble = Color.adaptive(0xF1F0EE, 0x2A2B30)
-    static let codeSurface = Color.adaptive(0xF7F6F4, 0x1A1B1F)
-    static let inlineCode = Color.adaptive(0xEEECE8, 0x2D2F35)
+    static let rowSelection = Color.primary.opacity(0.06)
+    static let rowHover = Color.primary.opacity(0.035)
+    static let userBubble = Color.adaptive(0xF3F4F5, 0x262628)
+    static let codeSurface = Color.adaptive(0xFFFFFF, 0x18181A)
+    static let codeHeader = Color.adaptive(0xFAFAFA, 0x1F1F21)
+    static let inlineCode = Color.primary.opacity(0.06)
+    static let composer = Color.adaptive(0xFFFFFF, 0x1F1F21)
+    static let textMuted = Color.primary.opacity(0.6)
+    static let textFaint = Color.primary.opacity(0.45)
 }
 
 /// Segmented tab bar used by the conversation inspector.
@@ -95,13 +100,6 @@ struct ThinkingIndicator: View {
     }
 }
 
-/// The system sidebar material, so the rail and list pick up the desktop tint like Finder and Mail.
-struct SidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView(); view.material = .sidebar; view.blendingMode = .behindWindow; view.state = .followsWindowActiveState; return view
-    }
-    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
 
 /// Small capsule next to a title: 运行中, 正在重连, 连接中断…
 struct StatusPill: View {
@@ -114,5 +112,13 @@ struct StatusPill: View {
             else { Circle().fill(color).frame(width: 5, height: 5) }
             Text(text).font(.system(size: 10.5, weight: .medium)).fixedSize()
         }.foregroundStyle(color).padding(.horizontal, 7).frame(height: 18).background(color.opacity(0.11), in: Capsule())
+    }
+}
+
+extension View {
+    /// Empty space in a column header moves the window, like a title bar.
+    @ViewBuilder func windowDragArea() -> some View {
+        if #available(macOS 15.0, *) { background { Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture()).allowsWindowActivationEvents(true) } }
+        else { self }
     }
 }

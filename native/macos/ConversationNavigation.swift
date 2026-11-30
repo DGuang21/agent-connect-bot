@@ -3,9 +3,7 @@ import SwiftUI
 struct ConversationScopeMenu: View {
     @EnvironmentObject var model: AppModel
     private func choice(_ title: String, _ scope: String, symbol: String) -> some View {
-        Button { model.browse(scope) } label: {
-            Label(title, systemImage: model.scope == scope ? "checkmark" : symbol)
-        }
+        MenuCheck(title, on: (model.scope ?? "all") == scope) { model.browse(scope) }
     }
     var body: some View {
         Menu {

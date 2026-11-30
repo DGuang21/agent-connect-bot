@@ -10,11 +10,19 @@ struct DeviceFeatures: Codable {
 }
 struct ConversationAction: Identifiable { let item: AgentConversation; let action: String; var id: String { item.id + action } }
 struct DeviceGroup: Identifiable { let id: String; let name: String; let local: Bool; let devices: [RemoteDevice]; var online: Bool { devices.contains(where: \.online) } }
+/// A menu item with the native macOS check mark (an image label is treated as an icon, not a state).
 struct FlatMenuChoice: View {
     let title: String
     let value: String
     @Binding var selection: String
-    var body: some View { Button { selection = value } label: { if selection == value { Label(title, systemImage: "checkmark") } else { Text(title) } } }
+    var body: some View { MenuCheck(title, on: selection == value) { selection = value } }
+}
+struct MenuCheck: View {
+    let title: String
+    let on: Bool
+    let action: () -> Void
+    init(_ title: String, on: Bool, action: @escaping () -> Void) { self.title = title; self.on = on; self.action = action }
+    var body: some View { Toggle(title, isOn: Binding(get: { on }, set: { _ in action() })) }
 }
 
 extension AppModel {

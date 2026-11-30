@@ -66,7 +66,7 @@ struct ConversationLayoutMenu: View {
         } label: { Image(systemName: "line.3.horizontal.decrease").font(.system(size: 13)).frame(width: 27, height: 27).foregroundStyle(.secondary).contentShape(Rectangle()) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("列表布局与自定义分组").accessibilityLabel("列表布局与分组").sheet(isPresented: $managing) { ConversationGroupManager() }
     }
     private func choice(_ title: String, _ value: String) -> some View {
-        Button { model.conversationGrouping = value; UserDefaults.standard.set(value, forKey: "conversations.grouping") } label: { if model.conversationGrouping == value { Label(title, systemImage: "checkmark") } else { Text(title) } }
+        MenuCheck(title, on: model.conversationGrouping == value) { model.conversationGrouping = value; UserDefaults.standard.set(value, forKey: "conversations.grouping") }
     }
 }
 
@@ -97,7 +97,7 @@ struct ConversationGroupMembership: View {
     var body: some View {
         Menu("加入分组") {
             ForEach(model.customGroups) { group in
-                Button { model.toggleGroup(group.id, conversation: item.id) } label: { if group.conversations.contains(item.id) { Label(group.name, systemImage: "checkmark") } else { Text(group.name) } }
+                MenuCheck(group.name, on: group.conversations.contains(item.id)) { model.toggleGroup(group.id, conversation: item.id) }
             }
             if !model.customGroups.isEmpty { Divider() }
             Button("新建分组…") { model.groupConversationID = item.id; model.groupManagerPresented = true }

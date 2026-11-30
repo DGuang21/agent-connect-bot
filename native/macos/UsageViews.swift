@@ -9,7 +9,7 @@ struct DeviceQuota: Decodable, Identifiable {
     var lowest: QuotaWindow? { windows.min { $0.remainingPercent < $1.remainingPercent } }
     var summary: String { lowest.map { "剩余 \(Int($0.remainingPercent.rounded()))%" } ?? balances.first?.display ?? (status == "loading" ? "获取中…" : status == "error" ? "暂不可用" : "未提供") }
 }
-struct ContextUsage: Decodable { let used: Double; let total: Double; let estimated: Bool?
+struct ContextUsage: Decodable, Equatable { let used: Double; let total: Double; let estimated: Bool?
     var fraction: Double { min(1, max(0, used / max(1, total))) }
     var percent: String { "\(Int((used / max(1, total) * 100).rounded()))%" }
 }

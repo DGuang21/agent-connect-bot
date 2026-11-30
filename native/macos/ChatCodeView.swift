@@ -11,7 +11,7 @@ struct ChatCodeView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView(); scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true
         let view = NSTextView(); view.isEditable = false; view.isSelectable = true; view.drawsBackground = false; view.isRichText = false
-        view.textContainerInset = NSSize(width: 13, height: 12); view.isVerticallyResizable = true; view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.textContainerInset = NSSize(width: 13, height: 2); view.isVerticallyResizable = true; view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         scroll.documentView = view; updateNSView(scroll, context: context); return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -40,8 +40,8 @@ enum ChatCodeHighlight {
     static func render(_ text: String, language: String) -> NSAttributedString {
         let key = (language + "\n" + text) as NSString
         if let found = cache.object(forKey: key) { return found }
-        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 3
-        let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+        let paragraph = NSMutableParagraphStyle(); paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
+        let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
         if !["text", "txt", "log"].contains(language) {
             let rules: [(String, NSColor)] = [
                 (#"\b(?:let|var|const|func|function|return|import|from|class|struct|if|else|async|await|export|def|for|in|try|catch|throw|throws|public|private|true|false|null|nil|None|True|False)\b"#, .systemPurple),

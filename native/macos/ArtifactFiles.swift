@@ -16,22 +16,6 @@ enum ArtifactFiles {
     }
 }
 
-extension ArtifactFiles {
-    /// ACP fs/read_text_file: UTF-8 text inside the session cwd, optional 1-based line window.
-    static func readText(path: String, cwd: String, line: Int?, limit lines: Int?) throws -> String {
-        let root = URL(fileURLWithPath: cwd).standardizedFileURL.resolvingSymlinksInPath()
-        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
-        guard path.hasPrefix("/"), root.path != "/", file.path.hasPrefix(root.path + "/") else { throw appError("只能读取会话项目目录内的文件") }
-        let properties = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-        guard properties.isRegularFile == true, (properties.fileSize ?? 0) <= 4 * 1024 * 1024 else { throw appError("只能读取 4 MB 以内的文本文件") }
-        guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else { throw appError("文件不是 UTF-8 文本") }
-        guard line != nil || lines != nil else { return text }
-        let all = text.components(separatedBy: "\n"), start = max(0, (line ?? 1) - 1)
-        guard start < all.count else { return "" }
-        return all[start..<min(all.count, start + max(1, lines ?? all.count))].joined(separator: "\n")
-    }
-}
-
 // Bounded streaming download. Never follows redirects carrying the device's credential.
 final class ArtifactDownload: NSObject, URLSessionDataDelegate {
     private var data = Data()

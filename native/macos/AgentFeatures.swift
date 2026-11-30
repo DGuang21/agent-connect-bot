@@ -2,16 +2,16 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-struct AgentSkill: Codable, Identifiable { let name: String; let description: String; let path: String?; var id: String { name + (path ?? "") } }
-struct AgentOption: Codable, Identifiable { let id: String; let name: String }
-struct AgentCapabilities: Codable {
+struct AgentSkill: Codable, Identifiable, Equatable { let name: String; let description: String; let path: String?; var id: String { name + (path ?? "") } }
+struct AgentOption: Codable, Identifiable, Equatable { let id: String; let name: String }
+struct AgentCapabilities: Codable, Equatable {
     var permissions: [AgentOption]?; var images = false; var files = false; var skills: [AgentSkill] = []; var modes: [AgentOption] = []; var models: [AgentOption] = []; var goal = false; var plan = false; var review: Bool?; var steer: Bool?; var rollback: Bool?; var workspaceDiff: Bool?; var note: String?
 }
 struct LocalAgent: Codable, Identifiable { let id: String; let path: String; let installed: Bool; let enabled: Bool }
 struct DraftAttachment: Identifiable { let id = UUID().uuidString; let name: String; let mime: String; let bytes: Data; let text: String?
     var payload: [String: Any] { var p: [String: Any] = ["id": id, "name": name, "mime": mime, "size": bytes.count]; if let text { p["text"] = text } else { p["data"] = bytes.base64EncodedString() }; return p }
 }
-struct PlanStep: Identifiable { let id: Int; let text: String; let status: String }
+struct PlanStep: Identifiable, Equatable { let id: Int; let text: String; let status: String }
 struct ComposerOptions { var attachments: [DraftAttachment] = []; var skill = ""; var mode = ""; var permission = ""; var model = ""; var plan = false; var goal = "" }
 
 extension AppModel {
@@ -21,7 +21,7 @@ extension AppModel {
     func saveAI(enabled: Bool, tasks: Bool) { action("saveSettings", ["aiAccess": ["enabled": enabled, "allowTasks": tasks]]) }
     var aiEnabled: Bool { aiAccess["enabled"] as? Bool ?? false }
     var aiTasks: Bool { aiAccess["allowTasks"] as? Bool ?? false }
-    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "hermes", "openclaw", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
+    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
     nonisolated static func brand(_ provider: String) -> String { provider.replacingOccurrences(of: "-local", with: "") }
     func addAttachments() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false; panel.prompt = "添加附件"

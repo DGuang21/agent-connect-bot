@@ -17,7 +17,7 @@ enum ClientPreferences {
     private final class Child { let process = Process(); let input = Pipe(); let output = Pipe(); let errors = Pipe(); let writes = DispatchQueue(label: "agent-connect.stdin"); var bytes = Data() }
     private var children: [String: Child] = [:]
     var event: ((String, [String: Any]) -> Void)?
-    static let agents = ["codex-local", "kimi-local", "claude", "hermes", "openclaw", "deepseek"]
+    static let agents = ["codex-local", "claude", "deepseek"]
     static var searchPaths: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return [home + "/.local/devtools/node/current/bin", home + "/.local/bin", home + "/.kimi-code/bin", home + "/Library/pnpm/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
@@ -29,12 +29,12 @@ enum ClientPreferences {
             let bundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
             if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
         }
-        let binary = ["codex-local": "codex", "kimi-local": "kimi", "claude": "claude", "hermes": "hermes-acp", "openclaw": "openclaw", "deepseek": "dsh"][agent] ?? ""
+        let binary = ["codex-local": "codex", "claude": "claude", "deepseek": "dsh"][agent] ?? ""
         return searchPaths.map { $0 + "/" + binary }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
     static func catalog() -> [[String: Any]] {
         let settings = ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:]
-        return agents.filter { $0 != "deepseek" }.map { id in ["id": id, "path": executable(id) ?? "", "installed": executable(id) != nil, "enabled": settings[id]?["enabled"] as? Bool ?? (id != "openclaw")] }
+        return agents.filter { $0 != "deepseek" }.map { id in ["id": id, "path": executable(id) ?? "", "installed": executable(id) != nil, "enabled": settings[id]?["enabled"] as? Bool ?? true] }
     }
     func start(_ p: [String: Any]) throws -> String {
         let agent = p["agent"] as? String ?? "", cwd = p["cwd"] as? String ?? FileManager.default.homeDirectoryForCurrentUser.path
@@ -49,7 +49,7 @@ enum ClientPreferences {
         } else {
             guard agent != "deepseek", let program = Self.executable(agent) else { throw appError("DSH 请通过已运行的远程服务接入") }
             child.process.executableURL = URL(fileURLWithPath: program)
-            let prefix = ["codex-local": ["app-server"], "kimi-local": ["acp"], "hermes": [], "openclaw": ["acp"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]][agent]!
+            let prefix = ["codex-local": ["app-server"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]][agent]!
             child.process.arguments = prefix + (p["args"] as? [String] ?? [])
         }
         child.process.currentDirectoryURL = URL(fileURLWithPath: cwd)
@@ -96,18 +96,3 @@ enum ClientPreferences {
     func stopAll() { for id in Array(children.keys) { stop(id) } }
 }
 
-// DSH ACP omits dates. Use only local file metadata to keep inbox ordering truthful.
-enum DSHMetadata {
-    static func list() -> [String: [String: String]] {
-        let root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".dsh/sessions")
-        let scopes = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        var result: [String: [String: String]] = [:]
-        for scope in scopes {
-            for session in (try? FileManager.default.contentsOfDirectory(at: scope, includingPropertiesForKeys: nil)) ?? [] {
-                let file = session.appendingPathComponent("session.v3.jsonl.zstd")
-                if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate { result[session.lastPathComponent] = ["updatedAt": ISO8601DateFormatter().string(from: date)] }
-            }
-        }
-        return result
-    }
-}

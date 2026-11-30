@@ -4,12 +4,16 @@ import SwiftUI
 // content. Every control shares one square so brand marks and symbols align.
 struct SidebarRail: View {
     @EnvironmentObject var model: AppModel
+    /// Inside the navigation column the shared title row (traffic lights, new conversation) sits above the rail.
+    var embedded = false
     private func selected(_ scope: String) -> Bool { !model.showingStatistics && !model.showingNewConversation && model.scope == scope }
     var body: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: DS.headerHeight - 6)
-            SidebarRailButton(title: "新建对话 ⌘N", symbol: "square.and.pencil", selected: model.showingNewConversation, action: model.newConversation)
-                .padding(.bottom, 14)
+            if !embedded {
+                Color.clear.frame(height: DS.headerHeight - 6).windowDragArea()
+                SidebarRailButton(title: "新建对话 ⌘N", symbol: "square.and.pencil", selected: model.showingNewConversation, action: model.newConversation)
+                    .padding(.bottom, 14)
+            }
             ScrollView {
                 VStack(spacing: 4) {
                     SidebarSearchButton(compact: true)
@@ -25,9 +29,7 @@ struct SidebarRail: View {
                             ForEach([true, false], id: \.self) { local in
                                 Section(local ? "本机" : "远程设备") {
                                     ForEach(model.deviceGroups.filter { $0.local == local }) { group in
-                                        Button { model.browse("host:" + group.id) } label: {
-                                            Label(group.name + (group.online ? " · 在线" : " · 离线"), systemImage: model.scope == "host:" + group.id ? "checkmark" : local ? "laptopcomputer" : "desktopcomputer")
-                                        }
+                                        MenuCheck(group.name + (group.online ? " · 在线" : " · 离线"), on: model.scope == "host:" + group.id) { model.browse("host:" + group.id) }
                                     }
                                 }
                             }
@@ -49,7 +51,29 @@ struct SidebarRail: View {
                 SidebarRailButton(title: "展开完整侧栏 ⌥⌘S", symbol: "sidebar.left") { model.setDualColumnMode(false) }
                 SidebarRailButton(title: "设置 ⌘,", symbol: "gearshape") { model.connectionsPresented = true }
             }.frame(width: DS.Rail.width).padding(.bottom, 14)
-        }.frame(maxWidth: .infinity).background(SidebarMaterial())
+        }.frame(maxWidth: .infinity).padding(.top, embedded ? 6 : 0).background { if !embedded { Color.workspaceSidebar } }
+    }
+}
+
+/// Rail and conversation list as one surface: one material, no split seam, and a
+/// title row that clears the traffic lights and lines up with the chat header.
+struct NavigationColumn: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Color.clear.frame(width: DS.trafficLightInset - 8)
+                ConversationScopeMenu()
+                Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).help("已加载对话")
+                Spacer(minLength: 4)
+                ConversationLayoutMenu()
+                HeaderIconButton(symbol: "square.and.pencil", title: "新建对话 ⌘N", selected: model.showingNewConversation, action: model.newConversation)
+            }.padding(.trailing, 10).frame(height: DS.headerHeight).windowDragArea()
+            HStack(alignment: .top, spacing: 0) {
+                SidebarRail(embedded: true).frame(width: DS.Rail.width)
+                ConversationList(embedded: true)
+            }
+        }.background(Color.workspaceSidebar)
     }
 }
 
@@ -69,7 +93,7 @@ struct RailGlyph: View {
         .foregroundStyle(selected ? Color.agentAccent : Color.primary.opacity(0.62))
         .frame(width: DS.Rail.button, height: DS.Rail.button)
         .background(selected ? DS.rowSelection : .clear, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)).offset(x: -5, y: 5) } }
+        .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color.workspaceSidebar, lineWidth: 1.5)).offset(x: -5, y: 5) } }
         .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 }

@@ -75,17 +75,20 @@ struct ComposerView: View {
                     NativeMessageEditor(text: $model.draft, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
                         .frame(height: editorHeight).accessibilityLabel("消息")
                 }.padding(.horizontal, 4)
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     addMenu
+                    permissionChip
                     modeChips
                     Spacer(minLength: 8)
-                    modelControls
                     ContextIndicator(usage: model.contextUsage).fixedSize()
+                    modelControls
                     sendButton
                 }
-            }.padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(editorFocused ? Color.agentAccent.opacity(0.35) : Color.primary.opacity(0.11)))
-                .shadow(color: .black.opacity(editorFocused ? 0.06 : 0.035), radius: 12, y: 3)
+            }.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
+                // Kimi Code composer: white card, hairline border that darkens on focus, soft drop shadow.
+                .background(DS.composer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(editorFocused ? Color.primary.opacity(0.25) : Color.primary.opacity(0.13), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.07), radius: 10, y: 5)
                 .overlay(alignment: .topLeading) { if panel != nil { commandPanel.offset(y: -commandPanelHeight - 8) } }
                 .zIndex(1)
         }.padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 14).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
@@ -110,6 +113,25 @@ struct ComposerView: View {
                 .buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.")
         }.padding(.horizontal, 6).padding(.bottom, 2)
     }
+    /// The current permission, red when it lets the Agent act without asking.
+    @ViewBuilder private var permissionChip: some View {
+        if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
+            let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access"].contains(model.composer.permission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
+            Menu {
+                if !permissions.isEmpty {
+                    FlatMenuChoice(title: "沿用 Agent 权限", value: "", selection: $model.composer.permission)
+                    ForEach(permissions) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.permission) }
+                }
+                let modes = model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }
+                if !modes.isEmpty { Divider(); ForEach(modes) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.mode) } }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: risky ? "exclamationmark.shield" : "shield").font(.system(size: 12))
+                    Text(permissionLabel).font(.system(size: 12.5, weight: risky ? .medium : .regular)).lineLimit(1)
+                }.foregroundStyle(risky ? Color(red: 0.84, green: 0.18, blue: 0.16) : DS.textMuted).padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
+        }
+    }
     private var placeholder: String { model.running && model.capabilities.steer == true ? "追加指令，或输入 / 查看命令" : "给 \(agentDisplayName(model.selected?.provider ?? "")) 发消息，输入 / 查看命令" }
     private var addMenu: some View {
         Menu {
@@ -125,7 +147,7 @@ struct ComposerView: View {
             Button("所有命令", systemImage: "command") { open("commands") }
             Button("我的提问 ⇧⌘H", systemImage: "text.bubble", action: showHistory)
         } label: {
-            Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7)).frame(width: 30, height: 30).background(Color.primary.opacity(0.05), in: Circle()).contentShape(Circle())
+            Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7)).frame(width: 32, height: 32).background(Color.primary.opacity(0.05), in: Circle()).contentShape(Circle())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("附件、Skill、MCP 与更多命令").accessibilityLabel("更多操作")
     }
     @ViewBuilder private var modeChips: some View {
@@ -140,24 +162,13 @@ struct ComposerView: View {
         }.foregroundStyle(Color.agentAccent).padding(.leading, 8).padding(.trailing, 5).frame(height: 24).background(Color.agentAccent.opacity(0.09), in: Capsule()).help(detail ?? title)
     }
     private var modelControls: some View {
-        HStack(spacing: 6) {
+        Group {
             if !model.availableModels.isEmpty {
                 Menu {
                     FlatMenuChoice(title: "沿用会话模型", value: "", selection: $model.composer.model)
                     ForEach(model.availableModels) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.model) }
                 } label: { controlLabel(modelLabel) }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("切换模型").accessibilityLabel("切换模型")
-            }
-            if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
-                Menu {
-                    if !permissions.isEmpty {
-                        FlatMenuChoice(title: "沿用 Agent 权限", value: "", selection: $model.composer.permission)
-                        ForEach(permissions) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.permission) }
-                    }
-                    let modes = model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }
-                    if !modes.isEmpty { Divider(); ForEach(modes) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.mode) } }
-                } label: { controlLabel(permissionLabel) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
             }
         }
     }
@@ -168,24 +179,24 @@ struct ComposerView: View {
             if model.running && model.capabilities.steer != true {
                 Button { model.stop() } label: {
                     Group { if model.stopping { ProgressView().controlSize(.mini) } else { Image(systemName: "stop.fill").font(.system(size: 10)) } }
-                        .foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 30, height: 30).background(Color.primary.opacity(0.8), in: Circle())
+                        .foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 32, height: 32).background(Color.primary.opacity(0.8), in: Circle())
                 }.buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.").accessibilityLabel("停止任务")
             }
             if model.running && model.capabilities.steer == true {
                 Button(action: submit) {
                     Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
-                        .foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
+                        .foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
                 }.buttonStyle(.plain).disabled(!model.canSteer).help("追加到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
             } else if !model.running {
                 Button(action: submit) {
                     Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
-                        .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()).animation(.easeOut(duration: 0.12), value: canSend)
+                        .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
                 }.buttonStyle(.plain).disabled(!canSend).help("发送消息 ⌘↩").accessibilityLabel("发送消息")
             }
         }
     }
     private func controlLabel(_ title: String) -> some View {
-        HStack(spacing: 4) { Text(title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary) }.foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 170).contentShape(Rectangle())
+        HStack(spacing: 4) { Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1).truncationMode(.middle); Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(DS.textFaint) }.padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 200).contentShape(Rectangle())
     }
     private var commandPanel: some View {
         VStack(alignment: .leading, spacing: 0) {

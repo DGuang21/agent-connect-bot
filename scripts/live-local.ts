@@ -1,9 +1,9 @@
-// Explicit live protocol smoke: creates isolated marker conversations; never approves tools.
+// Explicit live protocol smoke for local Codex (app-server) and Claude Code (stream-json):
+// creates isolated marker conversations; never approves tools.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { ACPClient } from '../src/core/acp';
 import { CodexClient } from '../src/core/codex';
 import { ClaudeClient } from '../src/core/claude';
 import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
@@ -11,8 +11,7 @@ import { ConversationPool } from '../src/core/conversation-pool';
 import type { ChatAgent } from '../src/core/agent';
 const home = homedir(), cwd = process.cwd() + '/build/smoke-workspace'; await mkdir(cwd, { recursive: true });
 const commands: Record<string, string[]> = {
-  kimi: [home + '/.kimi-code/bin/kimi', 'acp'], hermes: [home + '/.local/bin/hermes-acp'], deepseek: [home + '/.local/devtools/node/current/bin/dsh', '--profile', 'acp'],
-  openclaw: [home + '/Library/pnpm/bin/openclaw', 'acp'], codex: ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex', 'app-server'],
+  codex: ['/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex', 'app-server'],
   claude: [home + '/.local/bin/claude', '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'],
 };
 function transport(id: string, args: string[] = []): ProcessTransport {
@@ -25,8 +24,7 @@ function transport(id: string, args: string[] = []): ProcessTransport {
 async function probe(id: string) {
   let client: ChatAgent & { sessions(d: string): Promise<any> };
   if (id === 'codex') client = new CodexClient({} as any, { available: async () => true, connect: async () => { const rpc = new StdioRPC(transport(id)); await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect-smoke', version: '0.4.0' }, capabilities: { experimentalApi: true } }); rpc.notify('initialized'); return rpc; } });
-  else if (id === 'claude') client = new ClaudeClient({ available: async () => true, uuid: randomUUID, sessions: async () => [], history: async () => [], process: async (_cwd, args) => transport(id, args) });
-  else client = new ACPClient({ available: async () => true, connect: async () => new StdioRPC(transport(id)), uuid: randomUUID }, id);
+  else client = new ClaudeClient({ available: async () => true, uuid: randomUUID, sessions: async () => [], history: async () => [], process: async (_cwd, args) => transport(id, args) });
   const pool = new ConversationPool(() => {});
   try {
     const list = await client.sessions('localhost'); console.log(JSON.stringify({ agent: id, listed: list.items.length }));
@@ -49,5 +47,5 @@ async function probe(id: string) {
   } catch (e) { console.log(JSON.stringify({ agent: id, failure: e instanceof Error ? e.message : String(e) })); process.exitCode = 1; }
   finally { pool.closeAll(); client.suspend?.(); }
 }
-await Promise.all((process.argv.slice(2).filter(a => !a.startsWith('--')).length ? process.argv.slice(2).filter(a => !a.startsWith('--')) : ['codex', 'kimi', 'claude', 'hermes', 'deepseek']).map(probe));
+await Promise.all((process.argv.slice(2).filter(a => !a.startsWith('--')).length ? process.argv.slice(2).filter(a => !a.startsWith('--')) : ['codex', 'claude']).map(probe));
 setTimeout(() => process.exit(process.exitCode || 0), 1000);

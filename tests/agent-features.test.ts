@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { ConversationPool } from '../src/core/conversation-pool';
 import { TaskDeduplicator } from '../src/core/ai-tools';
 import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
-import { ACPClient } from '../src/core/acp';
 import { noCapabilities, type ChatAgent } from '../src/core/agent';
 import { emptyConversation, reduceFrame, KimiClient } from '../src/core/kimi';
 
@@ -26,30 +25,6 @@ test('Duplicate task calls share one result and failed/changed calls never repla
 test('Stdio disconnect rejects pending RPC without resending a task', async () => {
   let sent = 0; const transport: ProcessTransport = { write: async () => { sent++; }, close: () => {} }, rpc = new StdioRPC(transport);
   const turn = rpc.rpc('session/prompt', { prompt: 'work' }); transport.onClose?.('disconnected'); await assert.rejects(turn, /disconnected/); assert.equal(sent, 1); assert.equal(rpc.isClosed, true);
-});
-test('ACP negotiates attachments and modes, leaves tool approvals pending for the user', async () => {
-  const writes: any[] = []; let pendingPrompt: any;
-  const transport: ProcessTransport = { close: () => {}, write: async m => {
-    writes.push(m); if (!m.method) return;
-    let result: any = {};
-    if (m.method === 'initialize') result = { agentCapabilities: { promptCapabilities: { image: true, embeddedContext: false }, sessionCapabilities: { list: {} } } };
-    if (m.method === 'session/new') result = { sessionId: 's', modes: { availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] } };
-    if (m.method === 'session/prompt') { pendingPrompt = m; return; }
-    queueMicrotask(() => transport.onMessage?.({ jsonrpc: '2.0', id: m.id, result }));
-  } };
-  const rpc = new StdioRPC(transport), client = new ACPClient({ available: async () => true, connect: async () => rpc, uuid: () => 'id' }, 'test');
-  await client.createSession('local', '/tmp'); const caps = await client.capabilities('local', 's'); assert.equal(caps.images, true); assert.equal(caps.files, false); assert.equal(caps.plan, true);
-  const frames: any[] = []; const stop = client.watch('local', 's', f => frames.push(f), () => {});
-  await assert.rejects(client.send('local', 's', 'x', 'id', { attachments: [{ id: 'a', name: 'a.txt', mime: 'text/plain', size: 1, text: 'a' }] }), /附件/);
-  await client.send('local', 's', 'x', 'id', { plan: true, attachments: [{ id: 'a', name: 'a.png', mime: 'image/png', size: 1, data: 'AA==' }] });
-  assert.equal(writes.find(w => w.method === 'session/set_mode').params.modeId, 'plan'); assert.equal(pendingPrompt.params.prompt[1].type, 'image');
-  transport.onMessage?.({ jsonrpc: '2.0', id: 900, method: 'session/request_permission', params: { sessionId: 's', toolCall: { title: 'write' }, options: [{ optionId: 'allow', kind: 'allow_once' }] } });
-  assert.equal(writes.some(w => w.id === 900), false); assert.equal(frames.at(-1).kind, 'approval');
-  await client.answer('local', 's', '900', { decision: 'approved' }); assert.deepEqual(writes.find(w => w.id === 900).result.outcome, { outcome: 'selected', optionId: 'allow' });
-  transport.onMessage?.({ id: pendingPrompt.id, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } } });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(frames.find(f => f.type === 'acp.usage')?.usage, { inputTokens: 100, outputTokens: 10, totalTokens: 110 });
-  stop(); client.suspend();
 });
 test('Kimi todo, goal and context frames render as progress without adding duplicate messages', () => {
   let c = reduceFrame(emptyConversation(), { type: 'todo', items: [{ title: 'Verify', status: 'done' }] });
@@ -96,28 +71,3 @@ test('Codex observes native usage pushes without opening or resuming a conversat
   assert.deepEqual(calls, ['account/rateLimits/read']); client.suspend();
 });
 
-test('ACP file edits become file changes and fs/read_text_file is served within the session cwd', async () => {
-  const writes: any[] = [];
-  const transport: ProcessTransport = { close() {}, write: async (m: any) => {
-    writes.push(m); if (m.id == null || !m.method) return;
-    let result: any = {};
-    if (m.method === 'initialize') result = { protocolVersion: 1, agentCapabilities: { promptCapabilities: {} } };
-    if (m.method === 'session/new') result = { sessionId: 's' };
-    if (m.method === 'session/prompt') return;
-    queueMicrotask(() => transport.onMessage?.({ jsonrpc: '2.0', id: m.id, result }));
-  } };
-  const reads: any[] = [];
-  const rpc = new StdioRPC(transport), client = new ACPClient({ available: async () => true, connect: async () => rpc, uuid: () => 'id', readText: async (path, cwd, line, limit) => { reads.push({ path, cwd, line, limit }); return 'content'; } }, 'test');
-  await client.createSession('local', '/repo');
-  assert.equal(writes.find(w => w.method === 'initialize').params.clientCapabilities.fs.readTextFile, true);
-  const frames: any[] = []; const stop = client.watch('local', 's', f => frames.push(f), () => {});
-  await client.send('local', 's', 'edit', 'm1');
-  transport.onMessage?.({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Edit a.ts', status: 'completed', content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'x', newText: 'y' }] } } });
-  transport.onMessage?.({ jsonrpc: '2.0', id: 77, method: 'fs/read_text_file', params: { sessionId: 's', path: '/repo/a.ts', line: 2, limit: 5 } });
-  await new Promise(resolve => setTimeout(resolve, 150));
-  const item = frames.filter(f => f.type === 'turns').at(-1)?.turns.flatMap((t: any) => t.items).find((i: any) => i.item_id === 't1');
-  assert.equal(item?.type, 'file_change'); assert.equal(item?.changes[0].path, '/repo/a.ts');
-  assert.deepEqual(reads, [{ path: '/repo/a.ts', cwd: '/repo', line: 2, limit: 5 }]);
-  assert.deepEqual(writes.find(w => w.id === 77).result, { content: 'content' });
-  stop(); client.suspend();
-});

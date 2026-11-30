@@ -5,19 +5,27 @@ struct AgentResponseView: View {
     let provider: String
     let running: Bool
     let revealID: String?
+    /// Unified diff the host reported for this turn (Codex), if any.
+    var turnDiff: String? = nil
+    var openChanges: () -> Void = {}
+    /// Files this turn changed: the host's turn diff when present, else the edit tools' own diffs.
+    private var changedFiles: [DiffFile] {
+        if let turnDiff, !turnDiff.isEmpty { return DiffFile.parse(turnDiff) }
+        var order: [String] = [], map: [String: DiffFile] = [:]
+        for file in block.items.flatMap(\.fileDiffs) {
+            if var existing = map[file.path] { existing.additions += file.additions; existing.deletions += file.deletions; map[file.path] = existing }
+            else { order.append(file.path); map[file.path] = file }
+        }
+        return order.compactMap { map[$0] }
+    }
     var body: some View {
         let segments = block.segments
         let hasReply = segments.contains { !$0.isActivity }
         let lastID = segments.last?.id
-        VStack(alignment: .leading, spacing: 12) {
-            if hasReply || running {
-                HStack(spacing: 8) {
-                    AgentMark(provider: provider, size: 20)
-                    Text(agentDisplayName(provider)).font(.system(size: 13, weight: .semibold))
-                    if running { ProgressView().controlSize(.mini).scaleEffect(0.8) }
-                    Spacer()
-                }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            // The Agent is named once in the title bar; replies carry no repeated header.
+            // While a turn has produced nothing visible yet, a small mark shows it is alive.
+            if running && !hasReply && segments.isEmpty { ThinkingIndicator(provider: provider) }
             ForEach(segments) { segment in
                 if segment.isActivity {
                     ChatExecutionGroup(items: segment.items, provider: provider, running: running && segment.id == lastID, revealID: revealID)
@@ -28,7 +36,69 @@ struct AgentResponseView: View {
                     }
                 }
             }
+            if !running, case let files = changedFiles, !files.isEmpty { TurnChangesCard(files: files, open: openChanges).padding(.top, 2) }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// "N 个文件已修改 +a −d" card under a reply, like Kimi Code: three files, then an expander.
+struct TurnChangesCard: View {
+    let files: [DiffFile]
+    let open: () -> Void
+    @State private var expanded = false
+    var body: some View {
+        let added = files.reduce(0) { $0 + $1.additions }, removed = files.reduce(0) { $0 + $1.deletions }
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: open) {
+                HStack(spacing: 8) {
+                    Image(systemName: "pencil.line").font(.system(size: 12)).foregroundStyle(DS.textMuted)
+                    Text("\(files.count) 个文件已修改").font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.85))
+                    Spacer(minLength: 8)
+                    DiffStat(added: added, removed: removed)
+                    DiffBar(added: added, removed: removed)
+                }.padding(.horizontal, 14).frame(height: 40).contentShape(Rectangle())
+            }.buttonStyle(.plain).help("在检查器中查看改动")
+            Rectangle().fill(DS.hairline).frame(height: 0.5)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(expanded ? files : Array(files.prefix(3))) { file in
+                    Button(action: open) {
+                        HStack(spacing: 10) {
+                            Text((file.path as NSString).lastPathComponent).font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1)
+                            Text((file.path as NSString).deletingLastPathComponent).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.head)
+                            Spacer(minLength: 8)
+                            DiffStat(added: file.additions, removed: file.deletions)
+                        }.padding(.horizontal, 14).frame(height: 30).contentShape(Rectangle())
+                    }.buttonStyle(QuietButtonStyle())
+                }
+            }.padding(.vertical, 4)
+            if files.count > 3 {
+                Rectangle().fill(DS.hairline).frame(height: 0.5)
+                Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {
+                    HStack(spacing: 5) { Text(expanded ? "收起" : "还有 \(files.count - 3) 个文件"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)) }
+                        .font(.system(size: 12.5)).foregroundStyle(DS.textMuted).padding(.horizontal, 14).frame(height: 34).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }.background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.strongLine, lineWidth: 0.5))
+    }
+}
+struct DiffStat: View {
+    let added: Int
+    let removed: Int
+    var body: some View {
+        HStack(spacing: 4) {
+            if added > 0 { Text("+\(added)").foregroundStyle(DiffColors.added) }
+            if removed > 0 { Text("−\(removed)").foregroundStyle(DiffColors.removed) }
+        }.font(.system(size: 11.5, weight: .medium, design: .monospaced))
+    }
+}
+/// Five-segment proportion bar of additions to deletions.
+struct DiffBar: View {
+    let added: Int
+    let removed: Int
+    var body: some View {
+        let total = max(1, added + removed), green = Int((Double(added) / Double(total) * 5).rounded())
+        HStack(spacing: 1.5) { ForEach(0..<5, id: \.self) { index in RoundedRectangle(cornerRadius: 1).fill(index < green ? DiffColors.added : added + removed == 0 ? Color.primary.opacity(0.12) : DiffColors.removed).frame(width: 6, height: 6) } }
     }
 }
 

@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACPClient } from '../src/core/acp';
 import { CodexClient } from '../src/core/codex';
 import { KimiClient } from '../src/core/kimi';
 import { ClaudeClient } from '../src/core/claude';
@@ -32,29 +31,6 @@ test('Codex creates a workspace, forks without auto-running a goal, and injects 
   assert.equal(calls[2].params.model, 'model-one');
   assert.equal(calls[2].params.config.mcp_servers['agent-connect'].http_headers.Authorization, 'Bearer fixture');
   assert.match(calls[2].params.developerInstructions, /lead Agent/);
-});
-test('ACP supports grouped configOptions, set_config_option, lifecycle capability gates and HTTP MCP', async () => {
-  const writes: any[] = []; let prompt: any;
-  const configOptions = [{ id: 'llm', category: 'model', name: 'Model', type: 'select', currentValue: 'one', options: [{ group: 'models', options: [{ value: 'one', name: 'One' }, { value: 'two', name: 'Two' }] }] }];
-  const transport: ProcessTransport = { close() {}, write: async value => {
-    writes.push(value); if (!value.method) return;
-    let result: any = {};
-    if (value.method === 'initialize') result = { agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { delete: {} } } };
-    if (value.method === 'session/new') result = { sessionId: 's', configOptions };
-    if (value.method === 'session/set_config_option') result = { configOptions };
-    if (value.method === 'session/prompt') { prompt = value; return; }
-    queueMicrotask(() => transport.onMessage?.({ id: value.id, result }));
-  } };
-  const client = new ACPClient({ available: async () => true, connect: async () => new StdioRPC(transport), uuid: () => 'fixture' }, 'Fixture');
-  await client.createSession('local', '/fixture', { mcpServers: [mcp] });
-  assert.equal((await client.capabilities('local', 's')).models[1].id, 'two');
-  await client.send('local', 's', 'test', 'turn', { model: 'two' });
-  assert.deepEqual(writes.find(w => w.method === 'session/set_config_option').params, { sessionId: 's', configId: 'llm', value: 'two' });
-  assert.equal(writes.find(w => w.method === 'session/new').params.mcpServers[0].url, mcp.url);
-  assert.equal(prompt.params.prompt[0].text, 'test');
-  assert.match(prompt.params.prompt[1].text, /agent_connect_dispatch_context/);
-  await assert.rejects(client.sessionAction('local', 's', 'archive'), /未声明/);
-  transport.onMessage?.({ id: prompt.id, result: { stopReason: 'end_turn' } }); client.suspend();
 });
 test('Kimi management reflects the host schema, uses the action endpoints and registers a new workspace', async () => {
   const calls: any[] = [];

@@ -1,6 +1,6 @@
 # Agent Connect
 
-**SwiftUI / AppKit 原生 macOS 客户端**，统一管理 Codex、Kimi Code 远程会话，以及本机 Codex、Kimi、Claude Code、Hermes、OpenClaw、DeepSeek Harness。远程连接直连厂商协议，本机连接按需启动官方 CLI。
+**SwiftUI / AppKit 原生 macOS 客户端**，统一管理 Codex、Kimi Code 远程会话，以及本机 Codex、Claude Code 和已运行的 DeepSeek Harness Web 服务。只对接各 Agent 官方开放的接口：远程连接直连厂商协议，本机 Codex 使用官方 app-server，Claude Code 使用官方 stream-json。不再通过 ACP 拉起 Hermes、OpenClaw 或本机 Kimi。
 
 本机已安装：`~/Applications/Agent Connect.app`，版本 0.4.0。最低 macOS 14，当前构建为 Apple Silicon 开发签名包，未做 Developer ID 公证。
 

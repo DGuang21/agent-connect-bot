@@ -59,16 +59,12 @@ codesign --verify --deep --strict 'release/native/Agent Connect.app'
 
 ## 0.4.0 本机接入与对话能力
 
-设备设置可逐一启用自动发现的 Codex、Kimi Code、Claude Code、Hermes、OpenClaw、DeepSeek Harness，或指定可执行文件绝对路径。启动 CLI 使用原生 `Process` 和 JSONL 管道，不经过 shell。沿用 CLI 自身的配置与凭据；本应用不复制第三方 API Key。
+设备设置可逐一启用自动发现的本机 Codex、Claude Code，或指定可执行文件绝对路径（2026-11-30 起移除 ACP 接入，见文末）。启动 CLI 使用原生 `Process` 和 JSONL 管道，不经过 shell。沿用 CLI 自身的配置与凭据；本应用不复制第三方 API Key。
 
 | Agent | 接入 | 已验证的能力与限制 |
 | --- | --- | --- |
 | Codex 本机 | 官方 `app-server` JSON-RPC | 列表、历史、新任务与流式回复；Skill、图片/文本附件、Plan、Goal、模型、计划与用量事件。优先使用官方桌面应用所带的新版本 CLI。 |
-| Kimi 本机 | `kimi acp` | 列表、历史、新任务与流式回复；实际协商出的图片、文本附件、Skill、Plan。ACP 未声明 Goal，不显示 Goal。 |
 | Claude Code | 官方 stream-json 控制协议 | 会话列表与最近最多 8 MB 历史由本机 JSONL 读取；控制握手、Skill、模型列表与新任务消息往返已通过。早期测试遇到 401，随后复测已恢复；后续鉴权失败会在界面明确提示。 |
-| Hermes | `hermes-acp` | 列表、历史、新任务与流式回复已通过；本机协商出图片、Skill、模式、模型，未声明文本附件。 |
-| OpenClaw | `openclaw acp` → 配置中的 Gateway | 需要用户先启动并配置 Gateway。此次本机 Gateway 未运行，尚未验证真实消息往返。 |
-| DeepSeek Harness | `dsh --profile acp` | 配置凭据后列表、新会话及真实消息往返已通过。当前 ACP 未提供完整历史重放或附件能力，因此按协议显示历史限制，不伪装为完整桌面历史。 |
 
 远程 Kimi 的 Plan/Goal 按目标主机 OpenAPI 的 prompt 字段启用。远程 Codex 的技能、模式、模型与 Goal 分别按对应 RPC 探测结果启用。附件当前支持 PNG/JPEG/GIF/WebP 和 UTF-8 文本；每个文件 8 MB、单条总量 12 MB，暂不支持 PDF/二进制文档上传。文本附件作为明确分隔的上下文发送，界面显示文件名。
 
@@ -247,3 +243,13 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 验证：127 项 TypeScript 测试（新增 Kimi 停止和追加的路由选择、两种删除对账规则）、lint、typecheck、Swift 独立测试、Release 构建；实机打开并关闭预览，在关闭后 60 ms 和 400 ms 截图，均未出现空白。
 
+## 只接开放接口、Kimi 风格界面与性能（2026-11-30）
+
+- 移除 ACP：删除 `src/core/acp.ts` 及本机 Kimi（`kimi acp`）、Hermes（`hermes-acp`）、OpenClaw（`openclaw acp`）三个 Provider、进程启动参数、设置入口、`localReadText`、DSH 本地会话元数据读取和相关测试。现在只对接各 Agent 官方开放的接口：远程 Codex / Kimi Code Server、本机 Codex `app-server`、Claude Code `stream-json`，以及已运行的 DSH Web 服务。本机 Hermes 不再被调用。Hermes 和 OpenClaw 的品牌图标与历史统计读取保留。
+- 空闲 CPU：SwiftUI `.inspector` 会让窗口分栏在每一帧重新布局。打开一个不在运行的对话，主线程占用约 50%。检查器改为对话区右侧的普通一栏，宽度在 340–760 pt 之间，可拖动调整并记住宽度。对话快照只写入发生变化的字段。窗口不再允许拖动任意背景移动，只有各栏标题区可以拖动窗口，这样每次内容变化时不用重算可拖动区域。列表中的运行状态改为静态圆环。实测：空闲对话页 0.0–0.1%，打开检查器 0–0.9%，运行中对话只在收到新内容时短暂升高。
+- 晃动：底部锚点只作用于初始滚动位置（`defaultScrollAnchor(.bottom, for: .initialOffset)`）。新内容由代码主动跟随，每帧最多一次。切换对话时会重建滚动视图，避免沿用上一个对话的滚动位置，导致短对话显示为空白。
+- 菜单勾选：选项改用 `Toggle`（`MenuCheck`），显示 macOS 菜单原生的勾。用 `Label` 加 `checkmark` 图标时，系统会把它当成普通图标，勾不会出现。
+- 配色参考 Kimi Code 1.5.1 安装包中的样式：对话区纯白，深色为 #141415；侧栏 #F8F9FA，深色为 #0E0E0F，为实色、不用毛玻璃；分隔线是 0.5 pt 的 8%–13% 透明度细线；选中底色 6%，悬停 3.5%。双栏模式下，图标栏和会话列表合并为一栏（`NavigationColumn`），之间没有分界缝。顶部标题行给窗口按钮留出 70 pt，并放置对话范围菜单、列表布局和新建按钮。
+- 对话区：标题改为「项目 / 标题 …」面包屑，`…` 打开对话操作菜单，Agent 和设备显示在右侧胶囊中。回复不再重复 Agent 名称，复制、引用按钮常驻在回复下方。用户气泡最宽 456 pt，圆角 16 pt。代码块为白底、0.5 pt 边框、16 pt 圆角，标题行显示语言图标和名称。一轮回复有文件改动时，下方显示「N 个文件已修改 +a −d」卡片：先列 3 个文件，其余可展开，点击打开检查器的改动页。回复引用多个文件时，合并为一张同样样式的文件列表卡片。输入框为 24 pt 圆角卡片，带 0.5 pt 边框和柔和阴影；左侧是「+」和权限（不询问即执行的权限显示为红色），右侧依次是上下文用量、模型和发送按钮。
+
+验证：123 项 TypeScript 测试、lint、typecheck，以及 7 项 Swift 独立测试；Release 构建；浅色和深色实机截图；用 `ps` 采样 CPU，并用 Instruments SwiftUI 模板定位每帧重复更新的来源。

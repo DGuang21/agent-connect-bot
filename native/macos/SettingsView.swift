@@ -66,7 +66,7 @@ struct ConnectionsView: View {
             Text("连接与数据").font(.headline)
             Text("账号和 AI 模型凭据存储于钥匙串。远程会话列表和设备描述保存在本机，最近三天打开或连接的对话缓存在本机 SQLite；AI 调度对话单独保存在本机。远程 Codex 主机需要逐台配对。").font(.callout).foregroundStyle(.secondary)
             Text("品牌图标来自各产品的官方应用、官网或官方代码仓库，用于标识对应 Agent。Agent Connect 是独立客户端。").font(.caption).foregroundStyle(.secondary)
-            HStack { Link("ACP", destination: URL(string: "https://agentclientprotocol.com")!); Link("Codex", destination: URL(string: "https://github.com/openai/codex")!); Link("MCP", destination: URL(string: "https://modelcontextprotocol.io")!) }
+            HStack { Link("Codex", destination: URL(string: "https://github.com/openai/codex")!); Link("MCP", destination: URL(string: "https://modelcontextprotocol.io")!) }
             Spacer()
         }.padding(32).frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -105,7 +105,6 @@ struct LocalAgentRow: View {
                 if let error = device.error { Text(error).font(.caption).foregroundStyle(.orange) }
                 DeviceDescriptionEditor(device: device).environmentObject(model)
             }
-            if agent.id == "openclaw" { Text("使用 OpenClaw 配置中的 Gateway；请先启动本机 Gateway。").font(.caption).foregroundStyle(.secondary) }
             DisclosureGroup("可执行文件", isExpanded: $advanced) {
                 HStack { TextField("自动发现，或填写绝对路径", text: $path).textFieldStyle(.roundedBorder); Button("保存") { model.saveLocal(agent.id, enabled: agent.enabled, path: path) } }.padding(.top, 8)
             }.font(.caption).foregroundStyle(.secondary)

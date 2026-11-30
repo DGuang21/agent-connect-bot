@@ -41,11 +41,6 @@ export function normalizeTokens(value: any, format: 'codex' | 'claude' | 'kimi' 
 
 export function recordsFromFrame(identity: UsageIdentity, frame: Frame): UsageRecord[] {
   const base = { ...identity, provider: identity.provider.replace(/-local$/, ''), source: 'protocol', model: '未归属模型' };
-  if (frame.type === 'acp.usage') {
-    const tokens = acpTokens(frame.usage);
-    return tokens ? [{ ...base, ...tokens, source: 'protocol:acp', id: `${base.provider}/${base.agentID}/${base.session}/acp-usage`, kind: 'snapshot',
-      model: typeof frame.model === 'string' && frame.model.trim() ? frame.model : base.model, modelBasis: 'session' }] : [];
-  }
   if (base.provider === 'codex' && frame.type === 'usage') {
     const tokens = normalizeTokens(frame.usage?.total, 'codex');
     // The server's initial thread total includes earlier turns without timestamps
@@ -66,18 +61,3 @@ export function recordsFromFrame(identity: UsageIdentity, frame: Frame): UsageRe
   return [];
 }
 
-export function acpTokens(value: any) {
-  if (!value || typeof value !== 'object') return;
-  const valid = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-  const { inputTokens: i, outputTokens: output, totalTokens: total } = value;
-  const cached = value.cachedReadTokens ?? 0, cacheWrite = value.cachedWriteTokens ?? 0;
-  if (![i, output, total, cached, cacheWrite].every(valid) || total <= 0 || i + output > total) return;
-  // Hermes embedded ACP includes cache in input; its gateway ACP sends
-  // canonical uncached input. Reconcile only when the explicit total proves
-  // which accounting shape was sent. Never count thoughtTokens twice.
-  if (total === i + output && cached + cacheWrite <= i) return { input: i, output, total, cached, cacheWrite };
-  if (total === i + output + cached + cacheWrite) return { input: i + cached + cacheWrite, output, total, cached, cacheWrite };
-  // An extension may include additional categories. Preserve the authoritative
-  // total without inventing their price buckets.
-  return { input: 0, output: 0, cached: 0, cacheWrite: 0, total };
-}

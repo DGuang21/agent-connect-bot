@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseUnifiedDiff, fileChangeDiffs, diffTotals, textPatch, acpChanges, claudeChanges } from '../src/core/diff';
+import { parseUnifiedDiff, fileChangeDiffs, diffTotals, textPatch, claudeChanges } from '../src/core/diff';
 
 const sample = [
   'diff --git a/src/app.ts b/src/app.ts', 'index 1..2 100644', '--- a/src/app.ts', '+++ b/src/app.ts', '@@ -1,3 +1,4 @@', ' keep', '-old', '+new', '+added',
@@ -37,10 +37,7 @@ test('text patches mark only changed lines and keep nearby context', () => {
   assert.ok(!lines.includes(' a'), 'context is trimmed to three lines');
 });
 
-test('ACP diff content and Claude file tools become file changes', () => {
-  const acp = acpChanges([{ type: 'diff', path: '/p/a.ts', oldText: 'x', newText: 'y' }, { type: 'diff', path: '/p/new.ts', newText: 'z' }, { type: 'content' }]);
-  assert.deepEqual(acp.map(c => [c.path, c.kind.type]), [['/p/a.ts', 'update'], ['/p/new.ts', 'add']]);
-  assert.deepEqual(fileChangeDiffs(acp).map(f => [f.additions, f.deletions]), [[1, 1], [1, 0]]);
+test('Claude file tools become file changes', () => {
   assert.equal(claudeChanges('Edit', { file_path: '/p/b.ts', old_string: 'one', new_string: 'two' })[0].kind.type, 'update');
   assert.equal(claudeChanges('Write', { file_path: '/p/c.ts', content: 'l1\nl2' })[0].diff.split('\n').filter(l => l.startsWith('+')).length, 2);
   assert.equal(claudeChanges('MultiEdit', { file_path: '/p/d.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] })[0].diff.split('\n').filter(l => l.startsWith('-')).length, 2);

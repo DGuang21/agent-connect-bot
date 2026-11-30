@@ -4,7 +4,6 @@ import { NativeChatProjection } from '../core/native-chat-projection';
 import { recordsFromFrame, sessionModelFromFrame } from '../core/usage';
 import { codexUsageDescription, parseCodexUsage, type CodexUsageRow } from '../core/codex-usage';
 import { artifactPath, checkedArtifact } from '../core/artifacts';
-import { ACPClient } from '../core/acp';
 import { DSHRemoteClient } from '../core/dsh-remote';
 import { ClaudeClient } from '../core/claude';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '../core/conversation-pool';
@@ -51,7 +50,6 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
-  ...Object.fromEntries(['kimi-local', 'hermes', 'openclaw'].map(id => [id, new ACPClient({ available: () => localAvailable(id), connect: () => processRPC(id), uuid: base.uuid, readText: (path, cwd, line, limit) => native<string>('localReadText', { path, cwd, line, limit }) }, providers.find(p => p.id === id)!.name)])) as Record<'kimi-local' | 'hermes' | 'openclaw', ACPClient>,
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => native('claudeSessions'), history: id => native('claudeHistory', { session: id }), manage: (session, action) => native('claudeManage', { session, action }), uuid: base.uuid }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
@@ -190,7 +188,7 @@ async function select(key: string, force = false) {
 async function settings() { relayWorkspace.broadcast('workspace', mobileWorkspace()); emit('settings', { preferences, localAgents: await native('localCatalog'), aiAccess: await native('aiStatus'), dshRemote: dsh.publicConfig }); }
 async function saveSettings(p: any) {
   const restart = p.localAgent?.id as ProviderID | undefined;
-  if (restart && !['codex-local', 'kimi-local', 'claude', 'hermes', 'openclaw'].includes(restart)) throw new Error('未知本机 Agent');
+  if (restart && !['codex-local', 'claude'].includes(restart)) throw new Error('未知本机 Agent');
   if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: { enabled: !!p.localAgent.enabled, path: p.localAgent.path || '' } }; }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
@@ -475,24 +473,6 @@ async function command(method: string, p: any) {
           return { provider: d.provider, actions: options.actions, models: caps?.models.length || options.models.length, workspace: options.workspace, dispatch: options.dispatch, readReceipts: hub.snapshot().sessions.filter(s => s.deviceId === d.id && s.unread != null).length }; }
         catch (e) { return { provider: d.provider, error: e instanceof Error ? e.message : 'failed' }; }
       }));
-    }
-    case 'managementSmoke': {
-      const d = hub.snapshot().devices.find(d => d.provider === 'kimi-local' && d.access === 'ready' && d.status === 'online');
-      if (!d) throw new Error('本机 Kimi 未连接');
-      const cwd = required(p.cwd, 'smoke workspace', 4096);
-      await command('createWorkspace', { deviceId: d.id, path: cwd });
-      const row = await command('create', { deviceId: d.id, cwd, dispatch: true }) as any;
-      await command('send', { key: row.id, text: '这是 Agent Connect 主 Agent 的接入验收。仅调用注入的 agent-connect MCP 的 list_devices 一次确认工具可用，不调用其他工具，不读写项目文件，不创建其他任务。成功后只回复 MCP_LEAD_OK；如果该 MCP 工具不存在，回复 MCP_UNAVAILABLE。', messageId: base.uuid() });
-      const deadline = Date.now() + 80000;
-      while (Date.now() < deadline) {
-        const e = pool.get(row.id)!;
-        if (e.conversation.interactions.length) return { created: true, workspace: true, needsApproval: true };
-        if (e.conversation.error) return { created: true, error: e.conversation.error };
-        const items = e.conversation.turns.flatMap(t => t.items), answer = items.filter(i => i.type === 'assistant_message').map(i => i.text || '').join('');
-        if (answer.includes('MCP_LEAD_OK') || answer.includes('MCP_UNAVAILABLE')) return { created: true, workspace: true, mcpUsed: answer.includes('MCP_LEAD_OK') && items.some(i => i.type === 'tool_call' && /list_devices/i.test(i.name || '')), reply: answer.includes('MCP_LEAD_OK') ? 'MCP_LEAD_OK' : 'MCP_UNAVAILABLE' };
-        await new Promise(resolve => setTimeout(resolve, 300));
-      }
-      return { created: true, workspace: true, timeout: true };
     }
     case 'managementActionsSmoke': {
       const result: Record<string, boolean | string> = {};

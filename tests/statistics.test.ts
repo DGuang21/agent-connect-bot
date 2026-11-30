@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acpTokens, normalizeTokens, recordsFromFrame, sessionModelFromFrame } from '../src/core/usage';
+import { normalizeTokens, recordsFromFrame, sessionModelFromFrame } from '../src/core/usage';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,16 +61,6 @@ test('Codex null accounting is not misreported as zero consumption or unsupporte
 test('Missing Codex cache counts are unknown, never fabricated as zero', () => {
   assert.equal(codexUsageSplit({ threadUsage: { threadId: 's', groups: [{ inputTokens: 100, outputTokens: 20, totalTokens: 120 }] } }, 's'), undefined);
   assert.deepEqual(codexUsageSplit({ threadUsage: { threadId: 's', groups: [{ inputTokens: 100, outputTokens: 20, cachedInputTokens: 0, totalTokens: 120 }] } }, 's'), { input: 100, output: 20, cached: 0, total: 120 });
-});
-test('ACP cumulative accounting reconciles native cache shapes without inventing unknown categories', () => {
-  const expected = { input: 100, output: 20, cached: 80, cacheWrite: 0, total: 120 };
-  assert.deepEqual(acpTokens({ inputTokens: 100, outputTokens: 20, cachedReadTokens: 80, totalTokens: 120, thoughtTokens: 10 }), expected);
-  assert.deepEqual(acpTokens({ inputTokens: 20, outputTokens: 20, cachedReadTokens: 80, totalTokens: 120 }), expected);
-  assert.deepEqual(acpTokens({ inputTokens: 20, outputTokens: 20, cachedReadTokens: 80, totalTokens: 150 }), { input: 0, output: 0, cached: 0, cacheWrite: 0, total: 150 });
-  for (const value of [{ used: 200, size: 1000 }, { inputTokens: -1, outputTokens: 5, totalTokens: 4 }, { inputTokens: 10, outputTokens: 20, totalTokens: 10 }]) assert.equal(acpTokens(value), undefined);
-  const id = { ...identity, provider: 'hermes' }, f = { type: 'acp.usage', model: 'test-model', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } };
-  const [row] = recordsFromFrame(id, f), [next] = recordsFromFrame(id, { ...f, usage: { inputTokens: 150, outputTokens: 25, totalTokens: 175 } });
-  assert.equal(row.kind, 'snapshot'); assert.equal(row.id, next.id); assert.equal(row.timestamp, undefined); assert.equal(row.modelBasis, 'session');
 });
 test('Kimi turn usage has a stable replay key and disjoint token categories', () => {
   const f = { type: 'turns', turns: [{ turn_id: 't', ended_at: '2026-11-27T10:00:00Z', usage: { input_other: 10, input_cache_read: 100, input_cache_creation: 5, output: 7 } }] };

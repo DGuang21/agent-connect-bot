@@ -31,3 +31,10 @@ struct ChatScrollSensor: NSViewRepresentable {
     func makeNSView(context: Context) -> Sensor { let view = Sensor(); view.changed = onScroll; return view }
     func updateNSView(_ view: Sensor, context: Context) { view.changed = onScroll }
 }
+
+extension View {
+    /// Opens a transcript at its newest message without pinning later layout to the bottom.
+    @ViewBuilder func initialBottomAnchor() -> some View {
+        if #available(macOS 15.0, *) { defaultScrollAnchor(.bottom, for: .initialOffset) } else { self }
+    }
+}

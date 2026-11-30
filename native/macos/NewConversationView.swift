@@ -40,7 +40,7 @@ struct NewConversationView: View {
                             if !isAI { modelPicker }
                             Spacer(minLength: 4)
                             if model.creatingConversation { ProgressView().controlSize(.small) }
-                            Button(action: submit) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()).animation(.easeOut(duration: 0.12), value: canSend) }
+                            Button(action: submit) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()) }
                                 .buttonStyle(.plain).disabled(!canSend).help("发送并开始对话 ⌘↩").accessibilityLabel("发送并开始对话")
                         }
                     }.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 20, style: .continuous))

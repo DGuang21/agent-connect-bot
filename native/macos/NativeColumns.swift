@@ -35,10 +35,14 @@ struct NativeColumns: NSViewControllerRepresentable {
             splitView.wantsLayer = true
             splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor
         }
+        private var appearanceName: NSAppearance.Name?
         override func viewDidLayout() {
             super.viewDidLayout()
-            // Re-resolve the dynamic canvas colour after an appearance change.
-            splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor
+            // Re-resolve the dynamic canvas colour only when the appearance changes.
+            let name = splitView.effectiveAppearance.name
+            guard name != appearanceName else { return }
+            appearanceName = name
+            splitView.effectiveAppearance.performAsCurrentDrawingAppearance { splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor }
         }
         func update(layout: String, panes: [NativePane]) {
             _ = view
@@ -73,7 +77,7 @@ struct NativeColumns: NSViewControllerRepresentable {
                 }
                 // Navigation panes stay alive while a preview or statistics covers them, so
                 // returning shows them immediately; heavier content panes are released.
-                let live = Set(panes.map(\.id)).union(["sidebar", "list", "chat"]); retained = retained.filter { live.contains($0.key) }
+                let live = Set(panes.map(\.id)).union(["sidebar", "list", "navigation", "chat"]); retained = retained.filter { live.contains($0.key) }
                 hosts = nextHosts; paneIDs = panes.map(\.id); contentKeys = panes.map(\.contentKey); layoutID = layout
                 splitView.autosaveName = "AgentConnect.Columns." + layout
             } else {

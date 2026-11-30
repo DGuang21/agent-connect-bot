@@ -52,10 +52,6 @@ export function textPatch(oldText: string, newText: string): string {
   return (out[0] === '@@' ? '' : '@@\n') + out.join('\n');
 }
 type Change = { path: string; kind: { type: 'add' | 'update' | 'delete'; move_path?: null }; diff: string };
-// ACP tool_call content items of type "diff" carry { path, oldText, newText }.
-export function acpChanges(content: any[] = []): Change[] {
-  return content.filter(c => c?.type === 'diff' && typeof c.path === 'string').map(c => ({ path: c.path, kind: { type: c.oldText == null ? 'add' : c.newText === '' ? 'delete' : 'update', move_path: null }, diff: textPatch(c.oldText ?? '', c.newText ?? '') }));
-}
 // Claude Code file tools: Edit / MultiEdit (old_string → new_string) and Write.
 export function claudeChanges(name: string, input: any): Change[] {
   const path = input?.file_path || input?.path; if (typeof path !== 'string') return [];
