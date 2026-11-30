@@ -13,7 +13,9 @@ enum DS {
         static let reading = SwiftUI.Font.system(size: 14)
     }
     /// One size for every navigation control so brand marks and SF Symbols share a grid.
-    enum Rail { static let width: CGFloat = 56, button: CGFloat = 34, symbol: CGFloat = 15, mark: CGFloat = 18 }
+    /// Brand marks are trimmed to their visible pixels, so `mark` is their real
+    /// optical size; symbols use medium weight so line icons carry similar weight.
+    enum Rail { static let width: CGFloat = 56, button: CGFloat = 36, symbol: CGFloat = 16, mark: CGFloat = 18 }
     /// Height shared by every column header so titles and dividers line up across panes.
     static let headerHeight: CGFloat = 52
     /// Leading inset for headers that sit under the traffic-light buttons.

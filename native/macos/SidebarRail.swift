@@ -63,10 +63,10 @@ struct RailGlyph: View {
     var badge: Color?
     var body: some View {
         Group {
-            if let provider { AgentMark(provider: provider, size: DS.Rail.mark).saturation(selected ? 1 : 0.85).opacity(selected ? 1 : 0.92) }
-            else { Image(systemName: symbol).font(.system(size: DS.Rail.symbol, weight: .regular)).symbolRenderingMode(.monochrome) }
+            if let provider { AgentMark(provider: provider, size: DS.Rail.mark) }
+            else { Image(systemName: symbol).font(.system(size: DS.Rail.symbol, weight: .medium)).symbolRenderingMode(.monochrome).frame(width: DS.Rail.mark, height: DS.Rail.mark) }
         }
-        .foregroundStyle(selected ? Color.agentAccent : Color.secondary)
+        .foregroundStyle(selected ? Color.agentAccent : Color.primary.opacity(0.62))
         .frame(width: DS.Rail.button, height: DS.Rail.button)
         .background(selected ? DS.rowSelection : .clear, in: RoundedRectangle(cornerRadius: 9))
         .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color.workspaceSidebar, lineWidth: 1.5)).offset(x: -5, y: 5) } }

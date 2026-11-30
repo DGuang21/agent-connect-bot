@@ -10,8 +10,47 @@ extension Color {
 @MainActor enum BrandIcons {
     static let images: [String: NSImage] = {
         let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico"]
-        return assets.compactMapValues { name in Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) } }
+        return assets.compactMapValues { name in Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) }.map(trimmed) }
     }()
+    /// Brand files ship with very different padding: Kimi's and Codex's marks sit
+    /// on a white app-icon plate, Claude's star fills the canvas. Crop to the
+    /// coloured artwork (ignoring transparent and near-white plate pixels) so one
+    /// point size reads as one optical size. Marks whose artwork itself is mostly
+    /// white or black line art (Hermes) keep their full square.
+    private static func trimmed(_ image: NSImage) -> NSImage {
+        let side = 256
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = rep.bitmapData else { return image }
+        // First pass: is this a coloured mark, or monochrome line art (Hermes)?
+        var coloured = 0, visible = 0
+        func pixel(_ x: Int, _ y: Int) -> (alpha: Double, spread: Double, low: Double) {
+            let offset = y * rep.bytesPerRow + x * 4, alpha = Double(data[offset + 3]) / 255
+            guard alpha > 0 else { return (0, 0, 1) }
+            let r = Double(data[offset]) / 255 / alpha, g = Double(data[offset + 1]) / 255 / alpha, b = Double(data[offset + 2]) / 255 / alpha
+            return (alpha, max(r, g, b) - min(r, g, b), min(r, g, b))
+        }
+        for y in 0..<side { for x in 0..<side { let p = pixel(x, y); if p.alpha > 0.35 { visible += 1; if p.spread > 0.15 { coloured += 1 } } } }
+        // Monochrome illustrations use white as artwork, not padding.
+        guard visible > 0, Double(coloured) / Double(visible) > 0.08 else { return image }
+        // Second pass: bound the saturated artwork only, so white plates and their grey shadows fall away.
+        var minX = side, minY = side, maxX = -1, maxY = -1
+        for y in 0..<side { for x in 0..<side { let p = pixel(x, y); if p.alpha > 0.35 && p.spread > 0.15 { minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y) } } }
+        guard maxX >= minX, maxY >= minY else { return image }
+        let width = maxX - minX + 1, height = maxY - minY + 1, edge = max(width, height) + 4
+        guard edge < side - 8 else { return image }
+        let cx = minX + width / 2, cy = minY + height / 2
+        let crop = NSRect(x: cx - edge / 2, y: cy - edge / 2, width: edge, height: edge)
+        let output = NSImage(size: NSSize(width: edge, height: edge))
+        output.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        rep.draw(in: NSRect(x: 0, y: 0, width: edge, height: edge), from: crop, operation: .copy, fraction: 1, respectFlipped: false, hints: nil)
+        output.unlockFocus()
+        return output
+    }
     static func menuImage(_ provider: String, size: CGFloat = 16) -> NSImage? {
         guard let source = images[AppModel.brand(provider)] else { return nil }
         return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in source.draw(in: rect); return true }
@@ -24,9 +63,8 @@ struct AgentMark: View {
         let brand = AppModel.brand(provider)
         Group {
             if let image = BrandIcons.images[brand] { Image(nsImage: image).resizable().interpolation(.high).scaledToFit() }
-            else { Image(systemName: brand == "assistant" ? "sparkles" : "cpu").resizable().scaledToFit().padding(4).foregroundStyle(Color.agentAccent) }
-        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.23)).accessibilityLabel(brand)
-
+            else { Image(systemName: brand == "assistant" ? "sparkles" : "cpu").resizable().scaledToFit().padding(size * 0.16).foregroundStyle(Color.agentAccent) }
+        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)).accessibilityLabel(brand)
     }
 }
 struct CountBadge: View {
