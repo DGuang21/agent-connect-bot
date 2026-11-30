@@ -36,16 +36,50 @@ struct ComposerSelections: View {
             .font(.system(size: 10)).foregroundStyle(Color.agentAccent).padding(.horizontal, 9).padding(.vertical, 6).background(Color.agentAccent.opacity(0.075), in: Capsule()).help(title)
     }
 }
+/// Kimi Code's strip above the composer: quiet capsules for the plan's progress
+/// and the active goal, each opening the full list in a popover.
+struct ComposerStatusPills: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject private var chat: ConversationState
+    @State private var showPlan = false
+    private var completed: Int { model.planSteps.filter { $0.status == "completed" }.count }
+    var body: some View {
+        if !model.planSteps.isEmpty || !model.goalSummary.isEmpty {
+            HStack(spacing: 6) {
+                if !model.planSteps.isEmpty {
+                    pill(symbol: "checklist", title: completed == model.planSteps.count ? "计划已完成" : "当前进度", detail: "\(completed)/\(model.planSteps.count)") { showPlan.toggle() }
+                        .popover(isPresented: $showPlan, arrowEdge: .top) { TaskProgressView(alwaysExpanded: true).environmentObject(model).environmentObject(chat).frame(width: 360).padding(6) }
+                }
+                if !model.goalSummary.isEmpty { pill(symbol: "scope", title: "目标", detail: nil) { showPlan.toggle() }.help(model.goalSummary) }
+            }
+        }
+    }
+    private func pill(symbol: String, title: String, detail: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 12))
+                Text(title).font(.system(size: 12.5))
+                if let detail { Text(detail).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(DS.textFaint) }
+            }.foregroundStyle(Color.primary.opacity(0.75)).padding(.horizontal, 10).frame(height: 28)
+                .background(DS.composer, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.hairline))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
 struct TaskProgressView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject private var chat: ConversationState
-    @State private var expanded = false
+    var alwaysExpanded = false
+    @State private var userExpanded = false
+    private var expanded: Bool { alwaysExpanded || userExpanded }
     private var completed: Int { model.planSteps.filter { $0.status == "completed" }.count }
     private var activeStep: String? { model.planSteps.first { ["inProgress", "in_progress"].contains($0.status) }?.text }
     var body: some View {
         if !model.planSteps.isEmpty || !model.goalSummary.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Button { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } } label: {
+                Button { withAnimation(.easeOut(duration: 0.18)) { userExpanded.toggle() } } label: {
                     HStack(spacing: 9) {
                         Image(systemName: completed == model.planSteps.count && !model.planSteps.isEmpty ? "checkmark.circle.fill" : "list.bullet.clipboard").foregroundStyle(Color.agentAccent)
                         Text(model.planSteps.isEmpty ? "当前目标" : completed == model.planSteps.count ? "计划已完成" : "任务计划").font(.system(size: 12, weight: .semibold))

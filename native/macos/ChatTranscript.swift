@@ -26,14 +26,9 @@ struct TranscriptBlock<Item: TranscriptItem>: Identifiable {
         let ids = Set(answer.map(\.id))
         return items.filter { !ids.contains($0.id) }
     }
+    /// The turn in the order it happened: replies and progress notes as prose, each
+    /// run of consecutive tool steps as one activity segment between them.
     var segments: [TranscriptSegment<Item>] {
-        // Explicit final answers have a compact execution recap. Providers with
-        // no phase retain their original reply/tool chronology, including replies
-        // followed by tool completion and interrupted turns without a final.
-        if hasFinal {
-            let replies = answer, ids = Set(replies.map(\.id)), events = items.filter { !ids.contains($0.id) }
-            return (events.isEmpty ? [] : [.init(items: events, isActivity: true)]) + [.init(items: replies, isActivity: false)]
-        }
         var result: [TranscriptSegment<Item>] = []
         for item in items {
             let activity = item.isActivity

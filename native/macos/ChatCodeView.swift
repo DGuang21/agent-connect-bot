@@ -56,11 +56,15 @@ enum ChatCodeHighlight {
     }
 }
 
+/// One tool step as a Kimi Code activity line: a 20 pt icon column, "运行 <command>"
+/// in secondary text and a chevron. Details open underneath, indented past the icon.
 struct ChatToolRecord: View {
     let item: ChatMessage
+    var reveal = false
     @State private var expanded = false
     @State private var tab = "output"
     @State private var copied = false
+    @State private var hovering = false
     private var prose: Bool { ["reasoning", "plan"].contains(item.type) }
     private var output: String { prose ? item.text : item.output }
     private var content: String { tab == "input" ? formattedInput : output }
@@ -68,42 +72,55 @@ struct ChatToolRecord: View {
         guard let data = item.input.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data), let pretty = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]), let text = String(data: pretty, encoding: .utf8) else { return item.input }
         return text
     }
-    @State private var hovering = false
     private var additions: Int { item.fileDiffs.reduce(0) { $0 + $1.additions } }
     private var deletions: Int { item.fileDiffs.reduce(0) { $0 + $1.deletions } }
+    private var title: String { item.type == "reasoning" && item.running ? "正在思考" : item.activityTitle }
+    private var detail: String { item.type == "reasoning" || item.activitySummary == title ? "" : item.activitySummary }
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 4) {
             Button { withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }; if output.isEmpty { tab = "input" } } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: item.activityIcon).font(.system(size: 11)).frame(width: 14)
-                    Text(item.activityTitle).foregroundStyle(hovering || expanded ? Color.primary : Color.secondary).lineLimit(1)
-                    if !item.activitySummary.isEmpty { Text(item.activitySummary).font(.system(size: 11.5, design: item.activityKind == .command ? .monospaced : .default)).foregroundStyle(item.activityKind == .command ? Color.primary.opacity(0.6) : Color.secondary.opacity(0.8)).lineLimit(1).truncationMode(.tail).layoutPriority(-1) }
+                    Image(systemName: item.activityIcon).font(.system(size: 13)).foregroundStyle(DS.textFaint).frame(width: 20, height: 20)
+                    HStack(spacing: 6) {
+                        Text(title).layoutPriority(1)
+                        if !detail.isEmpty { Text(detail).truncationMode(.tail) }
+                    }.lineLimit(1).foregroundStyle(hovering || expanded ? Color.primary.opacity(0.8) : DS.textMuted)
+                    if additions + deletions > 0 { DiffStat(added: additions, removed: deletions) }
+                    if item.running && item.type != "reasoning" { ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12) }
+                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(DS.textFaint).rotationEffect(.degrees(expanded ? 90 : 0))
                     Spacer(minLength: 0)
-                    if additions + deletions > 0 {
-                        HStack(spacing: 4) { Text("+\(additions)").foregroundStyle(.green); Text("−\(deletions)").foregroundStyle(.red) }.font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    }
-                    if item.running { ProgressView().controlSize(.mini).scaleEffect(0.8) }
-                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0)).opacity(hovering || expanded ? 0.9 : 0)
-                }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.vertical, 5).padding(.horizontal, 8)
-                    .background(hovering && !expanded ? DS.rowHover : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
-            }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityLabel((expanded ? "收起 " : "展开 ") + item.activityTitle)
+                }.font(.system(size: 13)).padding(.vertical, 2).contentShape(Rectangle())
+            }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityLabel((expanded ? "收起 " : "展开 ") + title + (detail.isEmpty ? "" : " " + detail))
+                .help(detail.isEmpty ? title : title + " " + detail)
             if expanded {
-                Divider().opacity(0.4)
-                if prose {
-                    ScrollView { MarkdownContent(text: String(output.prefix(24000))).padding(12) }.frame(maxHeight: 300)
-                } else {
-                    HStack(spacing: 4) {
-                        if !item.input.isEmpty { tabButton("输入", "input") }
-                        if !output.isEmpty { tabButton("结果", "output") }
-                        Spacer()
-                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(content, forType: .string); copied = true } label: { Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc") }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(.secondary)
-                    }.padding(.horizontal, 10).padding(.top, 7)
-                    if content.isEmpty { Text(item.running ? "等待工具返回…" : "没有文本输出").font(.system(size: 11)).foregroundStyle(.tertiary).padding(12) }
-                    else { ChatCodeView(text: String(content.prefix(48000)), language: tab == "input" ? "json" : "log", label: tab == "input" ? "工具输入" : "工具结果").frame(height: min(280, max(54, CGFloat(content.prefix(48000).filter { $0 == "\n" }.count + 1) * 20 + 24))) }
-                    if content.count > 48000 { Text("显示前 48,000 字符 · 复制可获取完整内容").font(.system(size: 10)).foregroundStyle(.tertiary).padding(10) }
-                }
+                Group {
+                    if prose {
+                        MarkdownContent(text: String(output.prefix(24000))).foregroundStyle(DS.textMuted).padding(.vertical, 2)
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 2) {
+                                if !item.input.isEmpty { tabButton("输入", "input") }
+                                if !output.isEmpty { tabButton("结果", "output") }
+                                Spacer()
+                                Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(content, forType: .string); copied = true } label: {
+                                    Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11)).foregroundStyle(DS.textMuted).frame(width: 24, height: 24)
+                                }.buttonStyle(QuietButtonStyle()).help(copied ? "已复制" : "复制").accessibilityLabel("复制")
+                            }.padding(.leading, 8).padding(.trailing, 6).frame(height: 34)
+                            if content.isEmpty { Text(item.running ? "等待工具返回…" : "没有文本输出").font(.system(size: 12)).foregroundStyle(DS.textFaint).padding(.horizontal, 14).padding(.bottom, 12) }
+                            else { ChatCodeView(text: String(content.prefix(48000)), language: tab == "input" ? "json" : "log", label: tab == "input" ? "工具输入" : "工具结果").frame(height: min(280, max(30, CGFloat(content.prefix(48000).filter { $0 == "\n" }.count + 1) * 20 + 10))).padding(.bottom, 8) }
+                            if content.count > 48000 { Text("显示前 48,000 字符 · 复制可获取完整内容").font(.system(size: 11)).foregroundStyle(DS.textFaint).padding(.horizontal, 14).padding(.bottom, 10) }
+                        }.background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.strongLine, lineWidth: 0.5))
+                            .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
+                    }
+                }.padding(.leading, 28).transition(.opacity)
             }
-        }.background(expanded ? DS.codeSurface : .clear, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(expanded ? DS.hairline : .clear))
+        }.onAppear { if reveal { expanded = true } }.onChange(of: reveal) { _, value in if value { expanded = true } }
     }
-    private func tabButton(_ title: String, _ id: String) -> some View { Button { tab = id; copied = false } label: { Text(title).font(.system(size: 10, weight: .medium)).padding(.horizontal, 8).padding(.vertical, 4).background(tab == id ? Color.primary.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 5)) }.buttonStyle(.plain).foregroundStyle(tab == id ? .primary : .secondary) }
+    private func tabButton(_ title: String, _ id: String) -> some View {
+        Button { tab = id; copied = false } label: {
+            Text(title).font(.system(size: 12, weight: tab == id ? .medium : .regular)).foregroundStyle(tab == id ? Color.primary.opacity(0.85) : DS.textMuted)
+                .padding(.horizontal, 9).frame(height: 24).background(tab == id ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        }.buttonStyle(.plain)
+    }
 }

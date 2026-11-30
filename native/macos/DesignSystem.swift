@@ -17,7 +17,7 @@ enum DS {
     /// optical size; symbols use medium weight so line icons carry similar weight.
     enum Rail { static let width: CGFloat = 56, button: CGFloat = 36, symbol: CGFloat = 16, mark: CGFloat = 18 }
     /// Height shared by every column header so titles and dividers line up across panes.
-    static let headerHeight: CGFloat = 52
+    static let headerHeight: CGFloat = 48
     /// Leading inset for headers that sit under the traffic-light buttons.
     static let trafficLightInset: CGFloat = 78
     static let readingWidth: CGFloat = 760
@@ -30,10 +30,10 @@ enum DS {
     static let selection = Color.agentAccent.opacity(0.12)
     static let rowSelection = Color.primary.opacity(0.06)
     static let rowHover = Color.primary.opacity(0.035)
-    static let userBubble = Color.adaptive(0xF3F4F5, 0x262628)
+    static let userBubble = Color.adaptive(0xF5F5F5, 0x262626)
     static let codeSurface = Color.adaptive(0xFFFFFF, 0x18181A)
     static let codeHeader = Color.adaptive(0xFAFAFA, 0x1F1F21)
-    static let inlineCode = Color.primary.opacity(0.06)
+    static let inlineCode = Color.primary.opacity(0.05)
     static let composer = Color.adaptive(0xFFFFFF, 0x1F1F21)
     static let textMuted = Color.primary.opacity(0.6)
     static let textFaint = Color.primary.opacity(0.45)
@@ -78,28 +78,24 @@ struct HeaderIconButton: View {
     }
 }
 
-/// Shown while the Agent has accepted a message but not produced output yet.
+/// Kimi Code's live marker at the end of a running turn: the Agent mark and 工作中…
+/// with a slow shimmer on the text (static when Reduce Motion is on).
 struct ThinkingIndicator: View {
     let provider: String
-    @State private var phase = 0
+    @State private var lit = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 8) {
-            AgentMark(provider: provider, size: 18)
-            HStack(spacing: 4) {
-                ForEach(0..<3) { index in
-                    Circle().fill(Color.secondary).frame(width: 5, height: 5).opacity(reduceMotion ? 0.5 : phase == index ? 0.9 : 0.25)
-                }
-            }
+        HStack(spacing: 10) {
+            AgentMark(provider: provider, size: 20)
+            Text("工作中…").font(.system(size: 13)).foregroundStyle(DS.textMuted).opacity(lit ? 1 : 0.55)
         }
         .task {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(380)); withAnimation(.easeInOut(duration: 0.3)) { phase = (phase + 1) % 3 } }
+            guard !reduceMotion else { lit = true; return }
+            while !Task.isCancelled { withAnimation(.easeInOut(duration: 0.9)) { lit.toggle() }; try? await Task.sleep(for: .seconds(1.2)) }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(agentDisplayName(provider)) 正在处理")
     }
 }
-
 
 /// Small capsule next to a title: 运行中, 正在重连, 连接中断…
 struct StatusPill: View {

@@ -305,7 +305,7 @@ struct ConversationList: View {
             .accessibilityLabel(item.title + "，" + model.deviceName(item.deviceId))
             .accessibilityValue(model.agentName(item.provider) + (item.project.isEmpty ? "" : " · " + item.project) + (item.isRunning ? " · 进行中" : ""))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(item.title + "\n" + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : " · " + item.cwd))
+            .help(item.title + "\n" + model.agentName(item.provider) + " · " + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : "\n" + item.cwd))
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -327,13 +327,13 @@ struct ConversationList: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 1) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             // One flat sequence with unique ids: rows that move between groups
                             // (pin, unpin, date change) are re-rendered instead of reusing stale state.
                             ForEach(entries) { entry in
                                 switch entry {
                                 case let .header(_, title, detail, first):
-                                    Text(title).help(detail).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, first ? 4 : 16).padding(.bottom, 4)
+                                    Text(title).help(detail).font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.32)).padding(.horizontal, 10).padding(.top, first ? 6 : 18).padding(.bottom, 6)
                                 case let .row(item):
                                     row(item)
                                 }
@@ -359,8 +359,8 @@ struct ConversationList: View {
             .sheet(isPresented: $model.groupManagerPresented) { ConversationGroupManager(conversation: model.groupConversationID) }
     }
 }
-/// Kimi Code style row: title with the time (or status) on the right, then a
-/// quiet second line with the Agent mark, project folder and host.
+/// Kimi Code's two-line row: the title with time or status on the right, then the
+/// Agent mark and project in faint text. The host lives in the tooltip, not the row.
 struct ConversationRow: View {
     @EnvironmentObject var model: AppModel
     let item: AgentConversation
@@ -368,20 +368,18 @@ struct ConversationRow: View {
     var selected = false
     var unread = false
     var pinned = false
-    private var deviceLabel: String { device.replacingOccurrences(of: ".local", with: "").replacingOccurrences(of: "本机 · ", with: "") }
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13, weight: unread || selected ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13.5, weight: unread ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 trailing
             }
             HStack(spacing: 5) {
-                AgentMark(provider: item.provider, size: 12).help(model.agentName(item.provider))
-                Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle).layoutPriority(1)
-                if !deviceLabel.isEmpty { Text("·").foregroundStyle(DS.textFaint); Text(deviceLabel).lineLimit(1).truncationMode(.middle) }
+                AgentMark(provider: item.provider, size: 12).opacity(0.9)
+                Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 0)
-            }.font(.system(size: 11.5)).foregroundStyle(DS.textFaint)
-        }.padding(.vertical, 8).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
+            }.font(.system(size: 12)).foregroundStyle(DS.textFaint)
+        }.padding(.vertical, 9).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private var trailing: some View {
         if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 12)).help("需要处理") }
@@ -391,7 +389,7 @@ struct ConversationRow: View {
         else {
             HStack(spacing: 4) {
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(DS.textFaint).help("已置顶") }
-                Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(DS.textFaint).fixedSize()
+                Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint).fixedSize()
             }
         }
     }

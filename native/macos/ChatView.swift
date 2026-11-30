@@ -46,15 +46,14 @@ struct ChatDetail: View {
                     // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
                     HStack(spacing: 6) {
                         if !selected.project.isEmpty {
-                            Text(selected.project).font(.system(size: 13)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
-                            Text("/").font(.system(size: 13)).foregroundStyle(DS.textFaint)
+                            Text(selected.project).font(.system(size: 14)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .leading).fixedSize(horizontal: true, vertical: false).layoutPriority(-1)
+                            Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
                         }
-                        Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 13, weight: .medium)).lineLimit(1).layoutPriority(1).help(selected.title)
+                        Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
                         Menu { ConversationMenu(item: selected).environmentObject(model) } label: {
-                            Image(systemName: "ellipsis").font(.system(size: 12, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 24, height: 24).contentShape(Rectangle())
-                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("对话操作")
-                        if model.running { StatusPill(text: "运行中", color: .agentAccent, spinning: true) }
-                        else if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")) }
+                            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
+                        }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
+                        if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")) }
                     }.padding(.leading, windowControls ? 0 : 4)
                     Spacer(minLength: 8)
                     ViewThatFits(in: .horizontal) {
@@ -90,7 +89,7 @@ struct ChatDetail: View {
                 Rectangle().fill(DS.hairline).frame(height: 0.5)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: 16) {
                             if model.hasMoreHistory { HStack { Spacer(); Button(model.olderBusy ? "正在加载…" : "查看更早的消息") { followsBottom = false; model.older() }.buttonStyle(.borderless).disabled(model.olderBusy); Spacer() } }
                             if model.messages.isEmpty {
                                 if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
@@ -113,12 +112,11 @@ struct ChatDetail: View {
                                     }
                                 }.id("block/" + block.id)
                             }
-                            TaskProgressView().environmentObject(model).environmentObject(model.chat)
                             DispatchInlineSummary(source: selected.id)
                             ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environmentObject(model) }
-                            if model.running && (model.chatBlocks.last?.isUser ?? true) { ThinkingIndicator(provider: selected.provider) }
+                            if model.running && model.interactions.isEmpty { ThinkingIndicator(provider: selected.provider) }
                             Color.clear.frame(height: 1).id("bottom")
-                        }.padding(.horizontal, 32).padding(.top, 28).padding(.bottom, 24).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
+                        }.padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
                             .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
                     }
                     // A fresh scroll view per conversation: reusing one kept the previous
@@ -184,43 +182,55 @@ struct MessageView: View, Equatable {
     let item: ChatMessage
     let provider: String
     var showHeader = true
-    var compact = false
     @State private var expanded = false
     @State private var hovering = false
     @State private var copied = false
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.provider == rhs.provider && lhs.showHeader == rhs.showHeader && lhs.compact == rhs.compact }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.provider == rhs.provider && lhs.showHeader == rhs.showHeader }
     var body: some View {
         if let title = item.browserCompletion {
             Label("浏览器操作已完成", systemImage: "checkmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7).help(title)
         } else if let answers = item.questionAnswers {
             HStack { Spacer(minLength: 80); QuestionAnswerCard(answers: answers) }
         } else if item.type == "user_message" {
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(alignment: .top) {
-                    Spacer(minLength: 80)
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(alignment: .top, spacing: 0) {
+                    Spacer(minLength: 72)
                     VStack(alignment: .leading, spacing: 8) {
                         if !item.attachmentNames.isEmpty {
                             HStack(spacing: 6) {
                                 ForEach(Array(item.attachmentNames.enumerated()), id: \.offset) { _, name in
-                                    Label(name, systemImage: "paperclip").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 8).padding(.vertical, 4).background(Color.primary.opacity(0.05), in: Capsule())
+                                    Label(name, systemImage: "paperclip").font(.system(size: 12)).foregroundStyle(DS.textMuted).lineLimit(1).padding(.horizontal, 8).frame(height: 24).background(DS.panel, in: Capsule())
                                 }
                             }
                         }
-                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(4).lineLimit(!expanded && item.text.count > 700 ? 8 : nil).fixedSize(horizontal: false, vertical: true)
-                        if item.text.count > 700 { Button(expanded ? "收起" : "展开全部") { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } }.buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.agentAccent) }
-                    }.padding(.horizontal, 14).padding(.vertical, 9).background(DS.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .frame(maxWidth: 456, alignment: .trailing)
+                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(5).foregroundStyle(Color.primary.opacity(0.9))
+                            .lineLimit(collapsible && !expanded ? 7 : nil).fixedSize(horizontal: false, vertical: true)
+                    }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, collapsible && !expanded ? 44 : 10)
+                        // Long prompts fold like Kimi Code: the last lines fade out above a centred 展开 capsule.
+                        .overlay(alignment: .bottom) {
+                            if collapsible {
+                                VStack(spacing: 0) {
+                                    if !expanded { LinearGradient(colors: [DS.userBubble.opacity(0), DS.userBubble], startPoint: .top, endPoint: .bottom).frame(height: 36).allowsHitTesting(false) }
+                                    Button { withAnimation(.easeOut(duration: 0.18)) { expanded.toggle() } } label: {
+                                        HStack(spacing: 4) { Text(expanded ? "收起" : "展开"); Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)) }
+                                            .font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.8)).padding(.horizontal, 14).frame(height: 28)
+                                            .background(DS.panel, in: Capsule()).overlay(Capsule().strokeBorder(DS.hairline)).shadow(color: .black.opacity(0.06), radius: 3, y: 1)
+                                    }.buttonStyle(.plain).padding(.bottom, 8).frame(maxWidth: .infinity).background(expanded ? Color.clear : DS.userBubble)
+                                }
+                            }
+                        }
+                        .background(DS.userBubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(maxWidth: 600, alignment: .trailing)
                 }
                 messageActions(user: true)
             }.onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
         } else if item.type == "assistant_message" {
-            VStack(alignment: .leading, spacing: compact ? 6 : 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 if showHeader { HStack(spacing: 8) { AgentMark(provider: provider, size: 20); Text(agentDisplayName(provider)).font(.system(size: 13, weight: .semibold)) } }
-                MarkdownContent(text: item.text, fileCards: item.artifacts)
-                    .foregroundStyle(compact ? Color.primary.opacity(0.82) : Color.primary)
+                MarkdownContent(text: item.text, fileCards: item.artifacts).foregroundStyle(Color.primary.opacity(0.9))
                 if !item.artifacts.isEmpty { ArtifactList(references: item.artifacts) }
-                if !item.text.isEmpty && !compact { messageActions(user: false) }
-            }.frame(maxWidth: .infinity, alignment: .leading).onHover { hovering = $0 }.contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) } }
+            }.frame(maxWidth: .infinity, alignment: .leading).contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 ChatToolRecord(item: item)
@@ -228,20 +238,18 @@ struct MessageView: View, Equatable {
             }
         }
     }
+    private var collapsible: Bool { item.text.count > 600 || item.text.filter { $0 == "\n" }.count > 9 }
     private func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string); copied = true }
-    /// Replies keep a quiet, always-visible action row (copy, quote, time) like Kimi Code;
-    /// prompts reveal theirs on hover so the right edge stays clean.
+    /// Under a prompt, right-aligned: copy and edit, revealed on hover like Kimi Code.
     private func messageActions(user: Bool) -> some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
+            actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) }
             actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
-            actionButton("text.quote", "引用到输入框") { model.reuseMessage(item.text, quote: true) }
-            if user { actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) } }
-        }.foregroundStyle(DS.textFaint).opacity(!user || hovering || copied ? 1 : 0)
-            .padding(.leading, user ? 0 : -7).accessibilityHidden(false)
+        }.foregroundStyle(DS.textFaint).opacity(hovering || copied ? 1 : 0).padding(.trailing, -5)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
     private func actionButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 11)).frame(width: 26, height: 24).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
+        Button(action: action) { Image(systemName: icon).font(.system(size: 12)).frame(width: 24, height: 22).contentShape(Rectangle()) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
     }
 
 

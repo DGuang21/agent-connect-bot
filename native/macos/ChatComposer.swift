@@ -65,13 +65,13 @@ struct ComposerView: View {
         return all.filter { filter.isEmpty || ($0.title + " " + $0.detail + " " + $0.id).localizedCaseInsensitiveContains(filter) }
     }
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            ComposerStatusPills().environmentObject(model).environmentObject(chat).padding(.leading, 14)
             VStack(alignment: .leading, spacing: 6) {
-                if model.running { runningStrip }
                 ComposerAttachments()
                 ComposerSelections()
                 ZStack(alignment: .topLeading) {
-                    if model.draft.isEmpty { Text(placeholder).font(DS.Font.reading).foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
+                    if model.draft.isEmpty { Text(placeholder).font(DS.Font.reading).foregroundStyle(DS.textFaint).lineLimit(1).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
                     NativeMessageEditor(text: $model.draft, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
                         .frame(height: editorHeight).accessibilityLabel("消息")
                 }.padding(.horizontal, 4)
@@ -86,9 +86,9 @@ struct ComposerView: View {
                 }
             }.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
                 // Kimi Code composer: white card, hairline border that darkens on focus, soft drop shadow.
-                .background(DS.composer, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(editorFocused ? Color.primary.opacity(0.25) : Color.primary.opacity(0.13), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.07), radius: 10, y: 5)
+                .background(DS.composer, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(editorFocused ? Color.primary.opacity(0.25) : Color.primary.opacity(0.13), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.07), radius: 8, y: 5)
                 .overlay(alignment: .topLeading) { if panel != nil { commandPanel.offset(y: -commandPanelHeight - 8) } }
                 .zIndex(1)
         }.padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 14).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
@@ -101,17 +101,6 @@ struct ComposerView: View {
             .onChange(of: model.draft) { _, _ in selection = 0 }
             .onChange(of: query) { _, _ in selection = 0 }
             .onChange(of: model.selectedID) { _, _ in palette = nil; dismissedSlash = nil; recall.reset() }
-    }
-    /// Shown inside the composer while a turn runs, so the stop/steer choice sits where the user is typing.
-    private var runningStrip: some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
-            Text("\(agentDisplayName(model.selected?.provider ?? "")) 正在执行").font(.system(size: 12, weight: .medium))
-            Text(model.capabilities.steer == true ? "现在发送会追加到当前任务" : "可以先写好下一条，完成后发送").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-            Spacer(minLength: 6)
-            Button { model.stop() } label: { Label(model.stopping ? "正在停止" : "停止", systemImage: "stop.fill").font(.system(size: 11, weight: .medium)).labelStyle(.titleAndIcon).padding(.horizontal, 9).frame(height: 24).background(Color.primary.opacity(0.07), in: Capsule()) }
-                .buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.")
-        }.padding(.horizontal, 6).padding(.bottom, 2)
     }
     /// The current permission, red when it lets the Agent act without asking.
     @ViewBuilder private var permissionChip: some View {
@@ -132,7 +121,10 @@ struct ComposerView: View {
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
         }
     }
-    private var placeholder: String { model.running && model.capabilities.steer == true ? "追加指令，或输入 / 查看命令" : "给 \(agentDisplayName(model.selected?.provider ?? "")) 发消息，输入 / 查看命令" }
+    private var placeholder: String {
+        if model.running { return model.capabilities.steer == true ? "输入会立即插入运行中的回合 · ⌘↩ 发送" : "\(agentDisplayName(model.selected?.provider ?? "")) 正在执行，可以先写好下一条" }
+        return "给 \(agentDisplayName(model.selected?.provider ?? "")) 发消息，输入 / 使用命令或技能"
+    }
     private var addMenu: some View {
         Menu {
             if model.capabilities.images || model.capabilities.files { Button("添加图片或文件…", systemImage: "paperclip", action: model.addAttachments) }
@@ -147,7 +139,7 @@ struct ComposerView: View {
             Button("所有命令", systemImage: "command") { open("commands") }
             Button("我的提问 ⇧⌘H", systemImage: "text.bubble", action: showHistory)
         } label: {
-            Image(systemName: "plus").font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.7)).frame(width: 32, height: 32).background(Color.primary.opacity(0.05), in: Circle()).contentShape(Circle())
+            Image(systemName: "plus").font(.system(size: 16, weight: .regular)).foregroundStyle(Color.primary.opacity(0.7)).frame(width: 32, height: 32).contentShape(Circle())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("附件、Skill、MCP 与更多命令").accessibilityLabel("更多操作")
     }
     @ViewBuilder private var modeChips: some View {
@@ -176,10 +168,11 @@ struct ComposerView: View {
     /// Agent supports it) and a separate stop button interrupts. Idle: send.
     private var sendButton: some View {
         HStack(spacing: 6) {
-            if model.running && model.capabilities.steer != true {
+            // Kimi Code keeps stop and send side by side while a turn runs: a red stop square, then send.
+            if model.running {
                 Button { model.stop() } label: {
-                    Group { if model.stopping { ProgressView().controlSize(.mini) } else { Image(systemName: "stop.fill").font(.system(size: 10)) } }
-                        .foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 32, height: 32).background(Color.primary.opacity(0.8), in: Circle())
+                    Group { if model.stopping { ProgressView().controlSize(.mini) } else { RoundedRectangle(cornerRadius: 2.5).fill(Color(red: 0.9, green: 0.22, blue: 0.2)).frame(width: 11, height: 11) } }
+                        .frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: Circle()).contentShape(Circle())
                 }.buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.").accessibilityLabel("停止任务")
             }
             if model.running && model.capabilities.steer == true {
@@ -187,7 +180,7 @@ struct ComposerView: View {
                     Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
                         .foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
                 }.buttonStyle(.plain).disabled(!model.canSteer).help("追加到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
-            } else if !model.running {
+            } else {
                 Button(action: submit) {
                     Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
                         .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())

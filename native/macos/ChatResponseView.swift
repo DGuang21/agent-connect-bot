@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// One Agent turn laid out like Kimi Code: replies and tool activity in the order
+/// they happened, then the files the turn changed and a quiet action row.
 struct AgentResponseView: View {
     let block: ChatBlock
     let provider: String
@@ -18,27 +20,105 @@ struct AgentResponseView: View {
         }
         return order.compactMap { map[$0] }
     }
+    private var replyText: String {
+        block.answer.map(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
+    }
     var body: some View {
         let segments = block.segments
-        let hasReply = segments.contains { !$0.isActivity }
         let lastID = segments.last?.id
-        VStack(alignment: .leading, spacing: 10) {
-            // The Agent is named once in the title bar; replies carry no repeated header.
-            // While a turn has produced nothing visible yet, a small mark shows it is alive.
-            if running && !hasReply && segments.isEmpty { ThinkingIndicator(provider: provider) }
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(segments) { segment in
                 if segment.isActivity {
-                    ChatExecutionGroup(items: segment.items, provider: provider, running: running && segment.id == lastID, revealID: revealID)
+                    ActivityRun(items: segment.items, provider: provider, running: running && segment.id == lastID, revealID: revealID)
                 } else {
                     ForEach(segment.items) { item in
-                        MessageView(item: item, provider: provider, showHeader: false, compact: item.phase == "commentary").equatable()
+                        MessageView(item: item, provider: provider, showHeader: false).equatable()
                             .chatHighlight(revealID == item.id).id(item.id)
                     }
                 }
             }
             if !running, case let files = changedFiles, !files.isEmpty { TurnChangesCard(files: files, open: openChanges).padding(.top, 2) }
+            if !running, case let text = replyText, !text.isEmpty { TurnFooter(text: text).padding(.top, -4) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// Copy and quote for a finished turn, shown once under its last reply.
+private struct TurnFooter: View {
+    @EnvironmentObject var model: AppModel
+    let text: String
+    @State private var copied = false
+    var body: some View {
+        HStack(spacing: 0) {
+            button(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
+            button("quote.bubble", "引用到输入框") { model.reuseMessage(text, quote: true) }
+        }.padding(.leading, -5)
+            .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
+    }
+    private func button(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(DS.textFaint).frame(width: 26, height: 24).contentShape(Rectangle()) }
+            .buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
+    }
+}
+
+/// Consecutive tool steps. One step is one line; several fold into a summary line
+/// ("运行了 2 条命令 · 查看了 1 个文件 ›") that opens into the steps. The run that is
+/// still executing stays open so its progress is visible.
+private struct ActivityRun: View {
+    let items: [ChatMessage]
+    let provider: String
+    let running: Bool
+    let revealID: String?
+    @State private var choice: Bool?
+    @State private var visibleCount = 12
+    @State private var hovering = false
+    private var expanded: Bool { choice ?? running }
+    /// Reasoning markers without text add nothing unless they are live or being revealed.
+    private var steps: [ChatMessage] { items.filter { !$0.isEmptyReasoning || $0.running || $0.id == revealID } }
+    var body: some View {
+        let steps = steps
+        VStack(alignment: .leading, spacing: 2) {
+            if steps.count == 1, let item = steps.first {
+                step(item)
+            } else if steps.count > 1 {
+                Button { withAnimation(.easeOut(duration: 0.16)) { choice = !expanded } } label: {
+                    HStack(spacing: 6) {
+                        Text(title(steps)).lineLimit(1).truncationMode(.tail)
+                        Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0))
+                        Spacer(minLength: 0)
+                    }.font(.system(size: 13)).foregroundStyle(hovering ? Color.primary.opacity(0.8) : DS.textMuted).padding(.vertical, 3).contentShape(Rectangle())
+                }.buttonStyle(.plain).onHover { hovering = $0 }
+                    .accessibilityLabel((expanded ? "收起" : "展开") + "执行过程").help("\(steps.count) 个步骤")
+                if expanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if steps.count > visibleCount {
+                            Button("显示前面的 \(steps.count - visibleCount) 步") { visibleCount += 40 }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Color.agentAccent).padding(.vertical, 3)
+                        }
+                        ForEach(steps.suffix(visibleCount)) { step($0) }
+                    }.transition(.opacity)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .onAppear(perform: reveal).onChange(of: revealID) { _, _ in reveal() }
+    }
+    @ViewBuilder private func step(_ item: ChatMessage) -> some View {
+        if item.type == "assistant_message" { MessageView(item: item, provider: provider, showHeader: false).equatable().chatHighlight(revealID == item.id).id(item.id) }
+        else { ChatToolRecord(item: item, reveal: revealID == item.id).chatHighlight(revealID == item.id).id(item.id) }
+    }
+    /// "运行了 2 条命令 · 查看了 1 个文件"; while running, "正在运行命令 · 已运行了 1 条命令".
+    private func title(_ steps: [ChatMessage]) -> String {
+        let done = Self.summary(steps.filter { !$0.running })
+        guard running else { return done }
+        let now = steps.last(where: \.running)?.activityKind.progressive ?? "正在思考"
+        return done == ActivityKind.thinking.summary(1) ? now : now + " · 已" + done
+    }
+    static func summary(_ steps: [ChatMessage]) -> String {
+        var counts: [ActivityKind: Int] = [:]
+        for item in steps { counts[item.activityKind, default: 0] += item.activityKind == .edit ? max(1, item.fileDiffs.count) : 1 }
+        let parts = ActivityKind.allCases.filter { $0 != .thinking }.compactMap { kind in counts[kind].map { kind.summary($0) } }
+        return parts.isEmpty ? ActivityKind.thinking.summary(1) : parts.prefix(3).joined(separator: " · ")
+    }
+    private func reveal() { if let revealID, items.contains(where: { $0.id == revealID }) { visibleCount = items.count; choice = true } }
 }
 
 /// "N 个文件已修改 +a −d" card under a reply, like Kimi Code: three files, then an expander.
@@ -102,62 +182,6 @@ struct DiffBar: View {
     }
 }
 
-private struct ChatExecutionGroup: View {
-    let items: [ChatMessage]
-    let provider: String
-    let running: Bool
-    let revealID: String?
-    @State private var expanded = false
-    @State private var visibleCount = 16
-    @State private var hovering = false
-    private var title: String {
-        guard running, let last = items.last else { return summary }
-        return last.browserCompletion != nil ? "浏览操作完成" : last.activityTitle + (last.activitySummary.isEmpty ? "" : " · " + last.activitySummary)
-    }
-    /// "思考 · 运行 3 条命令 · 修改 2 个文件" instead of an opaque step count.
-    private var summary: String {
-        var counts: [ActivityKind: Int] = [:]
-        for item in items { counts[item.activityKind, default: 0] += item.activityKind == .edit ? max(1, item.fileDiffs.count) : 1 }
-        let parts = ActivityKind.allCases.compactMap { kind -> String? in
-            guard let count = counts[kind], count > 0 else { return nil }
-            return kind.summary(count)
-        }
-        return parts.isEmpty ? "执行过程" : parts.prefix(4).joined(separator: " · ")
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Group {
-                        if running { ProgressView().controlSize(.mini).scaleEffect(0.8) }
-                        else { Image(systemName: "checklist").font(.system(size: 11)) }
-                    }.frame(width: 14, height: 14)
-                    Text(title).lineLimit(1).truncationMode(.tail)
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0)).opacity(hovering || expanded ? 1 : 0.6)
-                    Spacer(minLength: 0)
-                }.font(.system(size: 12)).foregroundStyle(hovering ? Color.primary : Color.secondary).padding(.vertical, 6).padding(.horizontal, 8)
-                    .background(hovering ? DS.rowHover : .clear, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
-            }.buttonStyle(.plain).onHover { hovering = $0 }.padding(.leading, -8)
-                .accessibilityLabel(expanded ? "收起执行过程" : "展开执行过程").help("\(items.count) 个步骤 · 查看工具调用与阶段记录")
-            if expanded {
-                VStack(alignment: .leading, spacing: 2) {
-                    if items.count > visibleCount { Button("显示前面的 \(items.count - visibleCount) 项") { visibleCount += 40 }.buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Color.agentAccent).padding(.vertical, 4) }
-                    ForEach(visibleItems) { item in
-                        MessageView(item: item, provider: provider, showHeader: false, compact: true).equatable().chatHighlight(revealID == item.id).id(item.id)
-                    }
-                }.padding(.leading, 14).padding(.top, 4).padding(.bottom, 4)
-                    .overlay(alignment: .leading) { Rectangle().fill(DS.hairline).frame(width: 1).padding(.leading, 6).padding(.vertical, 6) }
-                    .transition(.opacity)
-            }
-        }.onAppear(perform: reveal).onChange(of: revealID) { _, _ in reveal() }
-    }
-    private func reveal() { if let revealID, items.contains(where: { $0.id == revealID }) { visibleCount = items.count; expanded = true } }
-    /// Empty reasoning markers are hidden unless they are the item being revealed or still running.
-    private var visibleItems: [ChatMessage] {
-        Array(items.suffix(visibleCount)).filter { !$0.isEmptyReasoning || $0.id == revealID || $0.running }
-    }
-}
-
 @MainActor func agentDisplayName(_ provider: String) -> String {
     ["assistant": "Agent Connect", "codex": "Codex", "kimi": "Kimi", "claude": "Claude", "hermes": "Hermes", "deepseek": "DeepSeek", "openclaw": "OpenClaw"][AppModel.brand(provider)] ?? "Agent"
 }
@@ -166,16 +190,30 @@ enum ActivityKind: Int, CaseIterable {
     case thinking, read, search, command, edit, app, web, agent, note, other
     func summary(_ count: Int) -> String {
         switch self {
-        case .thinking: "思考"
-        case .read: "查看 \(count) 个文件"
-        case .search: "搜索 \(count) 次"
-        case .command: "运行 \(count) 条命令"
-        case .edit: "修改 \(count) 个文件"
-        case .app: "操作应用 \(count) 次"
-        case .web: "浏览 \(count) 个网页"
-        case .agent: "协作 Agent \(count) 次"
-        case .note: "记录进度"
-        case .other: "\(count) 个工具"
+        case .thinking: "思考过程"
+        case .read: "查看了 \(count) 个文件"
+        case .search: "搜索了 \(count) 次"
+        case .command: "运行了 \(count) 条命令"
+        case .edit: "编辑了 \(count) 个文件"
+        case .app: "操作了 \(count) 次应用"
+        case .web: "浏览了 \(count) 个网页"
+        case .agent: "调用了 \(count) 次子 Agent"
+        case .note: "更新了 \(count) 次进度"
+        case .other: "执行了 \(count) 次工具调用"
+        }
+    }
+    var progressive: String {
+        switch self {
+        case .thinking: "正在思考"
+        case .read: "正在查看文件"
+        case .search: "正在搜索"
+        case .command: "正在运行命令"
+        case .edit: "正在编辑文件"
+        case .app: "正在操作应用"
+        case .web: "正在浏览网页"
+        case .agent: "正在协作"
+        case .note: "正在更新进度"
+        case .other: "正在调用工具"
         }
     }
 }
@@ -208,36 +246,38 @@ extension ChatMessage {
     }
     var activityTitle: String {
         switch type {
-        case "reasoning": return "思考"
-        case "file_change": return "修改文件"
+        case "reasoning": return "思考过程"
+        case "file_change": return "编辑"
         case "plan": return "执行计划"
         case "subagent": return "协作 Agent"
         default:
-            if let data = input.data(using: .utf8), let arguments = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let title = arguments["title"] as? String, !title.isEmpty { return title }
+            // A tool's own `title` argument is detail ("截图新版本"); the line leads with what kind of step it is.
+            let short = name.split(separator: "__").last.map(String.init) ?? name
+            if short == "js" { return "运行脚本" }
             switch activityKind {
-            case .command: return "运行命令"
+            case .command: return "运行"
             case .read: return "查看"
             case .search: return "搜索"
-            case .edit: return "编辑文件"
+            case .edit: return "编辑"
             case .app: return "操作应用"
             case .web: return name == "webSearch" || name.lowercased().contains("search") ? "网页搜索" : "打开网页"
             case .agent: return "协作 Agent"
-            case .note: return ["NotifyUser": "汇报进度", "TodoList": "更新待办", "TodoWrite": "更新待办", "contextCompaction": "压缩上下文", "sleep": "等待", "WaitFor": "等待任务"][name] ?? name
-            default: return name.split(separator: "__").last.map(String.init) ?? name
+            case .note: return ["NotifyUser": "汇报进度", "TodoList": "更新待办", "TodoWrite": "更新待办", "update_plan": "更新计划", "contextCompaction": "压缩上下文", "sleep": "等待", "WaitFor": "等待任务", "TaskOutput": "查看后台任务", "TaskStop": "停止后台任务", "TaskList": "查看后台任务"][short] ?? short
+            default: return short
             }
         }
     }
     var activityIcon: String {
         switch activityKind {
-        case .thinking: return "brain"
+        case .thinking: return "lightbulb"
         case .read: return "doc.text"
         case .search: return "magnifyingglass"
-        case .command: return "terminal"
-        case .edit: return "pencil.line"
-        case .app: return "cursorarrow.rays"
+        case .command: return "apple.terminal"
+        case .edit: return "pencil"
+        case .app: return "display"
         case .web: return "globe"
         case .agent: return "person.2"
-        case .note: return type == "plan" ? "list.bullet.clipboard" : "text.badge.checkmark"
+        case .note: return type == "plan" ? "list.bullet.clipboard" : "checklist"
         case .other: return "wrench.and.screwdriver"
         }
     }

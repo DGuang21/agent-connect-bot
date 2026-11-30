@@ -11,6 +11,8 @@ struct Message: TranscriptItem {
         precondition(blocks.count == 2 && blocks[1].answer.map(\.id) == ["final"])
         precondition(blocks[1].activity.map(\.id) == ["intro", "tool", "end"])
         precondition(Set(blocks[1].answer.map(\.id) + blocks[1].activity.map(\.id)) == Set(items.dropFirst().map(\.id)))
+        precondition(blocks[1].segments.map { $0.items.map(\.id) } == [["intro"], ["tool"], ["final"], ["end"]])
+        precondition(blocks[1].segments.map(\.isActivity) == [false, true, false, true])
         let legacy = Block.group([Message(id: "progress", type: "assistant_message"), Message(id: "tool", type: "tool_call"), Message(id: "answer1", type: "assistant_message"), Message(id: "answer2", type: "assistant_message")])[0]
         precondition(legacy.answer.map(\.id) == ["progress", "answer1", "answer2"])
         precondition(legacy.segments.map { $0.items.map(\.id) } == [["progress"], ["tool"], ["answer1", "answer2"]])
@@ -21,6 +23,6 @@ struct Message: TranscriptItem {
         precondition(Block.group([Message(id: "a", type: "assistant_message", turnID: "old"), Message(id: "b", type: "assistant_message")]).count == 2)
         precondition(Block.group([Message(id: "a", type: "assistant_message", phase: "commentary")])[0].answer.isEmpty)
         precondition(Block.group(items + [Message(id: "next", type: "user_message")])[1].id == blocks[1].id)
-        print("Transcript grouping passed: phased/legacy replies, no dropped content, stable IDs, turn boundaries")
+        print("Transcript grouping passed: phased/legacy replies, chronological segments, no dropped content, stable IDs, turn boundaries")
     }
 }
