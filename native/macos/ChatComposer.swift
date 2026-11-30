@@ -67,6 +67,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
+                if model.running { runningStrip }
                 ComposerAttachments()
                 ComposerSelections()
                 ZStack(alignment: .topLeading) {
@@ -87,12 +88,8 @@ struct ComposerView: View {
                 .shadow(color: .black.opacity(editorFocused ? 0.06 : 0.035), radius: 12, y: 3)
                 .overlay(alignment: .topLeading) { if panel != nil { commandPanel.offset(y: -commandPanelHeight - 8) } }
                 .zIndex(1)
-            if model.running {
-                Text(model.capabilities.steer == true ? "正在执行 · ⌘↩ 追加指令到当前任务" : "正在执行 · 可以继续编辑草稿")
-                    .font(.system(size: 11)).foregroundStyle(.tertiary).frame(maxWidth: .infinity, alignment: .center).transition(.opacity)
-            }
         }.padding(.horizontal, 32).padding(.top, 8).padding(.bottom, 14).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
-            .background { Group { Button("", action: previousQuestion).keyboardShortcut(.upArrow, modifiers: [.command, .option]); Button("", action: nextQuestion).keyboardShortcut(.downArrow, modifiers: [.command, .option]); Button("", action: showHistory).keyboardShortcut("h", modifiers: [.command, .shift]) }.opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
+            .background { Group { Button("") { model.stop() }.keyboardShortcut(".", modifiers: .command).disabled(!model.running); Button("", action: previousQuestion).keyboardShortcut(.upArrow, modifiers: [.command, .option]); Button("", action: nextQuestion).keyboardShortcut(.downArrow, modifiers: [.command, .option]); Button("", action: showHistory).keyboardShortcut("h", modifiers: [.command, .shift]) }.opacity(0).allowsHitTesting(false).accessibilityHidden(true) }
             .popover(isPresented: $showGoal) { goalEditor }
             .sheet(isPresented: $showMCP) { ConversationMCPView() }
             .popover(isPresented: $showReview) { ReviewLauncher() }
@@ -101,6 +98,17 @@ struct ComposerView: View {
             .onChange(of: model.draft) { _, _ in selection = 0 }
             .onChange(of: query) { _, _ in selection = 0 }
             .onChange(of: model.selectedID) { _, _ in palette = nil; dismissedSlash = nil; recall.reset() }
+    }
+    /// Shown inside the composer while a turn runs, so the stop/steer choice sits where the user is typing.
+    private var runningStrip: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+            Text("\(agentDisplayName(model.selected?.provider ?? "")) 正在执行").font(.system(size: 12, weight: .medium))
+            Text(model.capabilities.steer == true ? "现在发送会追加到当前任务" : "可以先写好下一条，完成后发送").font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 6)
+            Button { model.stop() } label: { Label(model.stopping ? "正在停止" : "停止", systemImage: "stop.fill").font(.system(size: 11, weight: .medium)).labelStyle(.titleAndIcon).padding(.horizontal, 9).frame(height: 24).background(Color.primary.opacity(0.07), in: Capsule()) }
+                .buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.")
+        }.padding(.horizontal, 6).padding(.bottom, 2)
     }
     private var placeholder: String { model.running && model.capabilities.steer == true ? "追加指令，或输入 / 查看命令" : "给 \(agentDisplayName(model.selected?.provider ?? "")) 发消息，输入 / 查看命令" }
     private var addMenu: some View {
@@ -153,15 +161,26 @@ struct ComposerView: View {
             }
         }
     }
+    /// While a turn runs: the primary button steers the draft into it (when the
+    /// Agent supports it) and a separate stop button interrupts. Idle: send.
     private var sendButton: some View {
-        Group {
-            if model.running {
-                if model.capabilities.steer == true {
-                    Button(action: model.steer) { Image(systemName: "arrow.turn.down.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()) }.buttonStyle(.plain).disabled(!model.canSteer).help("追加指令到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
-                }
-                Button { if let key = model.selectedID { model.action("stop", ["key": key]) } } label: { Image(systemName: "stop.fill").font(.system(size: 10)).foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 30, height: 30).background(Color.primary.opacity(0.85), in: Circle()) }.buttonStyle(.plain).help("停止任务").accessibilityLabel("停止任务")
-            } else {
-                Button(action: submit) { Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }.foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()).animation(.easeOut(duration: 0.12), value: canSend) }.buttonStyle(.plain).disabled(!canSend).help("发送消息 ⌘↩").accessibilityLabel("发送消息")
+        HStack(spacing: 6) {
+            if model.running && model.capabilities.steer != true {
+                Button { model.stop() } label: {
+                    Group { if model.stopping { ProgressView().controlSize(.mini) } else { Image(systemName: "stop.fill").font(.system(size: 10)) } }
+                        .foregroundStyle(Color(nsColor: .textBackgroundColor)).frame(width: 30, height: 30).background(Color.primary.opacity(0.8), in: Circle())
+                }.buttonStyle(.plain).disabled(model.stopping).help("停止当前任务 ⌘.").accessibilityLabel("停止任务")
+            }
+            if model.running && model.capabilities.steer == true {
+                Button(action: submit) {
+                    Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
+                        .foregroundStyle(model.canSteer ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(model.canSteer ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
+                }.buttonStyle(.plain).disabled(!model.canSteer).help("追加到正在运行的任务 ⌘↩").accessibilityLabel("追加指令")
+            } else if !model.running {
+                Button(action: submit) {
+                    Group { if model.sending { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)) } }
+                        .foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 30, height: 30).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()).animation(.easeOut(duration: 0.12), value: canSend)
+                }.buttonStyle(.plain).disabled(!canSend).help("发送消息 ⌘↩").accessibilityLabel("发送消息")
             }
         }
     }

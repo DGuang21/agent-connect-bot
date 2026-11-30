@@ -26,8 +26,9 @@ enum DS {
     static let panelHeader = Color.adaptive(0xFAFAF9, 0x232428)
     static let hairline = Color.primary.opacity(0.08)
     static let selection = Color.agentAccent.opacity(0.12)
-    static let rowSelection = Color.adaptive(0xE9E7F3, 0x2E2C3D)
-    static let rowHover = Color.primary.opacity(0.045)
+    /// Neutral selection like the system sidebar; accent stays on icons and badges.
+    static let rowSelection = Color.primary.opacity(0.075)
+    static let rowHover = Color.primary.opacity(0.04)
     static let userBubble = Color.adaptive(0xF1F0EE, 0x2A2B30)
     static let codeSurface = Color.adaptive(0xF7F6F4, 0x1A1B1F)
     static let inlineCode = Color.adaptive(0xEEECE8, 0x2D2F35)
@@ -91,5 +92,27 @@ struct ThinkingIndicator: View {
             while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(380)); withAnimation(.easeInOut(duration: 0.3)) { phase = (phase + 1) % 3 } }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(agentDisplayName(provider)) 正在处理")
+    }
+}
+
+/// The system sidebar material, so the rail and list pick up the desktop tint like Finder and Mail.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView(); view.material = .sidebar; view.blendingMode = .behindWindow; view.state = .followsWindowActiveState; return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
+}
+
+/// Small capsule next to a title: 运行中, 正在重连, 连接中断…
+struct StatusPill: View {
+    let text: String
+    var color: Color = .secondary
+    var spinning = false
+    var body: some View {
+        HStack(spacing: 4) {
+            if spinning { ProgressView().controlSize(.mini).scaleEffect(0.6).frame(width: 9, height: 9) }
+            else { Circle().fill(color).frame(width: 5, height: 5) }
+            Text(text).font(.system(size: 10.5, weight: .medium)).fixedSize()
+        }.foregroundStyle(color).padding(.horizontal, 7).frame(height: 18).background(color.opacity(0.11), in: Capsule())
     }
 }

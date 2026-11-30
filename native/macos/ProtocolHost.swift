@@ -37,6 +37,11 @@ enum AccountStore {
     private var context: JSContext!
     private var timers: [Int: Timer] = [:]
     private var sockets: [String: URLSessionWebSocketTask] = [:]
+    /// WebSocket-level keep-alive. Idle sockets through local proxies and load
+    /// balancers are closed after 30–180 s of silence; a ping every 20 s keeps
+    /// them open, and a failed ping surfaces the dead socket immediately so the
+    /// protocol layer's backoff reconnects instead of waiting on a watchdog.
+    private var keepAlive: Timer?
     private var socketIDs: [Int: String] = [:]
     private var continuations: [String: CheckedContinuation<Any, Error>] = [:]
     private var callTimers: [String: Timer] = [:]
@@ -238,7 +243,7 @@ enum AccountStore {
                 let socketID = string("id"); guard sockets.count < 24 else { throw appError("连接过多，请稍后重试") }
                 var req = URLRequest(url: try kind == "relaySocketOpen" ? checkedRelayURL(string("url"), websocket: true) : checkedURL(string("url"), websocket: true)); req.allHTTPHeaderFields = p["headers"] as? [String: String]
                 let task = network.webSocketTask(with: req); task.maximumMessageSize = 16 * 1024 * 1024
-                sockets[socketID] = task; socketIDs[task.taskIdentifier] = socketID; task.resume(); receiveNext(socketID, task); complete(id)
+                sockets[socketID] = task; socketIDs[task.taskIdentifier] = socketID; task.resume(); receiveNext(socketID, task); startKeepAlive(); complete(id)
             case "socketSend":
                 guard let task = sockets[string("id")] else { throw appError("连接已关闭") }
                 traceWire("out", string("data"))
@@ -254,6 +259,25 @@ enum AccountStore {
             default: throw appError("未知原生操作")
             }
         } catch { complete(id, NSNull(), error) }
+    }
+    private func startKeepAlive() {
+        guard keepAlive == nil else { return }
+        let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in Task { @MainActor in self?.pingSockets() } }
+        timer.tolerance = 4; RunLoop.main.add(timer, forMode: .common); keepAlive = timer
+    }
+    private func pingSockets() {
+        guard !sockets.isEmpty else { keepAlive?.invalidate(); keepAlive = nil; return }
+        for (id, task) in sockets where task.state == .running {
+            task.sendPing { [weak self] error in
+                guard error != nil else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.sockets[id] === task else { return }
+                    self.sockets.removeValue(forKey: id); self.socketIDs.removeValue(forKey: task.taskIdentifier)
+                    task.cancel(with: .goingAway, reason: nil)
+                    self.socketEvent(id, "error"); self.socketEvent(id, "close")
+                }
+            }
+        }
     }
     private func socketEvent(_ id: String, _ type: String, _ text: String = "") { context.objectForKeyedSubscript("__nativeSocket")?.call(withArguments: [id, type, text]) }
     private func receiveNext(_ id: String, _ task: URLSessionWebSocketTask) {

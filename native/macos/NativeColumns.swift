@@ -14,7 +14,8 @@ struct NativePane {
 }
 
 // Own the pane hosting views so titlebar space is reserved only by the sidebar,
-// not added again to every SwiftUI HSplitView column.
+// not added again to every SwiftUI HSplitView column. One controller serves
+// every layout, so switching layouts never flashes an empty window.
 struct NativeColumns: NSViewControllerRepresentable {
     let layout: String
     let panes: [NativePane]
@@ -23,32 +24,58 @@ struct NativeColumns: NSViewControllerRepresentable {
         var paneIDs: [String] = []
         var hosts: [NSHostingView<AnyView>] = []
         var contentKeys: [String] = []
+        /// Hosting views survive layout changes, keyed by pane id, so opening or
+        /// closing a preview swaps columns without rebuilding (and blanking) the
+        /// chat, list and sidebar that stay on screen.
+        private var retained: [String: (host: NSHostingView<AnyView>, item: NSSplitViewItem)] = [:]
         override func loadView() {
             super.loadView()
             splitView.isVertical = true
             splitView.dividerStyle = .thin
+            splitView.wantsLayer = true
+            splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor
+        }
+        override func viewDidLayout() {
+            super.viewDidLayout()
+            // Re-resolve the dynamic canvas colour after an appearance change.
+            splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor
         }
         func update(layout: String, panes: [NativePane]) {
             _ = view
             if paneIDs != panes.map(\.id) || layoutID != layout {
-                for item in splitViewItems { removeSplitViewItem(item) }
-                hosts.removeAll(); paneIDs = panes.map(\.id); contentKeys = panes.map(\.contentKey); layoutID = layout
-                splitView.autosaveName = "AgentConnect.Columns." + layout
-                let width = max(splitView.bounds.width, 1280)
+                let width = max(splitView.bounds.width, 1280), height = max(splitView.bounds.height, 650)
+                var items: [NSSplitViewItem] = [], nextHosts: [NSHostingView<AnyView>] = []
                 for (index, pane) in panes.enumerated() {
-                    let host = NSHostingView(rootView: AnyView(pane.content.tint(.agentAccent)))
-                    host.safeAreaRegions = []
-                    host.sizingOptions = []
-                    host.setFrameSize(NSSize(width: pane.ideal, height: max(splitView.bounds.height, 650)))
-                    let child = NSViewController(); child.view = host
-                    let item = NSSplitViewItem(viewController: child)
-                    item.minimumThickness = pane.minimum
-                    if pane.maximum < .greatestFiniteMagnitude { item.maximumThickness = pane.maximum }
-                    item.canCollapse = false
-                    item.holdingPriority = NSLayoutConstraint.Priority(index == panes.count - 1 ? 200 : 260)
-                    if index < panes.count - 1 { item.preferredThicknessFraction = pane.ideal / width }
-                    hosts.append(host); addSplitViewItem(item)
+                    let entry: (host: NSHostingView<AnyView>, item: NSSplitViewItem)
+                    if let kept = retained[pane.id] {
+                        kept.host.rootView = AnyView(pane.content.tint(.agentAccent)); entry = kept
+                    } else {
+                        let host = NSHostingView(rootView: AnyView(pane.content.tint(.agentAccent)))
+                        host.safeAreaRegions = []
+                        host.sizingOptions = []
+                        host.setFrameSize(NSSize(width: pane.ideal, height: height))
+                        let child = NSViewController(); child.view = host
+                        entry = (host, NSSplitViewItem(viewController: child)); retained[pane.id] = entry
+                    }
+                    entry.item.minimumThickness = pane.minimum
+                    entry.item.maximumThickness = pane.maximum < .greatestFiniteMagnitude ? pane.maximum : NSSplitViewItem.unspecifiedDimension
+                    entry.item.canCollapse = false
+                    entry.item.holdingPriority = NSLayoutConstraint.Priority(index == panes.count - 1 ? 200 : 260)
+                    entry.item.preferredThicknessFraction = index < panes.count - 1 ? pane.ideal / width : NSSplitViewItem.unspecifiedDimension
+                    items.append(entry.item); nextHosts.append(entry.host)
                 }
+                // Swap the items in one pass; panes that stay keep their view and state.
+                for item in splitViewItems where !items.contains(where: { $0 === item }) { removeSplitViewItem(item) }
+                for (index, item) in items.enumerated() {
+                    if let current = splitViewItems.firstIndex(where: { $0 === item }) {
+                        if current != index { removeSplitViewItem(item); insertSplitViewItem(item, at: min(index, splitViewItems.count)) }
+                    } else { insertSplitViewItem(item, at: min(index, splitViewItems.count)) }
+                }
+                // Navigation panes stay alive while a preview or statistics covers them, so
+                // returning shows them immediately; heavier content panes are released.
+                let live = Set(panes.map(\.id)).union(["sidebar", "list", "chat"]); retained = retained.filter { live.contains($0.key) }
+                hosts = nextHosts; paneIDs = panes.map(\.id); contentKeys = panes.map(\.contentKey); layoutID = layout
+                splitView.autosaveName = "AgentConnect.Columns." + layout
             } else {
                 // Each root already observes its model. Replacing all roots on
                 // every streamed token invalidates unrelated lists and panels.

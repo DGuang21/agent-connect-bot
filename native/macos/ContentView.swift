@@ -107,22 +107,25 @@ struct ContentView: View {
     private var conversationList: NativePane {
         NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environmentObject(model)))
     }
-    var body: some View {
-        Group {
-            if model.showingStatistics {
-                NativeColumns(layout: layoutPrefix + "statistics", panes: [sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environmentObject(model)))])
-            } else if let artifact = model.artifact {
-                NativeColumns(layout: model.artifactExpanded ? "artifact-focus" : "artifact", panes:
-                    (model.artifactExpanded ? [] : [NativePane("chat", minimum: 380, ideal: 520, content: AnyView(ChatDetail(windowControls: true).environmentObject(model).environmentObject(model.chat)))]) +
-                    [NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environmentObject(model)))])
-            } else {
-                NativeColumns(layout: layoutPrefix + (model.showingNewConversation ? "compose" : model.compactConversationList ? "focused-chat" : "conversations"), panes:
-                    [sidebar] +
-                    (model.showingNewConversation
-                        ? (model.dualColumnMode ? [conversationList] : []) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environmentObject(model)))]
-                        : (model.compactConversationList ? [] : [conversationList]) + [NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environmentObject(model).environmentObject(model.chat)))]))
-            }
+    private var chatPane: NativePane { NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environmentObject(model).environmentObject(model.chat))) }
+    /// One `NativeColumns` for every screen: only the pane list changes, so panes
+    /// that stay visible keep their views and nothing is torn down to a blank window.
+    private var layout: (id: String, panes: [NativePane]) {
+        if model.showingStatistics {
+            return (layoutPrefix + "statistics", [sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environmentObject(model)))])
         }
+        if let artifact = model.artifact {
+            let preview = NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environmentObject(model)))
+            return (model.artifactExpanded ? "artifact-focus" : "artifact", (model.artifactExpanded ? [] : [chatPane]) + [preview])
+        }
+        if model.showingNewConversation {
+            return (layoutPrefix + "compose", [sidebar] + (model.dualColumnMode ? [conversationList] : []) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environmentObject(model)))])
+        }
+        return (layoutPrefix + (model.compactConversationList ? "focused-chat" : "conversations"), [sidebar] + (model.compactConversationList ? [] : [conversationList]) + [chatPane])
+    }
+    var body: some View {
+        let layout = layout
+        NativeColumns(layout: layout.id, panes: layout.panes)
         .frame(minWidth: 960, minHeight: 650)
         .tint(.agentAccent)
         .ignoresSafeArea(.container, edges: .top)
@@ -138,12 +141,23 @@ struct ContentView: View {
         .onChange(of: model.artifact?.id) { _, new in if new == nil { model.artifactExpanded = false } }
         // Informational notices fade on their own; errors stay until dismissed.
         .task(id: model.managementNotice) { guard let notice = model.managementNotice else { return }; try? await Task.sleep(for: .seconds(6)); if model.managementNotice == notice { withAnimation(.easeOut(duration: 0.2)) { model.managementNotice = nil } } }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let error = model.error ?? model.managementNotice {
-                HStack(spacing: 10) { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange); Text(error).font(.callout).lineLimit(3); Spacer(); Button("关闭", systemImage: "xmark") { model.error = nil; model.managementNotice = nil }.labelStyle(.iconOnly).buttonStyle(.plain) }
-                    .padding(12).background(.regularMaterial).overlay(alignment: .top) { Divider() }
+        // Errors and notices float as a toast under the headers instead of a full-width bar.
+        .overlay(alignment: .top) {
+            if let message = model.error ?? model.managementNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 9) {
+                    Image(systemName: model.error != nil ? "exclamationmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(model.error != nil ? Color.orange : Color.green)
+                    Text(message).font(.system(size: 12)).lineLimit(3).textSelection(.enabled)
+                    Button { withAnimation(.easeOut(duration: 0.15)) { model.error = nil; model.managementNotice = nil } } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 18, height: 18) }
+                        .buttonStyle(.plain).accessibilityLabel("关闭提示")
+                }.padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 9).frame(maxWidth: 520, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DS.hairline))
+                    .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
+                    .padding(.top, DS.headerHeight + 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .animation(.easeOut(duration: 0.18), value: model.error ?? model.managementNotice)
         .alert(model.pendingConversationAction?.action == "rename" ? "重命名对话" : "删除这个对话？", isPresented: Binding(get: { model.pendingConversationAction != nil }, set: { if !$0 { model.pendingConversationAction = nil } })) {
             if model.pendingConversationAction?.action == "rename" {
                 TextField("对话名称", text: $model.renameValue)
@@ -213,7 +227,7 @@ struct SidebarView: View {
                     QuietIconButton(symbol: "gearshape", title: "设置") { model.connectionsPresented = true }
                 }.padding(.leading, 10)
             }.padding(.horizontal, 12).padding(.bottom, 10)
-        }.background(model.showingStatistics ? Color.adaptive(0xF6F2EE, 0x0C1016).gradient : Color.workspaceSidebar.gradient)
+        }.background(SidebarMaterial())
     }
     private func nav(_ title: String, _ symbol: String, _ key: String, _ count: Int) -> some View {
         Button { model.browse(key) } label: {
@@ -254,10 +268,30 @@ struct WindowChrome: NSViewRepresentable {
         DispatchQueue.main.async { [weak view] in view?.configure() }
     }
 }
+private enum ConversationListEntry: Identifiable {
+    case header(id: String, title: String, detail: String, first: Bool)
+    case row(AgentConversation)
+    var id: String { switch self { case let .header(id, _, _, _): "header:" + id; case let .row(item): item.id } }
+}
 struct ConversationList: View {
     @EnvironmentObject var model: AppModel
     @FocusState private var listFocused: Bool
     private var groups: [ConversationListGroup] { model.listGroups }
+    private var entries: [ConversationListEntry] {
+        groups.enumerated().flatMap { index, group in [ConversationListEntry.header(id: group.id, title: group.title, detail: group.detail, first: index == 0)] + group.items.map(ConversationListEntry.row) }
+    }
+    private func row(_ item: AgentConversation) -> some View {
+        let selected = model.selectedID == item.id
+        return Button { model.select(item.id); listFocused = true } label: {
+            ConversationRow(item: item, device: model.devices.first(where: { $0.id == item.deviceId }).map { model.groupName($0) } ?? model.deviceName(item.deviceId), selected: selected, unread: model.unreadIDs.contains(item.id), pinned: model.pinnedIDs.contains(item.id))
+        }.buttonStyle(QuietButtonStyle(selected: selected)).id(item.id)
+            .contextMenu { ConversationMenu(item: item).environmentObject(model) }
+            .disabled(model.conversationActions.contains(item.id))
+            .accessibilityLabel(item.title + "，" + model.deviceName(item.deviceId))
+            .accessibilityValue(model.agentName(item.provider) + (item.project.isEmpty ? "" : " · " + item.project) + (item.isRunning ? " · 进行中" : ""))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help(item.title + "\n" + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : " · " + item.cwd))
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -266,6 +300,7 @@ struct ConversationList: View {
                 Spacer(minLength: 0)
                 ConversationLayoutMenu()
             }.padding(.leading, 16).padding(.trailing, 10).frame(height: DS.headerHeight)
+            Divider().opacity(0.6)
             if model.filtered.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: model.search.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
@@ -277,18 +312,14 @@ struct ConversationList: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
-                            ForEach(groups) { group in
-                                Text(group.title).help(group.detail).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, group.id == groups.first?.id ? 4 : 16).padding(.bottom, 4)
-                                ForEach(group.items) { item in
-                                    Button { model.select(item.id); listFocused = true } label: {
-                                        ConversationRow(item: item, device: model.devices.first(where: { $0.id == item.deviceId }).map { model.groupName($0) } ?? model.deviceName(item.deviceId), selected: model.selectedID == item.id, unread: model.unreadIDs.contains(item.id), pinned: model.pinnedIDs.contains(item.id))
-                                    }.buttonStyle(QuietButtonStyle(selected: model.selectedID == item.id)).id(item.id)
-                                        .contextMenu { ConversationMenu(item: item).environmentObject(model) }
-                                        .disabled(model.conversationActions.contains(item.id))
-                                        .accessibilityLabel(item.title + "，" + model.deviceName(item.deviceId))
-                                        .accessibilityValue(model.agentName(item.provider) + (item.project.isEmpty ? "" : " · " + item.project) + (item.isRunning ? " · 进行中" : ""))
-                                        .accessibilityAddTraits(model.selectedID == item.id ? .isSelected : [])
-                                        .help(item.title + "\n" + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : " · " + item.cwd))
+                            // One flat sequence with unique ids: rows that move between groups
+                            // (pin, unpin, date change) are re-rendered instead of reusing stale state.
+                            ForEach(entries) { entry in
+                                switch entry {
+                                case let .header(_, title, detail, first):
+                                    Text(title).help(detail).font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, first ? 4 : 16).padding(.bottom, 4)
+                                case let .row(item):
+                                    row(item)
                                 }
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
@@ -307,7 +338,7 @@ struct ConversationList: View {
             if let scope = model.scope, scope.hasPrefix("device:"), let device = model.devices.first(where: { $0.id == String(scope.dropFirst(7)) }), let error = device.error {
                 VStack(alignment: .leading, spacing: 8) { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.secondary); Button("重试连接") { model.action("retryDevice", ["id": device.id]) } }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.06))
             }
-        }.navigationTitle("").background(Color.workspaceList)
+        }.navigationTitle("").background(SidebarMaterial())
             .onExitCommand { model.search = "" }
             .sheet(isPresented: $model.groupManagerPresented) { ConversationGroupManager(conversation: model.groupConversationID) }
     }

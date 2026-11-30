@@ -197,7 +197,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: "逐次确认", yolo: "按需确认", auto: "自动执行" } as Record<string, string>)[id] || id })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? (models.value.items || []).map((m: any) => ({ id: m.model, name: m.display_name || m.model })) : [] };
+    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: "逐次确认", yolo: "按需确认", auto: "自动执行" } as Record<string, string>)[id] || id })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? (models.value.items || []).map((m: any) => ({ id: m.model, name: m.display_name || m.model })) : [] };
   }
   private management = new Map<string, Promise<DeviceOptions>>();
   deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
@@ -227,7 +227,17 @@ export class KimiClient {
     await this.request(this.path(device, '/api/v1/fs:mkdir'), { path });
     await this.request(this.path(device, '/api/v1/workspaces'), { root: path, idempotency_key: this.io.uuid() });
   }
-  abort(device: string, session: string) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}:abort`), {}); }
+  // Kimi Code Server cancels the active turn with `:cancel`; older hosts that
+  // still advertise `:abort` keep working. The schema decides, not a guess.
+  async abort(device: string, session: string) {
+    const paths = (await this.schema(device).catch(() => ({})))?.paths || {};
+    const route = paths['/api/v1/sessions/{session_id}:cancel']?.post || !paths['/api/v1/sessions/{session_id}:abort']?.post ? ':cancel' : ':abort';
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}${route}`), route === ':cancel' ? { include_background: true } : {});
+  }
+  /** Injects text into the running turn at the host's next safe point (`/steer`). Never retried. */
+  async steer(device: string, session: string, text: string, messageId: string) {
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/steer`), { prompt_id: messageId, content: [{ type: 'text', text }] });
+  }
   answer(device: string, session: string, interaction: string, body: unknown) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/interactions/${encodeURIComponent(interaction)}`), body); }
   older(device: string, session: string, agent: string, ordinal: number) { return this.request<{ turns: Turn[]; has_more: boolean }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/${encodeURIComponent(agent)}/turns?before_ordinal=${ordinal}&page_size=30`)); }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (state: string) => void) {
@@ -254,10 +264,18 @@ export class KimiClient {
           onStatus('连接中断，自动重连');
           later(new Error('Kimi 连接中断'));
         };
-        // Covers hung handshake as well as stale connections.
-        watchdog = setInterval(() => { if (Date.now() - lastFrame > 25000) { ws.close(); reconnect(); } }, 5000);
+        // The host pings every 10 s and drops clients that send nothing for 20 s,
+        // so one delayed ping used to cost the connection. Answer proactively
+        // every 10 s; reconnect after 25 s without any frame (hung handshake or
+        // stale connection), as the protocol recommends.
+        let lastSent = Date.now(), opened = false;
+        watchdog = setInterval(() => {
+          if (Date.now() - lastFrame > 25000) { ws.close(); reconnect(); return; }
+          if (opened && Date.now() - lastSent >= 10000) { lastSent = Date.now(); try { ws.send('{"type":"pong"}'); } catch { ws.close(); reconnect(); } }
+        }, 5000);
         ws.onopen = () => {
           if (stopped) { ws.close(); return; }
+          opened = true; lastSent = Date.now();
           if (session) ws.send(JSON.stringify({ type: 'subscribe', session_id: session, request_id: this.io.uuid() }));
           else onStatus('已连接');
         };
@@ -267,7 +285,7 @@ export class KimiClient {
           lastFrame = Date.now(); attempts = 0;
           try {
             const frame = JSON.parse(event.data);
-            if (frame.type === 'ping') { ws.send('{"type":"pong"}'); return; }
+            if (frame.type === 'ping') { lastSent = Date.now(); ws.send('{"type":"pong"}'); return; }
             if (frame.type === 'response' && frame.code !== 0) { onStatus(frame.msg || '订阅失败'); return; }
             if (frame.type === 'turns') this.gates.success(device);
             if (frame.type === 'turns') onStatus('已连接');

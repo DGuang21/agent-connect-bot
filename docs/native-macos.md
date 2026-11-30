@@ -234,3 +234,16 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 验证：`swiftc -parse-as-library native/macos/ChatFormatting.swift tests/chat-formatting.swift`（命令包装去除和相对时间），以及原有的 Swift 独立测试；124 项 TypeScript 测试、lint、typecheck；Release 构建；浅色和深色模式实机截图检查对话、执行过程展开、改动面板和新建对话页。
 
+### 连接、打断与列表修正（2026-11-30）
+
+- 打断：Kimi Code Server 的停止接口是 `POST /api/v1/sessions/{id}:cancel`（参数 `include_background: true`）。原来调用的 `:abort` 不存在，所以停止一直报不支持。现在按主机的 openapi 选择接口，主机只提供 `:abort` 时仍用它。Codex 用 `turn/interrupt`，Claude 用控制消息 `interrupt`。输入框运行中会显示一条状态栏，右侧是停止按钮，快捷键 ⌘.。
+- 追加指令：Kimi 接入 `POST /api/v1/sessions/{id}/steer`（`prompt_id` + `content`），能力以 openapi 是否提供该路由为准。Codex 沿用 `turn/steer`。运行中按 ⌘↩ 或主按钮都会把输入框内容追加到当前任务；不支持追加的 Agent 只显示停止。Claude Code 在流式输入时，运行中写入的消息存在恢复会话后丢失的已知问题，暂不开放。
+- 已删除的对话：主机只推送新建，不推送删除。`AgentHub.prune` 在每台设备拉取第一页时对账：完整列表里没有的行一律移除；Codex 的 `thread/list` 按 `updated_at` 倒序返回，所以比第一页最早一条还新的缺失行也移除。运行中的行，以及一分钟内本地新建、主机还没列出的行会保留。
+- 断连：Kimi 主机每 10 秒发一次 ping，客户端 20 秒内不发任何数据就会被断开。原来只在收到 ping 时才回 pong，经过本机代理时 ping 一旦延迟，连接就会断。现在客户端每 10 秒主动发一次 pong，25 秒收不到任何帧就重连。原生层对所有 WebSocket 每 20 秒发一次协议 ping，ping 失败立即交给协议层的退避重连。
+- 关闭预览白屏：所有界面共用一个 `NativeColumns`，各栏的视图按 pane id 保留。打开或关闭预览只增删变化的那一栏，对话、列表和侧栏不再重建。分栏底色设为画布色。
+- 列表：改为一条平铺序列（分组标题和行各有唯一 id），行在置顶和日期分组之间移动时会重新渲染，取消置顶不再残留图钉和高亮。选中态改为系统侧栏的中性灰底，侧栏和列表使用 `NSVisualEffectView` 的 sidebar 材质。
+- 顶部：`.inspector` 给主内容额外加的标题栏安全区已忽略，对话、列表、检查器和预览的标题都是 52 pt，并且在同一行。标题栏左侧显示 22 pt 的 Agent 图标，运行中、正在重连等状态显示为标题旁的胶囊。错误和通知改为标题下方的浮动提示。
+- 预览 Markdown 文件时按文档排版显示，可以切到源文件。
+
+验证：127 项 TypeScript 测试（新增 Kimi 停止和追加的路由选择、两种删除对账规则）、lint、typecheck、Swift 独立测试、Release 构建；实机打开并关闭预览，在关闭后 60 ms 和 400 ms 截图，均未出现空白。
+

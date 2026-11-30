@@ -108,6 +108,7 @@ export class AgentHub {
       const page = await this.adapters[device.provider]!.sessions(device.remoteId, cursor);
       if (generation !== this.generations.get(device.provider) || this.devices.get(id)?.access !== 'ready') return;
       for (const session of page.items) this.upsert(device, session, false);
+      if (!cursor) this.prune(device, page.items, !(page.has_more && page.next_page_token), device.provider === 'codex');
       if (page.has_more && page.next_page_token) this.cursors.set(id, page.next_page_token); else this.cursors.delete(id);
       device.syncedAt = new Date().toISOString();
       this.failures.delete(id);
@@ -132,6 +133,23 @@ export class AgentHub {
     if (attention != null) value.needsAttention = attention; this.emit();
   }
   remove(id: string) { this.sessions.delete(id); this.emit(); }
+  // Hosts only announce new conversations, never deletions, so the first page
+  // of each listing reconciles them. A row missing from a complete list has
+  // been deleted or archived on the host. For providers whose list is sorted
+  // newest-first (Codex `thread/list` with `sortKey: updated_at`), a row at
+  // least as recent as the page's oldest item is gone as well. Running rows and
+  // ones created locally in the last minute are kept until the host lists them.
+  private prune(device: HubDevice, items: Session[], complete: boolean, newestFirst: boolean) {
+    const listed = new Set(items.map(item => identity(device.provider, device.remoteId, item.id)));
+    const oldest = items.reduce((min, item) => { const at = Date.parse(item.updated_at); return Number.isFinite(at) && at < min ? at : min; }, Infinity);
+    const fresh = Date.now() - 60000;
+    for (const [id, row] of this.sessions) {
+      if (row.deviceId !== device.id || listed.has(id) || row.isRunning) continue;
+      const at = Date.parse(row.updatedAt);
+      if (Number.isFinite(at) && at > fresh && !row.cached) continue;
+      if (complete || (newestFirst && items.length > 0 && Number.isFinite(at) && at >= oldest)) this.sessions.delete(id);
+    }
+  }
   setRead(id: string, read: boolean) { const row = this.sessions.get(id); if (row && row.unread !== !read) { row.unread = !read; this.emit(); } }
   forget(provider: ProviderID) {
     this.generations.set(provider, (this.generations.get(provider) || 0) + 1);

@@ -25,7 +25,8 @@ typealias ChatBlock = TranscriptBlock<ChatMessage>
 struct ChatDetail: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject private var chat: ConversationState
-    var windowControls = false
+    /// The chat is the leftmost pane while a preview is open, so it sits under the traffic lights.
+    var windowControls: Bool { model.artifact != nil && !model.artifactExpanded }
     @State private var followsBottom = true
     @State private var showHistory = false
     @State private var inspectorOpen = UserDefaults.standard.bool(forKey: "chat.inspector")
@@ -40,20 +41,16 @@ struct ChatDetail: View {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     if !windowControls { QuietIconButton(symbol: "sidebar.left", title: model.compactConversationList ? "显示对话列表 ⌘\\" : "收起对话列表 ⌘\\") { model.compactConversationList.toggle() } }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(selected.title)
-                        HStack(spacing: 5) {
-                            AgentMark(provider: selected.provider, size: 12)
-                            Text(model.agentName(selected.provider))
-                            Text("·").foregroundStyle(.tertiary)
-                            Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "") + (selected.project.isEmpty ? "" : " / " + selected.project)).lineLimit(1).truncationMode(.middle)
-                            if model.connection != "已连接" {
-                                Text("·").foregroundStyle(.tertiary)
-                                Circle().fill(Color.orange).frame(width: 5, height: 5)
-                                Text(model.connection.isEmpty ? "正在连接" : model.connection).foregroundStyle(.orange).fixedSize()
-                            }
-                        }.font(.system(size: 11)).foregroundStyle(.secondary)
-                    }.padding(.leading, windowControls ? 0 : 4)
+                    AgentMark(provider: selected.provider, size: 22).padding(.leading, windowControls ? 0 : 2).help(model.agentName(selected.provider))
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 6) {
+                            Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(selected.title)
+                            if model.running { StatusPill(text: "运行中", color: .agentAccent, spinning: true) }
+                            else if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")) }
+                        }
+                        Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "") + (selected.project.isEmpty ? "" : "  ·  " + selected.project))
+                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    }.padding(.leading, 2)
                     Spacer(minLength: 8)
                     if let issue = model.readSyncIssues[selected.id] {
                         HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
@@ -81,14 +78,15 @@ struct ChatDetail: View {
                 Divider().opacity(0.6)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 28) {
+                        LazyVStack(alignment: .leading, spacing: 22) {
                             if model.hasMoreHistory { HStack { Spacer(); Button(model.olderBusy ? "正在加载…" : "查看更早的消息") { followsBottom = false; model.older() }.buttonStyle(.borderless).disabled(model.olderBusy); Spacer() } }
                             if model.messages.isEmpty {
                                 if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
-                                VStack(spacing: 12) {
-                                    Text(model.connection == "已连接" ? (model.capabilities.note == nil ? "开始这个对话" : "已连接到原会话") : "正在同步消息").font(.headline)
-                                    Text(model.connection == "已连接" ? model.capabilities.note ?? "任务会在 \(model.deviceName(selected.deviceId)) 上执行。" : model.connection).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                }.frame(maxWidth: .infinity).padding(.vertical, 70)
+                                VStack(spacing: 10) {
+                                    AgentMark(provider: selected.provider, size: 40).padding(.bottom, 4)
+                                    Text(model.connection == "已连接" ? (model.capabilities.note == nil ? "开始和 \(model.agentName(selected.provider)) 对话" : "已连接到原会话") : "正在同步消息").font(.system(size: 17, weight: .semibold))
+                                    Text(model.connection == "已连接" ? model.capabilities.note ?? "任务会在 \(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")) 上执行。" : model.connection).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                                }.frame(maxWidth: .infinity).padding(.vertical, 90)
                                 }
                             }
                             ForEach(model.chatBlocks) { block in
@@ -96,6 +94,7 @@ struct ChatDetail: View {
                                     if block.isUser, let item = block.items.first {
                                         MessageView(item: item, provider: selected.provider).equatable().id(item.id)
                                             .chatHighlight(highlightedID == item.id)
+                                            .padding(.top, block.id == model.chatBlocks.first?.id ? 0 : 12)
                                     } else {
                                         AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == model.chatBlocks.last?.id, revealID: highlightedID)
                                     }
@@ -133,6 +132,8 @@ struct ChatDetail: View {
                 }
                 ComposerView(showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environmentObject(model).environmentObject(model.chat)
             }.background(Color.workspaceCanvas).navigationTitle("")
+            // `.inspector` adds a titlebar safe area to its main content; the header draws its own.
+            .ignoresSafeArea(.container, edges: .top)
             .inspector(isPresented: $inspectorOpen) {
                 ConversationInspector(selected: selected, tab: $inspectorTab) { inspectorOpen = false }
                     .environmentObject(model).environmentObject(model.chat)

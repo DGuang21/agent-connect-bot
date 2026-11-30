@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Codex review / steer / rollback, used by the composer and changes panel.
+// Stop, steer, review and rollback actions used by the composer and changes panel.
 extension AppModel {
     var canSteer: Bool { running && capabilities.steer == true && connection == "已连接" && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Adds an instruction to the running turn. Never retried automatically.
@@ -12,6 +12,15 @@ extension AppModel {
             defer { sending = false }
             do { _ = try await host.call("steer", ["key": key, "text": text, "messageId": UUID().uuidString]); if selectedID == key, draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" } }
             catch { self.error = error.localizedDescription }
+        }
+    }
+    /// Interrupts the running turn once; the Agent reports the final state.
+    func stop() {
+        guard let key = selectedID, running, !stopping else { return }
+        stopping = true; error = nil
+        Task {
+            defer { stopping = false }
+            do { _ = try await host.call("stop", ["key": key]) } catch { self.error = "停止失败：" + error.localizedDescription }
         }
     }
     func startReview(_ target: [String: Any], detached: Bool) {

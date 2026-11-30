@@ -163,6 +163,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     @Published var deviceFeatures: [String: DeviceFeatures] = [:]
     var featureSessionDevices = Set<String>()
     @Published var featureLoading = Set<String>()
+    @Published var stopping = false
     @Published var pinnedIDs = Set(UserDefaults.standard.stringArray(forKey: "conversations.pinned") ?? [])
     @Published var unreadIDs = Set(UserDefaults.standard.stringArray(forKey: "inbox.unread") ?? [])
     var seenDates = UserDefaults.standard.dictionary(forKey: "inbox.seen") as? [String: String] ?? [:]

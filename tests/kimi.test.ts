@@ -34,3 +34,29 @@ test('concurrent requests share one token refresh and preserve prompt id on retr
   assert.equal(requests[1].headers.Authorization, 'Bearer new');
   assert.equal(JSON.parse(requests[1].body).prompt_id, 'stable-id');
 });
+
+test('stop uses :cancel when the host advertises it and falls back to :abort; steer posts to /steer', async () => {
+  const run = async (paths: Record<string, unknown>) => {
+    const calls: { url: string; body?: string }[] = [];
+    const io: Runtime = {
+      uuid: () => 'device', load: async () => ({ accessToken: 'token', refreshToken: 'refresh', expiresAt: Date.now() + 3600000, deviceId: 'device' }), save: async () => {}, socket: () => { throw new Error('unused'); },
+      request: async (url, options) => {
+        calls.push({ url, body: options?.body });
+        if (url.endsWith('/openapi.json')) return { status: 200, text: JSON.stringify({ paths }) };
+        return { status: 200, text: JSON.stringify({ code: 0, data: {} }) };
+      },
+    };
+    const client = new KimiClient(io); await client.restore();
+    await client.abort('host', 'sess');
+    await client.steer('host', 'sess', 'change course', 'steer-1');
+    return calls.filter(c => !c.url.endsWith('/openapi.json'));
+  };
+  const modern = await run({ '/api/v1/sessions/{session_id}:cancel': { post: {} }, '/api/v1/sessions/{session_id}/steer': { post: {} } });
+  assert.match(modern[0].url, /\/sessions\/sess:cancel$/);
+  assert.deepEqual(JSON.parse(modern[0].body!), { include_background: true });
+  assert.match(modern[1].url, /\/sessions\/sess\/steer$/);
+  assert.deepEqual(JSON.parse(modern[1].body!), { prompt_id: 'steer-1', content: [{ type: 'text', text: 'change course' }] });
+  const legacy = await run({ '/api/v1/sessions/{session_id}:abort': { post: {} } });
+  assert.match(legacy[0].url, /\/sessions\/sess:abort$/);
+  assert.deepEqual(JSON.parse(legacy[0].body!), {});
+});

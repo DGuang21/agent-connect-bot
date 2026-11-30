@@ -49,7 +49,7 @@ struct SidebarRail: View {
                 SidebarRailButton(title: "展开完整侧栏 ⌥⌘S", symbol: "sidebar.left") { model.setDualColumnMode(false) }
                 SidebarRailButton(title: "设置 ⌘,", symbol: "gearshape") { model.connectionsPresented = true }
             }.frame(width: DS.Rail.width).padding(.bottom, 14)
-        }.frame(maxWidth: .infinity).background(Color.workspaceSidebar)
+        }.frame(maxWidth: .infinity).background(SidebarMaterial())
     }
 }
 
@@ -69,7 +69,7 @@ struct RailGlyph: View {
         .foregroundStyle(selected ? Color.agentAccent : Color.primary.opacity(0.62))
         .frame(width: DS.Rail.button, height: DS.Rail.button)
         .background(selected ? DS.rowSelection : .clear, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color.workspaceSidebar, lineWidth: 1.5)).offset(x: -5, y: 5) } }
+        .overlay(alignment: .topTrailing) { if let badge { Circle().fill(badge).frame(width: 6, height: 6).overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5)).offset(x: -5, y: 5) } }
         .contentShape(RoundedRectangle(cornerRadius: 9))
     }
 }

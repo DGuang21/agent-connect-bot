@@ -86,12 +86,12 @@ struct ArtifactPreviewView: View {
                 Spacer(minLength: 4)
                 iconButton(model.artifactExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", model.artifactExpanded ? "返回并排预览" : "专注预览") { model.artifactExpanded.toggle() }
                 iconButton("xmark", "关闭工件预览") { model.artifact = nil }.keyboardShortcut(.cancelAction)
-            }.padding(.leading, model.artifactExpanded ? 94 : 16).padding(.trailing, 16).frame(height: 48)
-            Divider().opacity(0.65)
+            }.padding(.leading, model.artifactExpanded ? DS.trafficLightInset : 16).padding(.trailing, 12).frame(height: DS.headerHeight)
+            Divider().opacity(0.6)
             HStack(spacing: 5) {
-                if artifact.isHTML {
+                if artifact.isHTML || ["md", "markdown"].contains(artifact.ext) {
                     previewTab("预览", symbol: "rectangle", selected: !source) { source = false }
-                    previewTab("代码", symbol: "chevron.left.forwardslash.chevron.right", selected: source) { source = true }
+                    previewTab(artifact.isHTML ? "代码" : "源文件", symbol: "chevron.left.forwardslash.chevron.right", selected: source) { source = true }
                 } else { Label(artifact.ext == "pdf" ? "文档" : artifact.mime.hasPrefix("image/") ? "图片" : "内容", systemImage: "doc.viewfinder").font(.system(size: 11)).foregroundStyle(.secondary).padding(.leading, 4) }
                 Spacer(minLength: 4)
                 if artifact.isHTML && !source {
@@ -130,6 +130,10 @@ struct ArtifactPreviewView: View {
             if artifact.isHTML && !source, let text = artifact.text { StaticHTMLPreview(text: text, svg: artifact.ext == "svg") }
             else if artifact.ext == "pdf" || artifact.mime == "application/pdf" { PDFArtifactView(data: data) }
             else if let image = NSImage(data: data), artifact.text == nil || artifact.mime.hasPrefix("image/") { GeometryReader { geometry in Image(nsImage: image).resizable().scaledToFit().frame(width: max(1, geometry.size.width - 40), height: max(1, geometry.size.height - 40)).padding(20) }.background(Color.primary.opacity(0.025)) }
+            else if let text = artifact.text, ["md", "markdown"].contains(artifact.ext) && !source {
+                // Markdown documents read as documents, using the same renderer as chat replies.
+                ScrollView { MarkdownContent(text: String(text.prefix(300000))).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: DS.readingWidth, alignment: .leading).frame(maxWidth: .infinity) }
+            }
             else if let text = artifact.text {
                 VStack(spacing: 0) {
                     ArtifactSourceView(text: String(text.prefix(300000)), language: artifact.ext)
@@ -139,7 +143,7 @@ struct ArtifactPreviewView: View {
             else { ContentUnavailableView("暂不支持此格式", systemImage: "doc", description: Text("可另存为后查看。")) }
         } else { VStack(spacing: 14) { ProgressView().controlSize(.small); Text("正在读取工件").font(.system(size: 12)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
     }
-    private func iconButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).frame(width: 27, height: 27).contentShape(Rectangle()) }.buttonStyle(.plain).foregroundStyle(.secondary).help(title).accessibilityLabel(title) }
+    private func iconButton(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View { HeaderIconButton(symbol: symbol, title: title, action: action) }
     private func previewTab(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { Label(title, systemImage: symbol).font(.system(size: 11, weight: selected ? .medium : .regular)).foregroundStyle(selected ? Color.primary : .secondary).padding(.horizontal, 10).frame(height: 27).background(selected ? Color.primary.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 6)) }.buttonStyle(.plain)
     }

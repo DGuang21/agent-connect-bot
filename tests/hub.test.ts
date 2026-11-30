@@ -104,3 +104,37 @@ test('An enrolled Codex account loads only individually paired hosts and hides s
   assert.deepEqual(calls, ['paired']);
   assert.ok(hub.snapshot().sessions.every(s => s.provider === 'kimi'));
 });
+
+test('a fresh listing drops conversations deleted on the host but keeps older pages and running rows', async () => {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
+  let rows = [session('a', ago(1)), session('b', ago(2)), session('c', ago(26))];
+  let more = false;
+  const hub = new AgentHub({ codex: adapter({ sessions: async () => ({ items: rows, has_more: more, next_page_token: more ? 'next' : undefined }) }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'b', 'c']);
+  const device = hub.snapshot().devices[0];
+  hub.upsert(device, session('old', ago(24 * 30)));
+  hub.upsert(device, session('just-created', ago(0)));
+  rows = [session('a', ago(1)), session('c', ago(26))]; more = true;
+  await hub.loadDevice(device.id);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'c', 'just-created', 'old'], 'b was deleted; old is beyond the first page; a brand-new row waits for the host');
+  const running = hub.snapshot().sessions.find(s => s.remoteId === 'a')!;
+  hub.activity(running.id, true);
+  rows = [session('c', ago(26))]; more = false;
+  await hub.loadDevice(device.id);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'c', 'just-created'], 'complete list drops old; running a is kept');
+});
+
+test('providers without a documented newest-first order only reconcile on a complete listing', async () => {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
+  let rows = [session('a', ago(1)), session('b', ago(2))], more = true;
+  const hub = new AgentHub({ kimi: adapter({ sessions: async () => ({ items: rows, has_more: more, next_page_token: more ? 'next' : undefined }) }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  const device = hub.snapshot().devices[0];
+  rows = [session('a', ago(1))];
+  await hub.loadDevice(device.id);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'b'], 'partial page keeps b');
+  more = false;
+  await hub.loadDevice(device.id);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a'], 'complete list drops b');
+});
