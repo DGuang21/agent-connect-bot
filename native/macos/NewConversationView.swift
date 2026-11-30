@@ -19,7 +19,7 @@ struct NewConversationView: View {
                 VStack(alignment: .leading, spacing: 22) {
                     VStack(alignment: .center, spacing: 8) {
                         Text("想让 Agent 做什么？").font(.system(size: 24, weight: .semibold))
-                        Text(isAI ? "AI 会帮你拆解任务，并调度已连接的设备。" : device.map { "任务会在 \($0.name.replacingOccurrences(of: ".local", with: "")) 上由 \(model.agentName($0.provider)) 执行。" } ?? "选择一个 Agent，描述任务即可开始。").font(.system(size: 13)).foregroundStyle(.secondary)
+                        Text(isAI ? "AI 会帮你拆解任务，并调度已连接的设备。" : device.map { $0.remoteId == "localhost" ? "任务会在这台 Mac 上由 \(model.agentName($0.provider)) 执行。" : "任务会在 \(Self.hostLabel($0)) 上由 \(model.agentName($0.provider)) 执行。" } ?? "选择一个 Agent，描述任务即可开始。").font(.system(size: 13)).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity)
                     VStack(spacing: 10) {
                         ZStack(alignment: .topLeading) {
@@ -104,10 +104,15 @@ struct NewConversationView: View {
         } label: {
             HStack(spacing: 6) {
                 if let device, let icon = BrandIcons.menuImage(device.provider) { Image(nsImage: icon) } else { Image(systemName: "sparkles").foregroundStyle(Color.agentAccent) }
-                Text(profile?.name ?? (isAI ? "AI 调度" : device.map { model.agentName($0.provider) + " · " + $0.name.replacingOccurrences(of: ".local", with: "") } ?? "选择 Agent")).lineLimit(1)
+                Text(profile?.name ?? (isAI ? "AI 调度" : device.map { model.agentName($0.provider) + " · " + ($0.remoteId == "localhost" ? "本机" : Self.hostLabel($0)) } ?? "选择 Agent")).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
             }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 28).background(Color.primary.opacity(0.05), in: Capsule())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("选择 Agent 或 AI 模型")
+    }
+    /// Device names can already carry the Agent ("m1 · Codex"); keep only the host part.
+    static func hostLabel(_ device: RemoteDevice) -> String {
+        let name = device.name.replacingOccurrences(of: ".local", with: "")
+        return name.components(separatedBy: " · ").first.map { $0.trimmingCharacters(in: .whitespaces) }.flatMap { $0.isEmpty ? nil : $0 } ?? name
     }
     private func seedTarget() {
         guard model.newTarget.isEmpty else { return }
