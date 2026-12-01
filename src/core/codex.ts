@@ -22,7 +22,7 @@ export function codexSession(thread: any): Session {
   return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
 export function codexItem(item: any): Item {
-  const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex' };
+  const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex', ...(typeof item.durationMs === 'number' ? { duration_ms: item.durationMs } : {}) };
   if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) => c.text || (c.type === 'image' ? '[图片]' : '')).join('\n') };
   if (item.type === 'agentMessage' || item.type === 'plan') return { ...base, type: item.type === 'plan' ? 'plan' : 'assistant_message', text: item.text || '', ...(item.phase ? { phase: item.phase } : {}) };
   if (item.type === 'reasoning') return { ...base, type: 'reasoning', text: [...(item.summary || []), ...(item.content || [])].join('\n') };
@@ -38,7 +38,11 @@ export function codexModels(rows: any[]): ModelOption[] {
     return { id: m.model || m.id, name: m.displayName || m.model || m.id, ...(efforts.length ? { efforts, ...(efforts.includes(m.defaultReasoningEffort) ? { defaultEffort: m.defaultReasoningEffort } : {}) } : {}), thinking: efforts.length ? 'always' as const : 'none' as const };
   });
 }
-export function codexTurn(turn: any, index: number): Turn { return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), items: (turn.items || []).map(codexItem) }; }
+const unixTime = (value: unknown) => typeof value === 'number' && value > 0 ? new Date(value * 1000).toISOString() : undefined;
+export function codexTurn(turn: any, index: number): Turn {
+  const started = unixTime(turn.startedAt), ended = unixTime(turn.completedAt);
+  return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), ...(started ? { started_at: started } : {}), ...(ended ? { ended_at: ended } : {}), ...(typeof turn.durationMs === 'number' ? { duration_ms: turn.durationMs } : {}), items: (turn.items || []).map(codexItem) };
+}
 export class CodexClient {
   private credentials: CodexCredentials | null = null;
   private refresh?: Promise<void>; private remoteRefresh?: Promise<Enrollment>; private enrollmentTask?: Promise<void>;

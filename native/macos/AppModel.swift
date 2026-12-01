@@ -34,8 +34,13 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
     let turnID: String; let phase: String
     let fileDiffs: [DiffFile]
     let id: String; let type: String; let text: String; let name: String; let input: String; let output: String; let running: Bool; let attachmentNames: [String]
+    /// Host timestamps (Kimi `created_at`/`started_at`/`ended_at`, Codex turn times) and measured duration.
+    let startedAt: Date?; let endedAt: Date?; let durationMs: Double?
     init(_ value: [String: Any], turn: String) {
         turnID = turn; phase = value["phase"] as? String ?? ""
+        startedAt = ChatTimes.date(value["started_at"]) ?? ChatTimes.date(value["created_at"])
+        endedAt = ChatTimes.date(value["ended_at"])
+        durationMs = (value["duration_ms"] as? NSNumber)?.doubleValue
         // Codex and Claude send structured changes; Kimi-style edit tools are derived from their arguments.
         if value["type"] as? String == "file_change" { fileDiffs = DiffFile.fromChanges(value["changes"] as? [[String: Any]] ?? []) }
         else if value["type"] as? String == "tool_call", value["status"] as? String != "running", let arguments = value["input"] as? [String: Any] { fileDiffs = DiffFile.fromToolCall(name: value["name"] as? String ?? "", input: arguments) }
@@ -58,6 +63,7 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
         output = value["output"] as? String ?? ""; running = value["status"] as? String == "running"
     }
 }
+struct TurnTime: Equatable { var started: Date?; var ended: Date?; var durationMs: Double? }
 struct AgentInteraction: Identifiable { let id: String; let kind: String; let request: [String: Any] }
 struct LoginPrompt { let provider: String; let code: String; let url: String }
 
@@ -68,6 +74,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     /// Distinct changed file paths across message changes and per-turn diffs.
     private(set) var changedFileCount = 0
     private func recountChanges() { changedFileCount = Set(messages.flatMap(\.fileDiffs).map(\.path) + turnDiffs.values.flatMap { DiffFile.parse($0).map(\.path) }).count }
+    /// When each turn started and finished, for "· 23s" durations and the reply's time stamp.
+    @Published var turnTimes: [String: TurnTime] = [:]
     @Published var conversationModel: String = ""
     /// Reasoning level and permission the host reports as in effect for this conversation.
     @Published var conversationEffort: String = ""
@@ -135,6 +143,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var chatBlocks: [ChatBlock] { chat.chatBlocks }
     var conversationModel: String { get { chat.conversationModel } set { chat.conversationModel = newValue } }
     var conversationEffort: String { get { chat.conversationEffort } set { chat.conversationEffort = newValue } }
+    var turnTimes: [String: TurnTime] { get { chat.turnTimes } set { chat.turnTimes = newValue } }
     var conversationPermission: String { get { chat.conversationPermission } set { chat.conversationPermission = newValue } }
     var turnDiffs: [String: String] { get { chat.turnDiffs } set { chat.turnDiffs = newValue } }
     var planSteps: [PlanStep] { get { chat.planSteps } set { chat.planSteps = newValue } }
@@ -292,9 +301,10 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             else if let tokens = total["contextTokens"] as? Int { summary = "上下文 \(tokens.formatted())" + ((total["maxContextTokens"] as? Int).map { " / " + $0.formatted() } ?? "") }
             else { summary = "" }
             assign(\.usageSummary, summary)
-            var nextLookup: [String: ChatMessage] = [:]
+            var nextLookup: [String: ChatMessage] = [:], nextTurnTimes: [String: TurnTime] = [:]
             let nextMessages = turns.flatMap { t -> [ChatMessage] in
                 let turn = t["turn_id"] as? String ?? ""
+                nextTurnTimes[turn] = TurnTime(started: ChatTimes.date(t["started_at"]), ended: ChatTimes.date(t["ended_at"]), durationMs: (t["duration_ms"] as? NSNumber)?.doubleValue)
                 return (t["items"] as? [[String: Any]] ?? []).compactMap { item in
                     let id = turn + "/" + (item["item_id"] as? String ?? "")
                     let message = item["native_ref"] as? Bool == true ? messageLookup[id] : ChatMessage(item, turn: turn)
@@ -303,6 +313,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
                 }
             }
             messageLookup = nextLookup
+            if nextTurnTimes != turnTimes { turnTimes = nextTurnTimes }
             if messages != nextMessages { messages = nextMessages }
             let wasRunning = running
             assign(\.running, turns.contains { $0["status"] as? String == "running" }); assign(\.hasMoreHistory, chat["hasMore"] as? Bool ?? false)
@@ -327,7 +338,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if let item = conversations.first(where: { $0.id == id }) { markRead(item) }
         guard selectedID != id else { return }
         artifact = nil; artifactExpanded = false
-        contextUsage = nil; conversationModel = ""; conversationEffort = ""; conversationPermission = ""; turnDiffs = [:]
+        contextUsage = nil; conversationModel = ""; conversationEffort = ""; conversationPermission = ""; turnDiffs = [:]; turnTimes = [:]
         if let old = selectedID {
             drafts[old] = draft; composerDrafts[old] = composer
             recentChatMessages[old] = messages; recentChatOrder.removeAll { $0 == old }; recentChatOrder.append(old)

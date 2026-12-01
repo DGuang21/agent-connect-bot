@@ -20,6 +20,10 @@ import Foundation
         precondition(ChatFormatting.relativeTime(calendar.date(from: DateComponents(year: 2026, month: 3, day: 2))!, now: now, calendar: calendar) == "3月2日")
         precondition(ChatFormatting.relativeTime(calendar.date(from: DateComponents(year: 2025, month: 3, day: 2))!, now: now, calendar: calendar) == "2025/3/2")
         precondition(ChatFormatting.relativeTime(.distantPast, now: now, calendar: calendar) == "")
-        print("Chat formatting passed: shell wrappers stripped, relative times for minutes, today, yesterday, this year, older")
+        precondition(ChatFormatting.duration(0.82) == "820ms" && ChatFormatting.duration(18.2) == "18s" && ChatFormatting.duration(67) == "1m7s" && ChatFormatting.duration(120) == "2m" && ChatFormatting.duration(3720) == "1h2m")
+        precondition(ChatTimes.date("2026-12-01T03:06:25.880Z") != nil && ChatTimes.date("2026-12-01T03:06:25Z") != nil && ChatTimes.date("") == nil && ChatTimes.date(nil) == nil)
+        precondition(ChatTimes.date(NSNumber(value: 1795841304)) == Date(timeIntervalSince1970: 1795841304) && ChatTimes.date(NSNumber(value: 1795841304829.0)) == Date(timeIntervalSince1970: 1795841304.829))
+        precondition(ChatFormatting.stamp(calendar.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 9, minute: 5))!, now: now, calendar: calendar) == "09:05")
+        print("Chat formatting passed: shell wrappers stripped, relative times, durations, host timestamps, clock stamps")
     }
 }

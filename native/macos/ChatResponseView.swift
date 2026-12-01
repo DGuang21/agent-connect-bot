@@ -10,6 +10,8 @@ struct AgentResponseView: View {
     /// Unified diff the host reported for this turn (Codex), if any.
     var turnDiff: String? = nil
     var openChanges: () -> Void = {}
+    /// When the turn ended: the host's turn time, else the last item's end.
+    var turnTime: TurnTime? = nil
     /// Files this turn changed: the host's turn diff when present, else the edit tools' own diffs.
     private var changedFiles: [DiffFile] {
         if let turnDiff, !turnDiff.isEmpty { return DiffFile.parse(turnDiff) }
@@ -20,6 +22,7 @@ struct AgentResponseView: View {
         }
         return order.compactMap { map[$0] }
     }
+    private var finishedAt: Date? { turnTime?.ended ?? block.items.compactMap { $0.endedAt ?? $0.startedAt }.max() }
     private var replyText: String {
         block.answer.map(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
     }
@@ -38,7 +41,7 @@ struct AgentResponseView: View {
                 }
             }
             if !running, case let files = changedFiles, !files.isEmpty { TurnChangesCard(files: files, open: openChanges).padding(.top, 2) }
-            if !running, case let text = replyText, !text.isEmpty { TurnFooter(text: text).padding(.top, -4) }
+            if !running, case let text = replyText, !text.isEmpty { TurnFooter(text: text, finished: finishedAt).padding(.top, -4) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -47,11 +50,13 @@ struct AgentResponseView: View {
 private struct TurnFooter: View {
     @EnvironmentObject var model: AppModel
     let text: String
+    var finished: Date? = nil
     @State private var copied = false
     var body: some View {
         HStack(spacing: 0) {
             button(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
             button("quote.bubble", "引用到输入框") { model.reuseMessage(text, quote: true) }
+            if let finished { Text(ChatFormatting.stamp(finished)).font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint).padding(.leading, 6).help(finished.formatted(date: .complete, time: .standard)) }
         }.padding(.leading, -5)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
@@ -105,12 +110,23 @@ private struct ActivityRun: View {
         if item.type == "assistant_message" { MessageView(item: item, provider: provider, showHeader: false).equatable().chatHighlight(revealID == item.id).id(item.id) }
         else { ChatToolRecord(item: item, reveal: revealID == item.id).chatHighlight(revealID == item.id).id(item.id) }
     }
-    /// "运行了 2 条命令 · 查看了 1 个文件"; while running, "正在运行命令 · 已运行了 1 条命令".
+    /// "运行了 2 条命令 · 查看了 1 个文件 · 23s"; while running, "正在运行命令 · 已运行了 1 条命令".
     private func title(_ steps: [ChatMessage]) -> String {
         let done = Self.summary(steps.filter { !$0.running })
-        guard running else { return done }
+        guard running else { return done + (Self.span(steps).map { " · " + $0 } ?? "") }
         let now = steps.last(where: \.running)?.activityKind.progressive ?? "正在思考"
         return done == ActivityKind.thinking.summary(1) ? now : now + " · 已" + done
+    }
+    /// Wall time from the first step's start to the last step's end, as the host reported them.
+    static func span(_ steps: [ChatMessage]) -> String? {
+        let starts = steps.compactMap(\.startedAt)
+        let ends = steps.compactMap { step -> Date? in
+            if let end = step.endedAt { return end }
+            guard let start = step.startedAt, let ms = step.durationMs else { return nil }
+            return start.addingTimeInterval(ms / 1000)
+        }
+        guard let first = starts.min(), let last = ends.max(), last > first else { return nil }
+        return ChatFormatting.duration(last.timeIntervalSince(first))
     }
     static func summary(_ steps: [ChatMessage]) -> String {
         var counts: [ActivityKind: Int] = [:]

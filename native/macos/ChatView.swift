@@ -115,7 +115,8 @@ struct ChatDetail: View {
                                             .padding(.top, block.id == model.chatBlocks.first?.id ? 0 : 12)
                                     } else {
                                         AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == model.chatBlocks.last?.id, revealID: highlightedID,
-                                                          turnDiff: model.turnDiffs[block.items.first?.turnID ?? ""], openChanges: { inspectorTab = .changes; inspectorOpen = true })
+                                                          turnDiff: model.turnDiffs[block.items.first?.turnID ?? ""], openChanges: { inspectorTab = .changes; inspectorOpen = true },
+                                                          turnTime: model.turnTimes[block.items.first?.turnID ?? ""])
                                     }
                                 }.id("block/" + block.id)
                             }
@@ -248,11 +249,15 @@ struct MessageView: View, Equatable {
     private var collapsible: Bool { item.text.count > 600 || item.text.filter { $0 == "\n" }.count > 9 }
     private func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string); copied = true }
     /// Under a prompt, right-aligned: copy and edit, revealed on hover like Kimi Code.
+    /// Under a prompt, right-aligned like Kimi Code: copy and edit on hover, the send time always.
     private func messageActions(user: Bool) -> some View {
         HStack(spacing: 0) {
-            actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) }
-            actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
-        }.foregroundStyle(DS.textFaint).opacity(hovering || copied ? 1 : 0).padding(.trailing, -5)
+            Group {
+                actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) }
+                actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
+            }.opacity(hovering || copied ? 1 : 0)
+            if let sent = item.startedAt { Text(ChatFormatting.stamp(sent)).font(.system(size: 12)).monospacedDigit().padding(.leading, 4).padding(.trailing, 5).help(sent.formatted(date: .complete, time: .standard)) }
+        }.foregroundStyle(DS.textFaint).padding(.trailing, -5)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
     private func actionButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {

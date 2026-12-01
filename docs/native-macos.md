@@ -298,3 +298,9 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 - 继续最近的对话：列出当前 Agent 最近的 4 个对话，运行中的显示旋转圆环。
 - 快捷键提示改为键帽样式（`KeyCap`）。
 
+### 对话中的耗时与时间（2026-12-01）
+
+- 两个 Agent 都会返回时间：Kimi 的每一项带 `created_at`、`started_at`、`ended_at`、`duration_ms`；Codex 的回合带 `startedAt`、`completedAt`（Unix 秒）和 `durationMs`，命令、MCP 和工具调用带 `durationMs`。`codexTurn` 和 `codexItem` 把这些字段换成与 Kimi 相同的字段名；原生端由 `ChatTimes.date` 解析 ISO 字符串和秒或毫秒时间戳，按回合保存在 `turnTimes`。
+- 显示：工具行和思考行后面写「· 18s」，优先用开始到结束的实际时长，不足 1 秒的不显示。合并起来的摘要行写这一组步骤从第一步开始到最后一步结束的总时长，例如「运行了 7 条命令 · 1m51s」。用户气泡下方右侧一直显示发送时间（当天显示「11:38」，其他日期显示「11月30日 11:38」），复制和编辑按钮只在悬停时出现。每轮回复末尾，操作按钮后面显示完成时间，悬停时显示完整日期。
+- `ChatFormatting.duration` 输出 820ms、18s、1m7s、1h2m 这样的格式；`stamp` 按时区和格式缓存 DateFormatter。
+

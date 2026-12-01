@@ -75,6 +75,15 @@ struct ChatToolRecord: View {
     private var additions: Int { item.fileDiffs.reduce(0) { $0 + $1.additions } }
     private var deletions: Int { item.fileDiffs.reduce(0) { $0 + $1.deletions } }
     private var title: String { item.type == "reasoning" && item.running ? "正在思考" : item.activityTitle }
+    /// "· 18s" from the host's measured duration, else its start/end stamps.
+    /// Sub-second steps carry no number, so the timeline only calls out the ones that took time.
+    private var durationText: String? {
+        let seconds: Double
+        if let start = item.startedAt, let end = item.endedAt, end > start { seconds = end.timeIntervalSince(start) }
+        else if let ms = item.durationMs, ms > 0 { seconds = ms / 1000 }
+        else { return nil }
+        return seconds >= 1 ? ChatFormatting.duration(seconds) : nil
+    }
     private var detail: String { item.type == "reasoning" || item.activitySummary == title ? "" : item.activitySummary }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -85,6 +94,7 @@ struct ChatToolRecord: View {
                         Text(title).layoutPriority(1)
                         if !detail.isEmpty { Text(detail).truncationMode(.tail) }
                     }.lineLimit(1).foregroundStyle(hovering || expanded ? Color.primary.opacity(0.8) : DS.textMuted)
+                    if let durationText, !item.running { Text("· " + durationText).foregroundStyle(DS.textFaint).fixedSize() }
                     if additions + deletions > 0 { DiffStat(added: additions, removed: deletions) }
                     if item.running && item.type != "reasoning" { ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 12, height: 12) }
                     Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(DS.textFaint).rotationEffect(.degrees(expanded ? 90 : 0))
