@@ -38,7 +38,13 @@ export class AgentHub {
   private refreshTask?: Promise<void>;
   constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void) {}
   snapshot(): HubSnapshot {
-    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: [...this.sessions.values()].filter(s => this.devices.get(s.deviceId)?.access === 'ready' && (s.provider !== 'deepseek' || this.devices.get(s.deviceId)?.status === 'online')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
+    const visible = [...this.sessions.values()].filter(s => this.devices.get(s.deviceId)?.access === 'ready' && (s.provider !== 'deepseek' || this.devices.get(s.deviceId)?.status === 'online'));
+    // A Codex thread id is a global UUID. When this Mac is also paired as a remote
+    // host, the same thread arrives from the relay and from the local app-server;
+    // keep the local row while the local Codex is online.
+    const local = new Set(visible.filter(s => s.provider === 'codex-local' && this.devices.get(s.deviceId)?.status === 'online').map(s => s.remoteId));
+    const sessions = visible.filter(s => s.provider !== 'codex' || !local.has(s.remoteId));
+    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {

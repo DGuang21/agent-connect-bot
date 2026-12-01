@@ -67,7 +67,13 @@ struct TurnTime: Equatable { var started: Date?; var ended: Date?; var durationM
 struct AgentInteraction: Identifiable { let id: String; let kind: String; let request: [String: Any] }
 struct LoginPrompt { let provider: String; let code: String; let url: String }
 
-/// Observable state of the selected conversation (messages, status, plan, diffs, draft).
+/// The composer's live text. Only the composer observes it, so typing does not
+/// re-render the transcript that observes `ConversationState`.
+@MainActor final class DraftStore: ObservableObject {
+    @Published var text = ""
+}
+
+/// Observable state of the selected conversation (messages, status, plan, diffs).
 @MainActor final class ConversationState: ObservableObject {
     @Published var messages: [ChatMessage] = [] { didSet { chatBlocks = ChatBlock.group(messages); recountChanges() } }
     private(set) var chatBlocks: [ChatBlock] = []
@@ -87,7 +93,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     @Published var contextUsage: ContextUsage? = nil
     @Published var interactions: [AgentInteraction] = []
     @Published var connection: String = ""
-    @Published var draft: String = ""
+    let draftStore = DraftStore()
+    var draft: String { get { draftStore.text } set { if draftStore.text != newValue { draftStore.text = newValue } } }
     @Published var running: Bool = false
     @Published var hasMoreHistory: Bool = false
     @Published var olderBusy: Bool = false
@@ -153,6 +160,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var interactions: [AgentInteraction] { get { chat.interactions } set { chat.interactions = newValue } }
     var connection: String { get { chat.connection } set { chat.connection = newValue } }
     var draft: String { get { chat.draft } set { chat.draft = newValue } }
+    var draftStore: DraftStore { chat.draftStore }
     var running: Bool { get { chat.running } set { chat.running = newValue } }
     var hasMoreHistory: Bool { get { chat.hasMoreHistory } set { chat.hasMoreHistory = newValue } }
     var olderBusy: Bool { get { chat.olderBusy } set { chat.olderBusy = newValue } }

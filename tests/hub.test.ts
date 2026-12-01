@@ -138,3 +138,15 @@ test('providers without a documented newest-first order only reconcile on a comp
   await hub.loadDevice(device.id);
   assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a'], 'complete list drops b');
 });
+test('A Codex thread listed by both the relay host and the local app-server appears once', async () => {
+  let localOnline = true;
+  const local = adapter({ devices: async () => ({ devices: [{ device_id: 'localhost', alias: '本机 · Codex', status: localOnline ? 'online' : 'offline', pairing: 'paired' }] }), sessions: async () => ({ items: [session('thread-1', '2026-11-30T10:00:00Z')], has_more: false }) });
+  const remote = adapter({ sessions: async () => ({ items: [session('thread-1', '2026-11-30T10:00:00Z'), session('thread-2', '2026-11-30T09:00:00Z')], has_more: false }) });
+  const hub = new AgentHub({ codex: remote, 'codex-local': local }, () => {});
+  await hub.restore(); await hub.refresh();
+  const rows = hub.snapshot().sessions;
+  assert.deepEqual(rows.map(r => [r.provider, r.remoteId]).sort(), [['codex', 'thread-2'], ['codex-local', 'thread-1']]);
+  localOnline = false; await hub.refresh();
+  assert.ok(hub.snapshot().sessions.some(r => r.provider === 'codex' && r.remoteId === 'thread-1'));
+});
+

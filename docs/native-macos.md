@@ -331,3 +331,17 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 验证：卡片代码原样抽出，用 ImageRenderer 渲染浅色和深色各一张核对效果，因为真实审批需要 Agent 发起，不能在用户的对话里触发；在隔离的 worktree 里 128 项测试、tsc、lint 和 Swift 类型检查都通过。
 
+### 流式节奏、按块渲染、输入栏隔离与正文排版（2026-12-01）
+
+- 推送节奏：新增 `leadingThrottle`（`src/core/throttle.ts`）。一段连续更新的第一片立即发出，之后每 40 ms 最多合并发一次。中转给手机的 `RelayWorkspace` 原来固定等 80 ms，Mac 端本地的 `publishChat` 原来固定等 100 ms，现在首字都不再等待，更新频率从约每秒 10 次提高到约 25 次。
+- Markdown 按块渲染：`ProseBlock.blocks` 和 `MarkdownContent` 的解析结果按文本缓存。流式输出时以最后一个空行为界，前半段直接用缓存，只重新解析后面的尾部。每个块都是 Equatable 视图，已经写完的段落、表格和代码块不会重新渲染。新增 `tests/markdown-blocks.swift`，让一篇文档逐字符增长，检查每一步都和整篇解析的结果一致。
+- 输入栏隔离：草稿移到独立的 `DraftStore`，只有输入框观察它。打字时不再触发 `ConversationState` 发布变化，消息列表不会重新计算。
+- 选中引用：在对话里拖选文字后，鼠标附近会浮出「引用 / 复制」。点引用会把选中内容按 Markdown 引用格式插入输入框。选区通过可访问性接口读取，因为 SwiftUI 可选中的文字背后是私有类 `AppKitTextInteractionView`；代码块走 NSTextView 的 `selectedRange`。滚动、点到别处或按其他键时浮层隐藏。这里只靠事件监听，没有定时器。
+- 正文排版：仍用系统字体（SF Pro / PingFang SC），和 Kimi Code 默认一致。正文从 14 pt 调到 15 pt，行距 8.5（约 1.65 倍行高），段落间距 16，字间距 +0.1；标题为 21 / 18.5 / 16.5 pt；行内代码 13.5 pt，代码块 13 pt、行高 21，表格 13.5 pt。
+- 品牌图标暗夜模式：运行时从边缘向内做洪水填充，去掉 Codex 和 Kimi 图标外圈的白色底板，再放到深色圆角底上；结果按品牌缓存。浅色模式不变。
+- 动画：提示条的出现和消失改为只在提示条自身做动画，不再用 `withAnimation` 包住 AppModel 的改动，避免整个界面跟着重新布局。对话列表屏蔽了外部传进来的动画。骨架屏的流光改用 Core Animation（`ShimmerSweep`）。输入框旁的上下文圆环不再旋转，只显示占用比例。侧栏里运行中的圆环按媒体时钟对齐起始相位，所有圆环角度一致。
+- 去重：本机同时被配对成远程主机时，同一个 Codex thread 会从中转和本机 app-server 各来一份。thread id 是全局 UUID，所以本机在线时只保留本机那一行（`AgentHub.snapshot`），并补了测试。
+- 额度弹层：改成每个账号一张卡片，包含 Agent 标识、套餐、最紧的那个额度窗口、渐变进度条和重置时间。
+
+验证：132 项 TypeScript 测试、tsc、lint、Swift 类型检查，以及 8 项 Swift 单元测试全部通过；深色模式下实机截图检查了侧栏图标和正文排版；空闲时 CPU 为 1.2–2%。
+

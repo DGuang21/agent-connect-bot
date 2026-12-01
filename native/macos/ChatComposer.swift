@@ -11,6 +11,8 @@ private struct ComposerCommand: Identifiable {
 struct ComposerView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject private var chat: ConversationState
+    /// The only observer of the draft: keystrokes re-render the composer, not the transcript.
+    @ObservedObject var draftStore: DraftStore
     var showHistory: () -> Void = {}
     var previousQuestion: () -> Void = {}
     var nextQuestion: () -> Void = {}
@@ -96,7 +98,7 @@ struct ComposerView: View {
                 ComposerSelections()
                 ZStack(alignment: .topLeading) {
                     if model.draft.isEmpty { Text(placeholder).font(DS.Font.reading).foregroundStyle(DS.textFaint).lineLimit(1).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
-                    NativeMessageEditor(text: $model.draft, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
+                    NativeMessageEditor(text: $draftStore.text, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
                         .frame(height: editorHeight).accessibilityLabel("消息")
                 }.padding(.horizontal, 4)
                 HStack(spacing: 6) {

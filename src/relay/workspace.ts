@@ -1,6 +1,7 @@
 import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent, type SendOptions } from '../core/agent';
 import type { AgentHub, HubSnapshot } from '../core/hub';
 import { emptyConversation, reduceFrame, type Conversation, type Frame } from '../core/kimi';
+import { leadingThrottle } from '../core/throttle';
 
 type Shared = { conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
 // A desktop tab and several phones can read the same conversation. Subscribe
@@ -49,11 +50,11 @@ export function shareConversations<T extends ChatAgent>(client: T): T {
 export type WorkspaceMethod = 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
-type Reader = { capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; generation: number; busy: Set<string> };
+type Reader = { capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string> };
 export class RelayWorkspace {
   private readers = new Map<string, Reader>();
   constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge) {}
-  join(peer: string) { this.leave(peer); this.readers.set(peer, { capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), generation: 0, busy: new Set() }); this.event(peer, 'snapshot', this.hub.snapshot()); }
+  join(peer: string) { this.leave(peer); this.readers.set(peer, { capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set() }); this.event(peer, 'snapshot', this.hub.snapshot()); }
   leave(peer: string) { const r = this.readers.get(peer); this.readers.delete(peer); if (r) { r.generation++; clearTimeout(r.timer); r.stop?.(); } }
   snapshot(snapshot: HubSnapshot) {
     for (const [peer, r] of this.readers) {
@@ -72,7 +73,7 @@ export class RelayWorkspace {
     const s = this.hub.session(key), d = this.hub.device(s.deviceId);
     if (d.access !== 'ready') throw new Error('请先在 Mac 完成这台主机的配对');
     if (d.status !== 'online') { r.status = '设备离线，等待恢复连接'; this.publish(peer, r); return; }
-    const update = () => { if (!r.timer) r.timer = setTimeout(() => { r.timer = undefined; if (this.readers.get(peer) === r && r.generation === generation) this.publish(peer, r); }, 80); };
+    const update = leadingThrottle(() => { if (this.readers.get(peer) === r && r.generation === generation) this.publish(peer, r); }, 40, Date.now, r);
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
     void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (r.generation === generation) { r.capabilities = capabilities; update(); } }).catch(error => { if (r.generation === generation) { r.capabilities = { ...noCapabilities(), note: error.message }; update(); } });

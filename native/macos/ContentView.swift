@@ -10,23 +10,32 @@ extension Color {
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
-    static let images: [String: NSImage] = {
-        let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico"]
-        return assets.compactMapValues { name in Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) }.map(trimmed) }
-    }()
+    private static let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico"]
+    private static func load(_ name: String) -> NSImage? { Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) } }
+    static let images: [String: NSImage] = assets.compactMapValues { name in load(name).map { trimmed($0) ?? $0 } }
+    /// Dark-appearance variants of the marks that ship on a white app-icon plate
+    /// (Kimi, Codex): the plate is cut away so the mark does not sit on a dark
+    /// sidebar like a bright sticker, and `AgentMark` draws it on a faint tile.
+    /// Built once, on first dark use. Marks without a plate are absent and reuse
+    /// their light image.
+    static let darkImages: [String: NSImage] = assets.compactMapValues { name in load(name).flatMap { trimmed($0, removingPlate: true) } }
     /// Brand files ship with very different padding: Kimi's and Codex's marks sit
     /// on a white app-icon plate, Claude's star fills the canvas. Crop to the
     /// coloured artwork (ignoring transparent and near-white plate pixels) so one
     /// point size reads as one optical size. Marks whose artwork itself is mostly
-    /// white or black line art (Hermes) keep their full square.
-    private static func trimmed(_ image: NSImage) -> NSImage {
+    /// white or black line art (Hermes) keep their full square; for those, and
+    /// whenever cropping fails, the result is nil.
+    ///
+    /// With `removingPlate`, the white plate itself is made transparent first;
+    /// marks that have no opaque white plate return nil.
+    private static func trimmed(_ image: NSImage, removingPlate: Bool = false) -> NSImage? {
         let side = 256
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return image }
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
         NSGraphicsContext.restoreGraphicsState()
-        guard let data = rep.bitmapData else { return image }
+        guard let data = rep.bitmapData else { return nil }
         // First pass: is this a coloured mark, or monochrome line art (Hermes)?
         var coloured = 0, visible = 0
         func pixel(_ x: Int, _ y: Int) -> (alpha: Double, spread: Double, low: Double) {
@@ -37,13 +46,54 @@ extension Color {
         }
         for y in 0..<side { for x in 0..<side { let p = pixel(x, y); if p.alpha > 0.35 { visible += 1; if p.spread > 0.15 { coloured += 1 } } } }
         // Monochrome illustrations use white as artwork, not padding.
-        guard visible > 0, Double(coloured) / Double(visible) > 0.08 else { return image }
+        guard visible > 0, Double(coloured) / Double(visible) > 0.08 else { return nil }
+        if removingPlate {
+            // Flood from the canvas edge through transparent and near-white pixels: that is the
+            // plate and its margin. White strokes enclosed by the artwork (eyes, prompts) stay.
+            func plate(_ p: (alpha: Double, spread: Double, low: Double)) -> Bool { p.alpha < 0.35 || (p.low > 0.72 && p.spread < 0.2) }
+            var cleared = [Bool](repeating: false, count: side * side), stack: [Int] = [], plateArea = 0
+            for i in 0..<side { stack += [i, (side - 1) * side + i, i * side, i * side + side - 1] }
+            while let index = stack.popLast() {
+                guard !cleared[index] else { continue }
+                let x = index % side, y = index / side, p = pixel(x, y)
+                guard plate(p) else { continue }
+                cleared[index] = true
+                if p.alpha >= 0.35 { plateArea += 1 }
+                if x > 0 { stack.append(index - 1) }
+                if x < side - 1 { stack.append(index + 1) }
+                if y > 0 { stack.append(index - side) }
+                if y < side - 1 { stack.append(index + side) }
+            }
+            guard plateArea > side * side / 10 else { return nil }
+            // The artwork's rim is anti-aliased against the white plate: within two pixels of it,
+            // light pixels have their white unmixed (colour to alpha) so no pale fringe remains.
+            var near = cleared
+            for _ in 0..<2 {
+                let previous = near
+                for y in 1..<(side - 1) { for x in 1..<(side - 1) where !previous[y * side + x] {
+                    let index = y * side + x
+                    if previous[index - 1] || previous[index + 1] || previous[index - side] || previous[index + side] { near[index] = true }
+                } }
+            }
+            for y in 0..<side { for x in 0..<side {
+                let index = y * side + x, offset = y * rep.bytesPerRow + x * 4
+                if cleared[index] { for k in 0..<4 { data[offset + k] = 0 }; continue }
+                let p = pixel(x, y)
+                guard near[index], p.alpha > 0, p.low > 0.4 else { continue }
+                let keep = max(1 - p.low, 0.01)
+                for k in 0..<3 {
+                    let colour = Double(data[offset + k]) / 255 / p.alpha
+                    data[offset + k] = UInt8(max(0, min(1, (colour - (1 - keep)) / keep)) * keep * p.alpha * 255)
+                }
+                data[offset + 3] = UInt8(keep * p.alpha * 255)
+            } }
+        }
         // Second pass: bound the saturated artwork only, so white plates and their grey shadows fall away.
         var minX = side, minY = side, maxX = -1, maxY = -1
         for y in 0..<side { for x in 0..<side { let p = pixel(x, y); if p.alpha > 0.35 && p.spread > 0.15 { minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y) } } }
-        guard maxX >= minX, maxY >= minY else { return image }
+        guard maxX >= minX, maxY >= minY else { return nil }
         let width = maxX - minX + 1, height = maxY - minY + 1, edge = max(width, height) + 4
-        guard edge < side - 8 else { return image }
+        guard edge < side - 8 else { return nil }
         let cx = minX + width / 2, cy = minY + height / 2
         let crop = NSRect(x: cx - edge / 2, y: cy - edge / 2, width: edge, height: edge)
         let output = NSImage(size: NSSize(width: edge, height: edge))
@@ -53,20 +103,29 @@ extension Color {
         output.unlockFocus()
         return output
     }
+    /// Menus draw in their own appearance, so the variant is chosen at draw time.
     static func menuImage(_ provider: String, size: CGFloat = 16) -> NSImage? {
-        guard let source = images[AppModel.brand(provider)] else { return nil }
-        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in source.draw(in: rect); return true }
+        let brand = AppModel.brand(provider)
+        guard let light = images[brand] else { return nil }
+        let dark = darkImages[brand] ?? light
+        return NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            (NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light).draw(in: rect); return true
+        }
     }
 }
 struct AgentMark: View {
     let provider: String
     var size: CGFloat = 26
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        let brand = AppModel.brand(provider)
+        let brand = AppModel.brand(provider), tile = RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
         Group {
-            if let image = BrandIcons.images[brand] { Image(nsImage: image).resizable().interpolation(.high).scaledToFit() }
+            if colorScheme == .dark, let image = BrandIcons.darkImages[brand] {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit().padding(size * 0.08)
+                    .background(Color.white.opacity(0.08), in: tile).overlay(tile.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
+            } else if let image = BrandIcons.images[brand] { Image(nsImage: image).resizable().interpolation(.high).scaledToFit() }
             else { Image(systemName: brand == "assistant" ? "sparkles" : "cpu").resizable().scaledToFit().padding(size * 0.16).foregroundStyle(Color.agentAccent) }
-        }.frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)).accessibilityLabel(brand)
+        }.frame(width: size, height: size).clipShape(tile).accessibilityLabel(brand)
     }
 }
 struct CountBadge: View {
@@ -150,22 +209,25 @@ struct ContentView: View {
         }
         .onChange(of: model.artifact?.id) { _, new in if new == nil { model.artifactExpanded = false } }
         // Informational notices fade on their own; errors stay until dismissed.
-        .task(id: model.managementNotice) { guard let notice = model.managementNotice else { return }; try? await Task.sleep(for: .seconds(6)); if model.managementNotice == notice { withAnimation(.easeOut(duration: 0.2)) { model.managementNotice = nil } } }
+        .task(id: model.managementNotice) { guard let notice = model.managementNotice else { return }; try? await Task.sleep(for: .seconds(6)); if model.managementNotice == notice { model.managementNotice = nil } }
         // Errors and notices float as a toast under the headers instead of a full-width bar.
+        // The fade is scoped to the toast: animating the model change itself would run every
+        // view observing the model, including the conversation list, through the animation.
         .overlay(alignment: .top) {
-            if let message = model.error ?? model.managementNotice {
+            let message = model.error ?? model.managementNotice
+            ZStack { if let message {
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Image(systemName: model.error != nil ? "exclamationmark.circle.fill" : "checkmark.circle.fill").foregroundStyle(model.error != nil ? Color.orange : Color.green)
                     Text(message).font(.system(size: 12)).lineLimit(3).textSelection(.enabled)
-                    Button { withAnimation(.easeOut(duration: 0.15)) { model.error = nil; model.managementNotice = nil } } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 18, height: 18) }
+                    Button { model.error = nil; model.managementNotice = nil } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary).frame(width: 18, height: 18) }
                         .buttonStyle(.plain).accessibilityLabel("关闭提示")
                 }.padding(.leading, 14).padding(.trailing, 8).padding(.vertical, 9).frame(maxWidth: 520, alignment: .leading)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(DS.hairline))
                     .shadow(color: .black.opacity(0.12), radius: 14, y: 4)
                     .padding(.top, DS.headerHeight + 10)
-
-            }
+                    .transition(.opacity.combined(with: .offset(y: -6)))
+            } }.animation(.easeOut(duration: 0.16), value: message)
         }
         .alert(model.pendingConversationAction?.action == "rename" ? "重命名对话" : "删除这个对话？", isPresented: Binding(get: { model.pendingConversationAction != nil }, set: { if !$0 { model.pendingConversationAction = nil } })) {
             if model.pendingConversationAction?.action == "rename" {
@@ -386,6 +448,10 @@ struct ConversationList: View {
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
                         }.padding(.horizontal, 8).padding(.bottom, 16)
+                            // Refreshes, pins and status changes land without animation: an animated
+                            // transaction arriving from elsewhere would otherwise animate the layout
+                            // of every loaded row. Row-level `.animation(_:value:)` still applies.
+                            .transaction { $0.animation = nil }
                     }.scrollIndicators(.automatic).focusable().focused($listFocused).focusEffectDisabled()
                         .onMoveCommand { direction in
                             let items = groups.flatMap(\.items)

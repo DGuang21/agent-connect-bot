@@ -11,7 +11,18 @@ enum DS {
         static let body = SwiftUI.Font.system(size: 13)
         static let title = SwiftUI.Font.system(size: 14, weight: .semibold)
         static let mono = SwiftUI.Font.system(size: 11.5, design: .monospaced)
-        static let reading = SwiftUI.Font.system(size: 14)
+        /// Transcript prose: system face (SF Pro Text, PingFang SC for Chinese), as Kimi Code uses.
+        static let reading = SwiftUI.Font.system(size: Reading.size)
+    }
+    /// Transcript typography: 15 pt body with roughly 1.65× line height, room between
+    /// paragraphs, inline code a step smaller so it sits on the same baseline.
+    enum Reading {
+        static let size: CGFloat = 15
+        static let lineSpacing: CGFloat = 8.5
+        static let paragraph: CGFloat = 16
+        static let listItem: CGFloat = 8
+        static let code: CGFloat = 13.5
+        static let tracking: CGFloat = 0.1
     }
     /// One size for every navigation control so brand marks and SF Symbols share a grid.
     /// Brand marks are trimmed to their visible pixels, so `mark` is their real
@@ -296,6 +307,11 @@ struct SpinningRing: NSViewRepresentable {
                     let spin = CABasicAnimation(keyPath: "transform.rotation.z")
                     spin.fromValue = -Double.pi / 2; spin.toValue = 1.5 * Double.pi
                     spin.duration = period; spin.repeatCount = .infinity; spin.isRemovedOnCompletion = false
+                    // Every ring shares one phase: start on the last whole period of the media clock,
+                    // so rings added at different moments still point the same way.
+                    let now = CACurrentMediaTime()
+                    spin.beginTime = arc.convertTime(now - now.truncatingRemainder(dividingBy: period), from: nil)
+                    spin.fillMode = .backwards
                     arc.add(spin, forKey: "spin")
                 } else { arc.removeAnimation(forKey: "spin") }
             }

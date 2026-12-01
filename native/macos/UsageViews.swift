@@ -36,7 +36,7 @@ struct ContextIndicator: View {
     @State private var hovering = false
     var body: some View {
         Button { details.toggle() } label: {
-            SpinningRing(size: 16, lineWidth: 2.5, fraction: working ? nil : usage?.fraction ?? 0, spinning: working, color: NSColor((usage?.fraction ?? 0) > 0.85 ? Color.orange : Color.agentAccent))
+            SpinningRing(size: 16, lineWidth: 2.5, fraction: usage?.fraction ?? 0, spinning: false, color: NSColor((usage?.fraction ?? 0) > 0.85 ? Color.orange : Color.agentAccent))
                 .frame(width: 16, height: 16).padding(5)
                 .background(details ? Color.agentAccent.opacity(0.12) : hovering ? Color.primary.opacity(0.06) : .clear, in: Circle())
                 .contentShape(Circle())
@@ -72,25 +72,35 @@ struct SidebarQuotaView: View {
         }.buttonStyle(QuietButtonStyle(bare: compact)).accessibilityLabel("额度，点击加载设备额度").help("点击后获取设备额度")
             .popover(isPresented: $expanded, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack { Text("设备额度").font(.system(size: 13, weight: .semibold)); Spacer(); Button { model.refreshQuotas() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.plain).foregroundStyle(.secondary).disabled(model.loadingQuotas).help("刷新额度") }.padding(16)
-                    Divider()
-                    if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取额度，补全远程设备…").font(.system(size: 11)).foregroundStyle(.secondary) }.padding(16) }
-                    if let error = model.quotaError { Text(error).font(.caption).foregroundStyle(.orange).padding(16) }
+                    HStack(spacing: 8) {
+                        Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 24, height: 24).background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 7))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("设备额度").font(.system(size: 13, weight: .semibold))
+                            Text(model.loadingQuotas ? "正在读取…" : "\(model.quotas.count) 个账号").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        HeaderIconButton(symbol: "arrow.clockwise", title: "刷新额度") { model.refreshQuotas() }.disabled(model.loadingQuotas)
+                    }.padding(.horizontal, 14).padding(.vertical, 12)
+                    Rectangle().fill(DS.hairline).frame(height: 1)
+                    if let error = model.quotaError { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 11.5)).foregroundStyle(.orange).padding(.horizontal, 14).padding(.top, 10) }
                     ScrollView {
-                        VStack(spacing: 18) {
-                            if model.quotas.isEmpty && !model.loadingQuotas { Text("接入设备后显示额度").foregroundStyle(.secondary).font(.callout).padding(.vertical, 15) }
-                            ForEach(model.quotas) { row in
-                                VStack(alignment: .leading, spacing: 7) {
-                                    HStack(spacing: 8) { AgentMark(provider: row.provider, size: 19); Text(row.deviceName.replacingOccurrences(of: "本机 · ", with: "")).font(.system(size: 12, weight: .medium)).lineLimit(1); Spacer(minLength: 5); if row.status == "loading" { ProgressView().controlSize(.mini) }; Text(row.summary).font(.system(size: 11)).monospacedDigit() }
-                                    if let lowest = row.lowest { ProgressView(value: lowest.remainingPercent, total: 100).tint(lowest.remainingPercent < 15 ? .orange : .agentAccent); Text(lowest.label).font(.system(size: 10)).foregroundStyle(.tertiary) }
-                                    if row.status == "error" { Text("暂未更新 · 可查看上次数据").font(.caption2).foregroundStyle(.orange) }
-                                }
+                        VStack(spacing: 6) {
+                            if model.quotas.isEmpty {
+                                VStack(spacing: 8) {
+                                    if model.loadingQuotas { ProgressView().controlSize(.small) } else { Image(systemName: "gauge.with.dots.needle.0percent").font(.system(size: 20)).foregroundStyle(.tertiary) }
+                                    Text(model.loadingQuotas ? "正在读取额度，补全远程设备…" : "接入设备后显示额度").font(.system(size: 12)).foregroundStyle(.secondary)
+                                }.frame(maxWidth: .infinity).padding(.vertical, 26)
                             }
-                        }.padding(16)
-                    }.frame(maxHeight: 340)
-                    Divider()
-                    Button { expanded = false; model.settingsTab = "quota"; model.connectionsPresented = true } label: { HStack { Text("额度详情与重置时间"); Spacer(); Image(systemName: "arrow.up.right") }.font(.system(size: 12)).foregroundStyle(.secondary).padding(16).contentShape(Rectangle()) }.buttonStyle(.plain)
-                }.frame(width: 300)
+                            ForEach(model.quotas) { row in QuotaPopoverRow(row: row) }
+                        }.padding(10)
+                    }.frame(maxHeight: 360)
+                    Rectangle().fill(DS.hairline).frame(height: 1)
+                    Button { expanded = false; model.settingsTab = "quota"; model.connectionsPresented = true } label: {
+                        HStack { Text("额度详情与重置时间"); Spacer(); Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 14).frame(height: 38).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }.frame(width: 312).background(DS.panel)
                 }
     }
 }
@@ -143,3 +153,36 @@ struct QuotaSettingsView: View {
     }
     static func date(_ text: String) -> Date? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: text) ?? ISO8601DateFormatter().date(from: text) }
 }
+
+/// One account in the rail's quota popover: mark, device, remaining share and a meter for the tightest window.
+private struct QuotaPopoverRow: View {
+    @EnvironmentObject var model: AppModel
+    let row: DeviceQuota
+    private var tint: Color { (row.lowest?.remainingPercent ?? 100) < 15 ? .orange : .agentAccent }
+    private var offline: Bool { !model.devices.contains { $0.id == row.id && $0.online } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 9) {
+                AgentMark(provider: row.provider, size: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.deviceName.replacingOccurrences(of: "本机 · ", with: "")).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    Text(model.agentName(row.provider) + (row.plan.map { " · " + $0 } ?? "") + (offline ? " · 离线" : "")).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if row.status == "loading" { ProgressView().controlSize(.mini) }
+                else { Text(row.summary).font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(row.lowest == nil ? Color.secondary : tint) }
+            }
+            if let lowest = row.lowest {
+                MeterBar(value: lowest.remainingPercent / 100, tint: tint)
+                HStack {
+                    Text(lowest.label).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    Spacer()
+                    if let reset = lowest.resetsAt.flatMap(QuotaSettingsView.date) { Text("重置 " + ChatFormatting.stamp(reset)).font(.system(size: 10.5)).foregroundStyle(.tertiary) }
+                }
+            }
+            if row.status == "error" { Label("暂未更新 · 显示上次数据", systemImage: "exclamationmark.circle").font(.system(size: 10.5)).foregroundStyle(.orange) }
+        }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.05)))
+    }
+}
+

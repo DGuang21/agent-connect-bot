@@ -1,21 +1,14 @@
 import SwiftUI
+import AppKit
 
 /// Placeholder transcript shown while a conversation's first page loads.
 struct ChatSkeleton: View {
-    @State private var sweep = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         content
-        .overlay {
-            GeometryReader { proxy in
-                LinearGradient(colors: [.clear, Color.primary.opacity(0.06), .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: proxy.size.width * 0.45)
-                    .offset(x: sweep ? proxy.size.width : -proxy.size.width * 0.45)
-            }.mask { content }.allowsHitTesting(false)
-        }
-        .onAppear { guard !reduceMotion else { return }; withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) { sweep = true } }
-        .accessibilityElement(children: .ignore).accessibilityLabel("正在加载对话")
-        .padding(.vertical, 12)
+            .overlay { if !reduceMotion { ShimmerSweep().mask { content }.allowsHitTesting(false) } }
+            .accessibilityElement(children: .ignore).accessibilityLabel("正在加载对话")
+            .padding(.vertical, 12)
     }
     /// The same shapes, used as the mask for the moving highlight.
     private var content: some View {
@@ -40,3 +33,43 @@ struct ChatSkeleton: View {
         RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.primary.opacity(0.07)).frame(width: width, height: height).frame(maxWidth: width == nil ? .infinity : nil, alignment: .leading)
     }
 }
+
+/// Moving highlight drawn by Core Animation: the window server runs the sweep,
+/// so the skeleton does not re-evaluate SwiftUI on every frame.
+private struct ShimmerSweep: NSViewRepresentable {
+    func makeNSView(context: Context) -> SweepView { SweepView() }
+    func updateNSView(_ view: SweepView, context: Context) {}
+    final class SweepView: NSView {
+        private let band = CAGradientLayer()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            band.startPoint = CGPoint(x: 0, y: 0.5); band.endPoint = CGPoint(x: 1, y: 0.5)
+            layer?.addSublayer(band)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+        override func layout() {
+            super.layout()
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            band.frame = CGRect(x: 0, y: 0, width: max(1, bounds.width * 0.45), height: bounds.height)
+            CATransaction.commit()
+            restart()
+        }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); colors() }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); colors(); restart() }
+        private func colors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let tint = NSColor.labelColor.withAlphaComponent(0.06).cgColor, clear = NSColor.labelColor.withAlphaComponent(0).cgColor
+                band.colors = [clear, tint, clear]
+            }
+        }
+        private func restart() {
+            guard window != nil, bounds.width > 0 else { band.removeAllAnimations(); return }
+            let sweep = CABasicAnimation(keyPath: "position.x")
+            sweep.fromValue = -band.bounds.width / 2; sweep.toValue = bounds.width + band.bounds.width / 2
+            sweep.duration = 1.4; sweep.repeatCount = .infinity; sweep.isRemovedOnCompletion = false
+            band.add(sweep, forKey: "sweep")
+        }
+    }
+}
+

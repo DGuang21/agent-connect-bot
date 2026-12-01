@@ -40,10 +40,10 @@ enum ChatCodeHighlight {
     static func render(_ text: String, language: String) -> NSAttributedString {
         let key = (language + "\n" + text) as NSString
         if let found = cache.object(forKey: key) { return found }
-        let paragraph = NSMutableParagraphStyle(); paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
+        let paragraph = NSMutableParagraphStyle(); paragraph.minimumLineHeight = 21; paragraph.maximumLineHeight = 21
         // AppKit's 12 default tab stops run out near 336pt and force a wrap; tabs here are 4 columns forever.
-        paragraph.tabStops = []; paragraph.defaultTabInterval = 4 * ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)]).width
-        let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+        paragraph.tabStops = []; paragraph.defaultTabInterval = 4 * ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)]).width
+        let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
         if !["text", "txt", "log"].contains(language) {
             let rules: [(String, NSColor)] = [
                 (#"\b(?:let|var|const|func|function|return|import|from|class|struct|if|else|async|await|export|def|for|in|try|catch|throw|throws|public|private|true|false|null|nil|None|True|False)\b"#, .systemPurple),
@@ -119,7 +119,7 @@ struct ChatToolRecord: View {
                                 }.buttonStyle(QuietButtonStyle()).help(copied ? "已复制" : "复制").accessibilityLabel("复制")
                             }.padding(.leading, 8).padding(.trailing, 6).frame(height: 34)
                             if content.isEmpty { Text(item.running ? "等待工具返回…" : "没有文本输出").font(.system(size: 12)).foregroundStyle(DS.textFaint).padding(.horizontal, 14).padding(.bottom, 12) }
-                            else { ChatCodeView(text: String(content.prefix(48000)), language: tab == "input" ? "json" : "log", label: tab == "input" ? "工具输入" : "工具结果").frame(height: min(280, max(30, CGFloat(content.prefix(48000).filter { $0 == "\n" }.count + 1) * 20 + 10))).padding(.bottom, 8) }
+                            else { ChatCodeView(text: String(content.prefix(48000)), language: tab == "input" ? "json" : "log", label: tab == "input" ? "工具输入" : "工具结果").frame(height: min(280, max(30, CGFloat(content.prefix(48000).filter { $0 == "\n" }.count + 1) * 21 + 10))).padding(.bottom, 8) }
                             if content.count > 48000 { Text("显示前 48,000 字符 · 复制可获取完整内容").font(.system(size: 11)).foregroundStyle(DS.textFaint).padding(.horizontal, 14).padding(.bottom, 10) }
                         }.background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.strongLine, lineWidth: 0.5))

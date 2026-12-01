@@ -131,6 +131,7 @@ struct ChatDetail: View {
                     // transcript's offset, which can land past the end of a shorter one (blank chat).
                     .id(selected.id)
                     .scrollIndicators(.hidden)
+                    .transcriptSelection { model.reuseMessage($0, quote: true) }
                     // Bottom anchoring applies to the initial offset only. Anchoring size changes
                     // too makes the lazy stack lay out backwards from its end on every pass; rows at
                     // the viewport edge then flip between estimated and measured heights and the
@@ -159,7 +160,7 @@ struct ChatDetail: View {
                     }
                     .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
-                ComposerView(showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environmentObject(model).environmentObject(model.chat)
+                ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environmentObject(model).environmentObject(model.chat)
             }.background(Color.workspaceCanvas)
             // A plain trailing column. SwiftUI's `.inspector` re-entered the split view
             // controller's layout on every frame, which kept an idle chat at ~30% CPU.
@@ -211,7 +212,7 @@ struct MessageView: View, Equatable {
                                 }
                             }
                         }
-                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(5).foregroundStyle(Color.primary.opacity(0.9))
+                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(DS.Reading.lineSpacing - 1.5).tracking(DS.Reading.tracking).foregroundStyle(Color.primary.opacity(0.9))
                             .lineLimit(collapsible && !expanded ? 7 : nil).fixedSize(horizontal: false, vertical: true)
                     }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, collapsible && !expanded ? 44 : 10)
                         // Long prompts fold like Kimi Code: the last lines fade out above a centred 展开 capsule.
@@ -232,13 +233,13 @@ struct MessageView: View, Equatable {
                         .frame(maxWidth: 600, alignment: .trailing)
                 }
                 messageActions(user: true)
-            }.onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
+            }.onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) }; TranscriptSelectionMenuItem() }
         } else if item.type == "assistant_message" {
             VStack(alignment: .leading, spacing: 10) {
                 if showHeader { HStack(spacing: 8) { AgentMark(provider: provider, size: 20); Text(agentDisplayName(provider)).font(.system(size: 13, weight: .semibold)) } }
                 MarkdownContent(text: item.text, fileCards: item.artifacts).foregroundStyle(Color.primary.opacity(0.9))
                 if !item.artifacts.isEmpty { ArtifactList(references: item.artifacts) }
-            }.frame(maxWidth: .infinity, alignment: .leading).contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) } }
+            }.frame(maxWidth: .infinity, alignment: .leading).contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) }; TranscriptSelectionMenuItem() }
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 ChatToolRecord(item: item)
@@ -271,25 +272,41 @@ struct MarkdownContent: View {
     let text: String
     var fileCards: [ArtifactReference] = []
     var body: some View {
-        let parts = ChatMarkdownBlock.parse(text)
+        let parts = Self.parts(text)
         VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                switch part {
-                case let .code(language, text, complete): CodeBlock(part: language + "\n" + text, complete: complete)
-                case let .prose(text): if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { MarkdownProse(text: prose(text)).equatable() }
-                }
+            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                Part(part: part, fileCards: fileCards).equatable()
             }
         }.environment(\.openURL, OpenURLAction { url in
             if url.isFileURL || url.scheme == nil || url.scheme == "sandbox" { let path = url.isFileURL ? url.path : url.absoluteString; model.previewFile(.init(path: path, title: URL(fileURLWithPath: path).lastPathComponent)); return .handled }
             return .systemAction
         })
     }
-    private func prose(_ part: String) -> String {
-        // Standalone file links already have a native card directly below the reply.
-        part.components(separatedBy: "\n").filter { line in
-            let value = line.trimmingCharacters(in: .whitespaces)
-            return !fileCards.contains { value == "[\($0.title)](\($0.path))" || value == "[\($0.title)](<\($0.path)>)" }
-        }.joined(separator: "\n")
+    private static let cache: NSCache<NSString, MarkdownParseBox<[ChatMarkdownBlock]>> = { let c = NSCache<NSString, MarkdownParseBox<[ChatMarkdownBlock]>>(); c.countLimit = 256; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+    // Whitespace-only prose renders nothing, so it is dropped with the cached parse.
+    private static func parts(_ text: String) -> [ChatMarkdownBlock] {
+        if let found = cache.object(forKey: text as NSString) { return found.value }
+        let parts = ChatMarkdownBlock.parse(text).filter { if case let .prose(value) = $0 { return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }; return true }
+        if text.utf8.count < 1 << 20 { cache.setObject(MarkdownParseBox(parts), forKey: text as NSString, cost: max(128, text.utf8.count * 2)) }
+        return parts
+    }
+    // Finished code blocks and paragraphs compare equal while the reply streams, so only the tail re-renders.
+    private struct Part: View, Equatable {
+        let part: ChatMarkdownBlock
+        let fileCards: [ArtifactReference]
+        var body: some View {
+            switch part {
+            case let .code(language, text, complete): CodeBlock(part: language + "\n" + text, complete: complete)
+            case let .prose(text): MarkdownProse(text: prose(text)).equatable()
+            }
+        }
+        private func prose(_ part: String) -> String {
+            // Standalone file links already have a native card directly below the reply.
+            part.components(separatedBy: "\n").filter { line in
+                let value = line.trimmingCharacters(in: .whitespaces)
+                return !fileCards.contains { value == "[\($0.title)](\($0.path))" || value == "[\($0.title)](<\($0.path)>)" }
+            }.joined(separator: "\n")
+        }
     }
 }
 struct CodeBlock: View {
@@ -317,7 +334,7 @@ struct CodeBlock: View {
                 if complete { codeButton("arrow.up.right.square", "在侧栏预览") { model.previewCode(code, language: language) } }
                 codeButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制代码") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(code, forType: .string); copied = true }
             }.padding(.leading, 16).padding(.trailing, 8).frame(height: 40)
-            ChatCodeView(text: String(code.prefix(100000)), language: language, wrap: wrap).frame(height: min(expanded ? 560 : 300, max(34, CGFloat(lines) * 20 + 10)))
+            ChatCodeView(text: String(code.prefix(100000)), language: language, wrap: wrap).frame(height: min(expanded ? 560 : 300, max(34, CGFloat(lines) * 21 + 10)))
                 .padding(.leading, 3).padding(.bottom, 8)
             if lines > 14 {
                 Button { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } } label: {

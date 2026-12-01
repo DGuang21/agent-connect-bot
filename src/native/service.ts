@@ -20,6 +20,7 @@ import { RelayHost } from '../relay/host';
 import { RequestMeter } from '../core/request-governor';
 import { relayServer } from '../relay/protocol';
 import { RelayWorkspace, shareConversations } from '../relay/workspace';
+import { leadingThrottle, type ThrottleState } from '../core/throttle';
 
 // Counts outgoing HTTP per host and minute; a burst over the limit is reported once.
 const requestMeter = new RequestMeter(120, (host, count) => emit('fatal', { message: `检测到对 ${host} 的请求过于频繁（每分钟 ${count} 次），请检查连接状态` }));
@@ -60,7 +61,8 @@ for (const provider of ['codex', 'codex-local'] as const) {
     if (records.length) emit('usageRecords', { records });
   };
 }
-let preferences: any = {}, chatKey = '', chatTimer: ReturnType<typeof setTimeout> | undefined;
+let preferences: any = {}, chatKey = '';
+const chatThrottle: ThrottleState = { last: 0 }, pushChat = leadingThrottle(publishChat, 40, Date.now, chatThrottle);
 let cacheTimer: ReturnType<typeof setTimeout> | undefined, pendingSummary: HubSnapshot | undefined, summarySavedAt = 0, refreshTimer: ReturnType<typeof setInterval>;
 let warming = false, warmingEnabled = false, recentTimer: ReturnType<typeof setTimeout>;
 let selectedCache: { key: string; value: CachedConversation } | undefined;
@@ -97,7 +99,7 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
   if (frame?.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) hub.remove(entry.key); else hub.upsert(hub.device(hub.session(entry.key).deviceId), frame.session); }
   if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
-  if (entry.key === chatKey && !chatTimer) chatTimer = setTimeout(publishChat, 100);
+  if (entry.key === chatKey) pushChat();
 }, 32);
 const nativeSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', snapshot));
 const hub = new AgentHub(clients, snapshot => {
@@ -152,7 +154,7 @@ async function warmRecent() {
   }
 }
 function publishChat() {
-  clearTimeout(chatTimer); chatTimer = undefined;
+  clearTimeout(chatThrottle.timer); chatThrottle.timer = undefined; chatThrottle.last = Date.now();
   const entry = pool.get(chatKey);
   const cached = selectedCache?.key === chatKey ? selectedCache.value : undefined;
   const conversation = entry?.loaded || entry?.conversation.turns.length ? entry.conversation : cached?.conversation || emptyConversation();

@@ -4,49 +4,57 @@ import SwiftUI
 struct MarkdownProse: View, Equatable {
     let text: String
     var body: some View {
-        let blocks = ProseBlock.parse(text)
+        let blocks = ProseBlock.blocks(text)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                ProseBlockView(block: block, top: index == 0 ? 0 : Self.spacing(before: block, after: blocks[index - 1])).equatable()
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+// Completed blocks compare equal while a reply streams, so SwiftUI only re-renders the growing tail.
+private struct ProseBlockView: View, Equatable {
+    let block: ProseBlock
+    let top: CGFloat
+    var body: some View {
                 Group {
                     switch block {
                     case let .heading(level, text):
-                        InlineProse(text: text).font(.system(size: level == 1 ? 20 : level == 2 ? 18 : 16, weight: .semibold)).lineSpacing(3)
+                        InlineProse(text: text).font(.system(size: level == 1 ? 21 : level == 2 ? 18.5 : 16.5, weight: .semibold)).lineSpacing(4)
                     case let .paragraph(text):
-                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(5)
+                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(DS.Reading.lineSpacing)
                     case let .list(rows):
-                        VStack(alignment: .leading, spacing: 7) {
+                        VStack(alignment: .leading, spacing: DS.Reading.listItem) {
                             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text(row.marker).font(.system(size: 14, weight: row.marker == "•" ? .bold : .regular)).monospacedDigit().foregroundStyle(row.marker == "•" ? Color.primary.opacity(0.9) : DS.textMuted).frame(minWidth: 14, alignment: .trailing)
-                                    InlineProse(text: row.text).font(DS.Font.reading).lineSpacing(5).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(row.marker).font(.system(size: DS.Reading.size, weight: row.marker == "•" ? .bold : .regular)).monospacedDigit().foregroundStyle(row.marker == "•" ? Color.primary.opacity(0.9) : DS.textMuted).frame(minWidth: 14, alignment: .trailing)
+                                    InlineProse(text: row.text).font(DS.Font.reading).lineSpacing(DS.Reading.lineSpacing).frame(maxWidth: .infinity, alignment: .leading)
                                 }.padding(.leading, CGFloat(min(4, row.indent)) * 18)
                             }
                         }
                     case let .quote(text):
-                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(5).foregroundStyle(.secondary).padding(.leading, 14).padding(.vertical, 2)
+                        InlineProse(text: text).font(DS.Font.reading).lineSpacing(DS.Reading.lineSpacing).foregroundStyle(.secondary).padding(.leading, 14).padding(.vertical, 2)
                             .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 1.5).fill(Color.primary.opacity(0.14)).frame(width: 3) }
                     case let .table(rows):
                         ProseTable(rows: rows)
                     case .divider:
                         Divider().opacity(0.6).padding(.vertical, 6)
                     }
-                }.padding(.top, index == 0 ? 0 : Self.spacing(before: block, after: blocks[index - 1]))
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(.top, top)
     }
 }
 extension MarkdownProse {
     /// Headings get room above them; consecutive body blocks stay close together.
     static func spacing(before block: ProseBlock, after previous: ProseBlock) -> CGFloat {
-        if case let .heading(level, _) = block { return level <= 2 ? 22 : 18 }
+        if case let .heading(level, _) = block { return level <= 2 ? 26 : 20 }
         if case .heading = previous { return 10 }
-        return 14
+        return DS.Reading.paragraph
     }
 }
 private struct InlineProse: View {
     let text: String
     var body: some View {
-        Text(InlineMarkdownCache.render(text))
+        Text(InlineMarkdownCache.render(text)).tracking(DS.Reading.tracking)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -60,7 +68,7 @@ private enum InlineMarkdownCache {
         var value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
         // Inline code as in Kimi Code: body colour on a faint fill, monospaced, a touch smaller.
         for run in value.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            value[run.range].font = .system(size: 13, design: .monospaced)
+            value[run.range].font = .system(size: DS.Reading.code, design: .monospaced)
             value[run.range].backgroundColor = DS.inlineCode
         }
         for run in value.runs where run.link != nil { value[run.range].foregroundColor = .agentAccent; value[run.range].underlineStyle = .single }
@@ -82,7 +90,7 @@ private struct ProseTable: View {
                     if index > 0 { Divider().opacity(0.5) }
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(widths.enumerated()), id: \.offset) { column, width in
-                            InlineProse(text: column < row.count ? row[column] : "").font(.system(size: 12.5, weight: index == 0 ? .semibold : .regular)).lineSpacing(3)
+                            InlineProse(text: column < row.count ? row[column] : "").font(.system(size: 13.5, weight: index == 0 ? .semibold : .regular)).lineSpacing(4)
                                 .frame(width: width - 24, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 9)
                         }
                     }.background(index == 0 ? DS.codeSurface : .clear)
@@ -91,9 +99,42 @@ private struct ProseTable: View {
         }
     }
 }
-enum ProseBlock {
-    struct ListRow { var marker: String; var text: String; var indent: Int }
+final class MarkdownParseBox<Value> { let value: Value; init(_ value: Value) { self.value = value } }
+enum ProseBlock: Equatable {
+    struct ListRow: Equatable { var marker: String; var text: String; var indent: Int }
     case heading(Int, String), paragraph(String), list([ListRow]), quote(String), table([[String]]), divider
+    private static let cache: NSCache<NSString, MarkdownParseBox<[ProseBlock]>> = { let c = NSCache<NSString, MarkdownParseBox<[ProseBlock]>>(); c.countLimit = 256; c.totalCostLimit = 8 * 1024 * 1024; return c }()
+    /// Every construct ends at a blank line, so parse(a + "\n\n" + b) == parse(a) + parse(b).
+    /// The prefix before the last blank line is cached, and a streaming reply only re-parses its tail.
+    static func blocks(_ text: String) -> [ProseBlock] {
+        if let found = cache.object(forKey: text as NSString) { return found.value }
+        guard !text.utf8.contains(13), let (head, tail) = splitAtLastBlankLine(text) else { return store(parse(text), for: text) }
+        return store(headBlocks(head) + parse(tail), for: text)
+    }
+    private static func headBlocks(_ head: String) -> [ProseBlock] {
+        if let found = cache.object(forKey: head as NSString) { return found.value }
+        // One level of reuse covers a stream that just closed another paragraph; anything else parses once.
+        if let (prefix, rest) = splitAtLastBlankLine(head), let found = cache.object(forKey: prefix as NSString) {
+            return store(found.value + parse(rest), for: head)
+        }
+        return store(parse(head), for: head)
+    }
+    static func splitAtLastBlankLine(_ text: String) -> (String, String)? {
+        let bytes = text.utf8
+        var index = bytes.endIndex
+        while index > bytes.startIndex {
+            let previous = bytes.index(before: index)
+            if bytes[previous] == 10, previous > bytes.startIndex, bytes[bytes.index(before: previous)] == 10 {
+                return (String(decoding: bytes[..<bytes.index(before: previous)], as: UTF8.self), String(decoding: bytes[index...], as: UTF8.self))
+            }
+            index = previous
+        }
+        return nil
+    }
+    private static func store(_ blocks: [ProseBlock], for text: String) -> [ProseBlock] {
+        if text.utf8.count < 1 << 20 { cache.setObject(MarkdownParseBox(blocks), forKey: text as NSString, cost: max(128, text.utf8.count * 2)) }
+        return blocks
+    }
     static func parse(_ text: String) -> [ProseBlock] {
         let lines = text.components(separatedBy: "\n")
         var blocks: [ProseBlock] = [], index = 0, paragraph: [String] = []
