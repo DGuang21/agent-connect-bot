@@ -275,3 +275,12 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 - 侧栏顶部：标题行里只放收起列表的按钮；列表收起后，展开按钮出现在对话标题栏。标题行下面有一条 0.5 pt 细线，和对话区标题下面的线连成一条；图标栏和列表之间也有一条竖向细线。
 - 列表上方按 Kimi Code 的写法放了「新建对话 ⌘N」「搜索 ⌘F」两行，图标配文字。下面一行是灰色的范围菜单（「全部对话 ⌄ 128」）和列表布局按钮，再往下是会话列表。
 
+### 模型分组与推理强度（2026-12-01）
+
+- 模型列表原本就是完整的：Kimi Code Server 的 `GET /api/v1/models` 不分页，本机实测返回 16 个模型，分属 `slax`、`slax-cc`、`managed:kimi-code` 三个 provider。之前的菜单把这些模型平铺在一起，只显示模型名，看起来像少了一部分。另外，模型数据里的推理等级被丢掉了。
+- `ModelOption` 增加了 `group`（provider）、`efforts`、`defaultEffort` 和 `thinking` 四个字段。Kimi 由 `kimiModels()` 读取 `provider`、`support_efforts`、`default_effort`、`capabilities`，判断规则与 Kimi Code 桌面版一致：带 `always_thinking` 表示始终思考；带 `thinking`、有等级列表或设置了 `adaptive_thinking` 表示可以开关；其余表示不支持思考。没有声明默认等级时取中间一级。Codex 由 `codexModels()` 读取 `supportedReasoningEfforts`、`defaultReasoningEffort`，并跳过 `hidden` 模型。
+- 发送：Kimi 在 `/prompts` 里用 `thinking` 传等级，Codex 在 `turn/start` 里用 `effort` 传等级。Codex 的 Plan 模式原本把 `reasoning_effort` 写死为 `medium`，现在优先使用用户选择的等级，没有选择时用该模型声明的默认等级。
+- 菜单：有多个 provider 时按 provider 分组，`managed:kimi-code` 显示为 Kimi Code；只有一个 provider 时（如 Codex）平铺显示。菜单底部的「推理强度」列出当前模型支持的等级，可开关思考的 Kimi 模型另外提供「关闭思考」。输入框里显示为「模型 · High」，等级用主题色。切换模型后，如果原来选的等级新模型不支持，就清空，改用新模型的默认等级。新建对话页也能选等级，并提供「刷新模型列表」。
+
+验证：125 项 TypeScript 测试（新增两项，分别覆盖 Kimi 和 Codex 的模型解析，以及等级传给 `thinking` 和 `effort` 的路由），lint 和 typecheck 通过；实机打开 Kimi 对话和 Codex 对话的模型菜单截图确认。
+

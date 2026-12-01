@@ -3,7 +3,27 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct AgentSkill: Codable, Identifiable, Equatable { let name: String; let description: String; let path: String?; var id: String { name + (path ?? "") } }
-struct AgentOption: Codable, Identifiable, Equatable { let id: String; let name: String }
+struct AgentOption: Codable, Identifiable, Equatable {
+    let id: String; let name: String
+    /// Models only: the provider they come from and the reasoning levels the host advertises.
+    var group: String? = nil; var efforts: [String]? = nil; var defaultEffort: String? = nil; var thinking: String? = nil
+    init(id: String, name: String) { self.id = id; self.name = name }
+}
+extension Array where Element == AgentOption {
+    /// Models grouped by provider in the host's order, for sectioned menus.
+    var byGroup: [(group: String, models: [AgentOption])] {
+        var order: [String] = [], map: [String: [AgentOption]] = [:]
+        for option in self { let key = option.group ?? ""; if map[key] == nil { order.append(key) }; map[key, default: []].append(option) }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+}
+/// Reasoning levels as Kimi Code shows them: "xhigh" → "Xhigh".
+func effortLabel(_ effort: String) -> String { ["off": "关闭思考", "on": "开启思考"][effort] ?? effort.prefix(1).uppercased() + effort.dropFirst() }
+/// Provider ids as section titles: `managed:kimi-code` → `Kimi Code`.
+func modelGroupTitle(_ group: String) -> String {
+    let id = group.hasPrefix("managed:") ? String(group.dropFirst(8)) : group
+    return ["kimi-code": "Kimi Code", "openai": "OpenAI", "anthropic": "Anthropic"][id] ?? id
+}
 struct AgentCapabilities: Codable, Equatable {
     var permissions: [AgentOption]?; var images = false; var files = false; var skills: [AgentSkill] = []; var modes: [AgentOption] = []; var models: [AgentOption] = []; var goal = false; var plan = false; var review: Bool?; var steer: Bool?; var rollback: Bool?; var workspaceDiff: Bool?; var note: String?
 }
@@ -12,7 +32,7 @@ struct DraftAttachment: Identifiable { let id = UUID().uuidString; let name: Str
     var payload: [String: Any] { var p: [String: Any] = ["id": id, "name": name, "mime": mime, "size": bytes.count]; if let text { p["text"] = text } else { p["data"] = bytes.base64EncodedString() }; return p }
 }
 struct PlanStep: Identifiable, Equatable { let id: Int; let text: String; let status: String }
-struct ComposerOptions { var attachments: [DraftAttachment] = []; var skill = ""; var mode = ""; var permission = ""; var model = ""; var plan = false; var goal = "" }
+struct ComposerOptions { var attachments: [DraftAttachment] = []; var skill = ""; var mode = ""; var permission = ""; var model = ""; var effort = ""; var plan = false; var goal = "" }
 
 extension AppModel {
     func descriptionFor(_ id: String) -> String { (preferences["descriptions"] as? [String: String])?[id] ?? "" }

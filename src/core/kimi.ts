@@ -3,7 +3,7 @@ import { kimiQuota } from './quota';
 import { checkedArtifact, type ArtifactFile } from './artifacts';
 import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
-import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, textAttachments } from './agent';
+import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, type ModelOption, textAttachments } from './agent';
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean };
@@ -18,6 +18,15 @@ export type Runtime = {
   socket(url: string, token: string): Socket;
   load(): Promise<Tokens | null>; save(tokens: Tokens | null): Promise<void>; uuid(): string;
 };
+/** Kimi Code Server `/api/v1/models` items, keeping the provider and reasoning levels the host advertises. */
+export function kimiModels(items: any[]): ModelOption[] {
+  return (Array.isArray(items) ? items : []).filter(m => typeof m?.model === 'string' && m.model).map(m => {
+    const caps: string[] = Array.isArray(m.capabilities) ? m.capabilities : [];
+    const efforts = Array.isArray(m.support_efforts) ? m.support_efforts.filter((e: unknown) => typeof e === 'string' && e) : [];
+    const thinking = caps.includes('always_thinking') ? 'always' as const : caps.includes('thinking') || efforts.length || m.adaptive_thinking === true ? 'toggle' as const : 'none' as const;
+    return { id: m.model, name: m.display_name || m.model, ...(m.provider ? { group: String(m.provider) } : {}), ...(efforts.length ? { efforts, defaultEffort: efforts.includes(m.default_effort) ? m.default_effort : efforts[Math.floor(efforts.length / 2)] } : {}), thinking };
+  });
+}
 export class ApiError extends Error { constructor(public status: number, public code: number, message: string) { super(message); } }
 const AUTH = 'https://auth.kimi.com';
 const REMOTE = 'https://code-rc.kimi.com';
@@ -151,7 +160,7 @@ export class KimiClient {
   send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
     const content: any[] = [{ type: 'text', text: text + textAttachments(options) }];
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) content.push({ type: 'image', name: a.name, source: { kind: 'base64', media_type: a.mime, data: a.data } });
-    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(options?.plan != null ? { plan_mode: options.plan } : {}), ...(options?.goal ? { goal_objective: options.goal } : {}), ...(options?.model ? { model: options.model } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(options?.plan != null ? { plan_mode: options.plan } : {}), ...(options?.goal ? { goal_objective: options.goal } : {}), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
   }
   async quota(device: string) { return kimiQuota(await this.request(this.path(device, '/api/v1/oauth/usage'))); }
   async probeUsage(device: string) {
@@ -197,7 +206,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: "逐次确认", yolo: "按需确认", auto: "自动执行" } as Record<string, string>)[id] || id })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? (models.value.items || []).map((m: any) => ({ id: m.model, name: m.display_name || m.model })) : [] };
+    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: "逐次确认", yolo: "按需确认", auto: "自动执行" } as Record<string, string>)[id] || id })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
   }
   private management = new Map<string, Promise<DeviceOptions>>();
   deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
@@ -214,7 +223,7 @@ export class KimiClient {
       if (!actions.includes('fork') && schema.info?.title === 'Kimi Code Server API' && /^2\.(7|8)\./.test(schema.info?.version || '') && paths['/api/v1/sessions/{session_id}:archive']?.post?.operationId === 'runSessionArchiveAction') actions.push('fork');
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
       if (modelResult.status === 'rejected') this.management.delete(device);
-      return { actions, models: (models.items || []).map((m: any) => ({ id: m.model, name: m.display_name || m.model })), workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
+      return { actions, models: kimiModels(models.items), workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
     })().catch(error => { this.management.delete(device); throw error; }));
     return this.management.get(device)!;
   }

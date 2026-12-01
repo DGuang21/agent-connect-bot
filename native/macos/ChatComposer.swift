@@ -34,9 +34,18 @@ struct ComposerView: View {
     private var filter: String { palette == nil ? slash ?? "" : query }
     private var commandRowsHeight: CGFloat { min(264, CGFloat(max(1, rows.count)) * 50 + 12) }
     private var commandPanelHeight: CGFloat { commandRowsHeight + 37 + (palette == nil ? 0 : 30) }
-    private var modelLabel: String {
-        let id = model.composer.model.isEmpty ? model.conversationModel : model.composer.model
-        return model.availableModels.first { $0.id == id }?.name ?? (id.isEmpty ? "会话默认" : id)
+    private var activeModelID: String { model.composer.model.isEmpty ? model.conversationModel : model.composer.model }
+    private var activeModel: AgentOption? { model.availableModels.first { $0.id == activeModelID } }
+    private var modelLabel: String { activeModel?.name ?? (activeModelID.isEmpty ? "会话默认" : activeModelID) }
+    /// Levels the active model advertises; Kimi Code also offers switching thinking off for toggleable models.
+    private var effortChoices: [String] {
+        guard let current = activeModel, let efforts = current.efforts, !efforts.isEmpty else { return [] }
+        return current.thinking == "toggle" && model.selected.map({ AppModel.brand($0.provider) }) == "kimi" ? ["off"] + efforts : efforts
+    }
+    private var effortLabelText: String? {
+        guard !effortChoices.isEmpty else { return nil }
+        let effort = model.composer.effort.isEmpty ? activeModel?.defaultEffort ?? "" : model.composer.effort
+        return effort.isEmpty ? nil : effortLabel(effort)
     }
     private var permissionLabel: String { permissions.first { $0.id == model.composer.permission }?.name ?? model.capabilities.modes.first { $0.id == model.composer.mode }?.name ?? (permissions.isEmpty ? "默认模式" : "默认权限") }
     private var commands: [ComposerCommand] {
@@ -153,14 +162,30 @@ struct ComposerView: View {
             Button(action: remove) { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).frame(width: 12, height: 12) }.buttonStyle(.plain).accessibilityLabel("关闭 " + title)
         }.foregroundStyle(Color.agentAccent).padding(.leading, 8).padding(.trailing, 5).frame(height: 24).background(Color.agentAccent.opacity(0.09), in: Capsule()).help(detail ?? title)
     }
+    /// Kimi Code style: "模型 · High" with the level in the accent colour. Models are grouped by
+    /// provider, and the levels the selected model advertises sit in their own section.
     private var modelControls: some View {
         Group {
             if !model.availableModels.isEmpty {
                 Menu {
                     FlatMenuChoice(title: "沿用会话模型", value: "", selection: $model.composer.model)
-                    ForEach(model.availableModels) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.model) }
-                } label: { controlLabel(modelLabel) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("切换模型").accessibilityLabel("切换模型")
+                    ModelMenuSections(models: model.availableModels, selection: $model.composer.model)
+                    if !effortChoices.isEmpty {
+                        Section("推理强度") {
+                            FlatMenuChoice(title: "默认" + (activeModel?.defaultEffort.map { "（\(effortLabel($0))）" } ?? ""), value: "", selection: $model.composer.effort)
+                            ForEach(effortChoices, id: \.self) { FlatMenuChoice(title: effortLabel($0), value: $0, selection: $model.composer.effort) }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(modelLabel).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1).truncationMode(.middle)
+                        if let effort = effortLabelText { Text("·").foregroundStyle(DS.textFaint); Text(effort).foregroundStyle(Color.agentAccent).fixedSize() }
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(DS.textFaint)
+                    }.font(.system(size: 13, weight: .medium)).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 260).contentShape(Rectangle())
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("模型与推理强度").accessibilityLabel("切换模型")
+                // A level only applies to the model it was picked for.
+                .onChange(of: model.composer.model) { _, _ in if !model.composer.effort.isEmpty, !effortChoices.contains(model.composer.effort) { model.composer.effort = "" } }
             }
         }
     }

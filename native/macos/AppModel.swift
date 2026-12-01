@@ -159,6 +159,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     @Published var newDraft = ""
     @Published var creatingConversation = false
     @Published var newModel = ""
+    @Published var newEffort = ""
     @Published var newDispatch = false
     @Published var deviceFeatures: [String: DeviceFeatures] = [:]
     var featureSessionDevices = Set<String>()
@@ -359,7 +360,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         showingStatistics = false
         if let selected, selected.provider != "assistant" { newTarget = selected.deviceId; newProject = selected.cwd; newProjectDeviceID = selected.deviceId }
         else if let id = selectedID, let chat = directAI.chat(id) { newTarget = "ai:" + chat.profileID; newProject = chat.project; newProjectDeviceID = chat.projectDeviceID ?? "" }
-        newModel = composer.model; newDispatch = false; artifact = nil; select(nil); showingNewConversation = true; error = nil
+        newModel = composer.model; newEffort = composer.effort; newDispatch = false; artifact = nil; select(nil); showingNewConversation = true; error = nil
     }
     func submitNewConversation() {
         let prompt = newDraft.trimmingCharacters(in: .whitespacesAndNewlines), target = newTarget, cwd = newProject.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -371,16 +372,17 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             return
         }
         guard onlineDevices.contains(where: { $0.id == target }), cwd.hasPrefix("/") else { error = "请选择已连接的 Agent 与项目。"; return }
-        let chosenModel = newModel, dispatch = newDispatch
+        let chosenModel = newModel, chosenEffort = newEffort, dispatch = newDispatch
         creatingConversation = true
         Task {
             defer { creatingConversation = false }
             do {
                 guard let row = try await host.call("create", ["deviceId": target, "cwd": cwd, "model": chosenModel, "dispatch": dispatch]) as? [String: Any], let id = row["id"] as? String else { throw appError("创建对话未返回会话 ID") }
-                scope = "all"; search = ""; select(id); composer.model = chosenModel; draft = prompt; newDraft = ""; sending = true
+                scope = "all"; search = ""; select(id); composer.model = chosenModel; composer.effort = chosenEffort; draft = prompt; newDraft = ""; sending = true
                 defer { sending = false }
                 let messageID = UUID().uuidString
-                let options: [String: Any] = chosenModel.isEmpty ? [:] : ["model": chosenModel]
+                var options: [String: Any] = chosenModel.isEmpty ? [:] : ["model": chosenModel]
+                if !chosenEffort.isEmpty { options["effort"] = chosenEffort }
                 messageIDs[id] = (prompt + (try jsonText(options)), messageID)
                 _ = try await host.call("send", ["key": id, "text": prompt, "messageId": messageID, "options": options])
                 messageIDs.removeValue(forKey: id); drafts[id] = ""; if selectedID == id { draft = "" }
@@ -400,6 +402,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         var options: [String: Any] = ["attachments": composer.attachments.map(\.payload)]
         if capabilities.plan { options["plan"] = composer.plan }
         if !composer.model.isEmpty { options["model"] = composer.model }
+        if !composer.effort.isEmpty { options["effort"] = composer.effort }
         if !composer.mode.isEmpty { options["mode"] = composer.mode }
         if !composer.permission.isEmpty { options["permission"] = composer.permission }
         if capabilities.goal && !composer.goal.isEmpty { options["goal"] = composer.goal }

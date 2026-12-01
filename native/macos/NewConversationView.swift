@@ -64,18 +64,35 @@ struct NewConversationView: View {
             }
         }.background(Color.workspaceCanvas)
             .onAppear { seedTarget() }
-            .onChange(of: model.newTarget) { _, target in model.newModel = ""; model.newDispatch = false; if model.devices.contains(where: { $0.id == target }) { model.loadDeviceOptions(target) } }
+            .onChange(of: model.newTarget) { _, target in model.newModel = ""; model.newEffort = ""; model.newDispatch = false; if model.devices.contains(where: { $0.id == target }) { model.loadDeviceOptions(target) } }
             .onChange(of: model.onlineDevices.map(\.id)) { _, _ in seedTarget() }
     }
+    private var newModels: [AgentOption] { model.deviceFeatures[model.newTarget]?.models ?? [] }
+    private var newModelOption: AgentOption? { newModels.first { $0.id == model.newModel } }
+    /// Grouped by provider like the chat composer, with the chosen model's reasoning levels below.
     private var modelPicker: some View {
         Menu {
             FlatMenuChoice(title: "Agent 默认模型", value: "", selection: $model.newModel)
-            ForEach(model.deviceFeatures[model.newTarget]?.models ?? []) { option in FlatMenuChoice(title: option.name, value: option.id, selection: $model.newModel) }
+            ModelMenuSections(models: newModels, selection: $model.newModel)
+            if let efforts = newModelOption?.efforts, !efforts.isEmpty {
+                Section("推理强度") {
+                    FlatMenuChoice(title: "默认" + (newModelOption?.defaultEffort.map { "（\(effortLabel($0))）" } ?? ""), value: "", selection: $model.newEffort)
+                    ForEach(efforts, id: \.self) { FlatMenuChoice(title: effortLabel($0), value: $0, selection: $model.newEffort) }
+                }
+            }
             Divider()
             if model.featureLoading.contains(model.newTarget) { Text("正在读取模型…") }
-            else if (model.deviceFeatures[model.newTarget]?.models ?? []).isEmpty { Text("Agent 尚未提供模型列表") }
-        } label: { HStack(spacing: 4) { Text(model.deviceFeatures[model.newTarget]?.models.first { $0.id == model.newModel }?.name ?? "默认模型").lineLimit(1); Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary) }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 170) }
+            else if newModels.isEmpty { Text("Agent 尚未提供模型列表") }
+            Button("刷新模型列表") { model.loadDeviceOptions(model.newTarget, force: true) }.disabled(model.featureLoading.contains(model.newTarget))
+        } label: {
+            HStack(spacing: 4) {
+                Text(newModelOption?.name ?? "默认模型").lineLimit(1)
+                if !model.newEffort.isEmpty { Text("·").foregroundStyle(.tertiary); Text(effortLabel(model.newEffort)).foregroundStyle(Color.agentAccent) }
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 220)
+        }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("新对话模型")
+            .onChange(of: model.newModel) { _, _ in if !(newModelOption?.efforts ?? []).contains(model.newEffort) { model.newEffort = "" } }
     }
     private var agentPicker: some View {
         Menu {

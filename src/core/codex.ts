@@ -7,7 +7,7 @@ import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
 import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
 import type { AppStream } from './stdio';
-import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from './agent';
+import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget, type ModelOption } from './agent';
 export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
 export type CodexIO = CodexSocketIO & {
   readDesktopLogin?(): Promise<CodexCredentials>; request: Runtime['request']; load(): Promise<CodexCredentials | null>; save(value: CodexCredentials | null): Promise<void>;
@@ -30,6 +30,13 @@ export function codexItem(item: any): Item {
   if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: (item.changes || []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n') };
   if (item.type === 'collabAgentToolCall') return { ...base, type: 'subagent', name: item.tool || '协作 Agent', input_text: item.prompt || '', output: JSON.stringify(item.agentsStates || item.receiverThreadIds || {}, null, 2) };
   return { ...base, type: 'tool_call', name: item.tool || item.name || item.type, input_text: JSON.stringify(item.arguments ?? item.input ?? {}), output: typeof item.result === 'string' ? item.result : item.result ? JSON.stringify(item.result) : '' };
+}
+/** `model/list` rows with the reasoning levels each model advertises; hidden models stay out. */
+export function codexModels(rows: any[]): ModelOption[] {
+  return (Array.isArray(rows) ? rows : []).filter(m => m && !m.hidden && (m.model || m.id)).map(m => {
+    const efforts: string[] = (Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : []).map((e: any) => typeof e === 'string' ? e : e?.reasoningEffort).filter((e: unknown): e is string => typeof e === 'string' && !!e);
+    return { id: m.model || m.id, name: m.displayName || m.model || m.id, ...(efforts.length ? { efforts, ...(efforts.includes(m.defaultReasoningEffort) ? { defaultEffort: m.defaultReasoningEffort } : {}) } : {}), thinking: efforts.length ? 'always' as const : 'none' as const };
+  });
 }
 export function codexTurn(turn: any, index: number): Turn { return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), items: (turn.items || []).map(codexItem) }; }
 export class CodexClient {
@@ -324,7 +331,7 @@ export class CodexClient {
   private dispatchConfig(servers?: MCPServer[]) { return servers?.length ? { mcp_servers: Object.fromEntries(servers.map(s => [s.name, { url: s.url, http_headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) }])) } : undefined; }
   async deviceOptions(device: string): Promise<DeviceOptions> {
     const result = await (await this.stream(device)).rpc('model/list', {});
-    return { actions: ['archive', 'delete', 'fork', 'rename'], models: (result.data || []).map((m: any) => ({ id: m.model || m.id, name: m.displayName || m.model })), workspace: true, dispatch: !!this.local };
+    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), workspace: true, dispatch: !!this.local };
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
   async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
@@ -352,11 +359,13 @@ export class CodexClient {
     if (options?.goal) await this.goal(device, threadId, options.goal);
     const extra: any = {};
     if (options?.model) extra.model = options.model;
+    if (options?.effort) extra.effort = options.effort;
     if (options?.permission) extra.approvalPolicy = options.permission;
     if (options?.plan != null || options?.mode) {
       const models = await stream.rpc('model/list', {}), model = options.model || this.threadModels.get(threadId) || models.data?.find((m: any) => m.isDefault)?.model || models.data?.[0]?.model;
       if (!model) throw new Error('无法确定计划模式使用的模型');
-      extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: 'medium', developer_instructions: null } };
+      const listed = models.data?.find((m: any) => m.model === model);
+      extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: options?.effort || listed?.defaultReasoningEffort || 'medium', developer_instructions: null } };
     }
     const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(threadId); if (options?.model) this.threadModels.set(threadId, options.model); return result;
   }
@@ -432,7 +441,7 @@ export class CodexClient {
     const stream = await this.stream(device);
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), stream.rpc('model/list', {}), stream.rpc('thread/goal/get', { threadId: session })]);
     return { permissions: [{ id: "untrusted", name: "谨慎确认" }, { id: "on-request", name: "按需确认" }, { id: "never", name: "不请求审批" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
-      modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? (models.value.data || []).map((m: any) => ({ id: m.model || m.id, name: m.displayName || m.model })) : [],
+      modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
   }

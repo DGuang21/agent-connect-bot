@@ -17,6 +17,25 @@ struct FlatMenuChoice: View {
     @Binding var selection: String
     var body: some View { MenuCheck(title, on: selection == value) { selection = value } }
 }
+/// Models grouped by provider when the host reports several; a single unnamed group
+/// (Codex) stays a flat list instead of an empty, untitled section.
+struct ModelMenuSections: View {
+    let models: [AgentOption]
+    @Binding var selection: String
+    var body: some View {
+        let groups = models.byGroup
+        if groups.count <= 1 {
+            Divider()
+            ForEach(models) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $selection) }
+        } else {
+            ForEach(groups, id: \.group) { section in
+                Section(section.group.isEmpty ? "其他" : modelGroupTitle(section.group)) {
+                    ForEach(section.models) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $selection) }
+                }
+            }
+        }
+    }
+}
 struct MenuCheck: View {
     let title: String
     let on: Bool

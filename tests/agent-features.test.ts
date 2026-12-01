@@ -60,6 +60,33 @@ test('Codex routes images, skills, goal and plan through their native protocol f
   assert.equal(turn.collaborationMode.mode, 'plan'); assert.equal(turn.input[1].url, 'data:image/png;base64,AA=='); assert.equal(turn.input[2].path, '/skills/review/SKILL.md'); assert.equal(turn.clientUserMessageId, 'message'); client.suspend();
 });
 
+test('Model lists keep every provider and the reasoning levels each host advertises', async () => {
+  const { kimiModels } = await import('../src/core/kimi'); const { codexModels } = await import('../src/core/codex');
+  const kimi = kimiModels([
+    { provider: 'slax', model: 'slax/deepseek-flash', display_name: 'slax/deepseek-flash', support_efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_effort: 'high', capabilities: ['thinking'] },
+    { provider: 'managed:kimi-code', model: 'kimi-code/k3.1-pro', display_name: 'K3.1 Pro', support_efforts: ['low', 'high', 'max'], capabilities: ['always_thinking'] },
+    { provider: 'managed:kimi-code', model: 'kimi-code/kimi-for-coding-highspeed', display_name: 'K2.7 Code Highspeed' },
+    { provider: 'broken' },
+  ]);
+  assert.deepEqual(kimi.map(m => [m.id, m.group, m.defaultEffort, m.thinking]), [['slax/deepseek-flash', 'slax', 'high', 'toggle'], ['kimi-code/k3.1-pro', 'managed:kimi-code', 'high', 'always'], ['kimi-code/kimi-for-coding-highspeed', 'managed:kimi-code', undefined, 'none']]);
+  const codex = codexModels([{ model: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'ultra' }], defaultReasoningEffort: 'low' }, { model: 'internal', hidden: true }]);
+  assert.deepEqual(codex, [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: ['low', 'ultra'], defaultEffort: 'low', thinking: 'always' }]);
+});
+
+test('Chosen reasoning level reaches Kimi as thinking and Codex as effort', async () => {
+  const bodies: any[] = [];
+  const kimi = new KimiClient({ uuid: () => 'id', load: async () => ({ accessToken: 't', refreshToken: 'r', deviceId: 'd', expiresAt: Date.now() + 900000 }), save: async () => {}, socket: () => { throw new Error('unused'); }, request: async (url, options) => { if (url.includes('/prompts')) bodies.push(JSON.parse(String(options?.body))); return { status: 200, text: '{}' }; } });
+  await kimi.restore(); await kimi.send('d', 's', 'hi', 'p1', { model: 'kimi-code/k3.1-pro', effort: 'max' });
+  assert.equal(bodies[0].model, 'kimi-code/k3.1-pro'); assert.equal(bodies[0].thinking, 'max');
+  await kimi.send('d', 's', 'hi', 'p2'); assert.equal('thinking' in bodies[1], false);
+  const { CodexClient } = await import('../src/core/codex'); const calls: any[] = [];
+  const stream: any = { isClosed: false, close() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string, params: any) => { calls.push({ method, params }); if (method === 'model/list') return { data: [{ model: 'gpt-6.2-sol', isDefault: true, defaultReasoningEffort: 'low' }] }; return {}; } };
+  const codex = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  await codex.send('local', 's', 'work', 'm1', { effort: 'xhigh' }); assert.equal(calls.find(c => c.method === 'turn/start').params.effort, 'xhigh');
+  calls.length = 0; await codex.send('local', 's', 'plan', 'm2', { plan: true });
+  assert.equal(calls.find(c => c.method === 'turn/start').params.collaborationMode.settings.reasoning_effort, 'low'); codex.suspend();
+});
+
 test('Codex observes native usage pushes without opening or resuming a conversation', async () => {
   const { CodexClient } = await import('../src/core/codex'); const calls: string[] = [], listeners = new Set<(m: any) => void>(), usage: any[] = [];
   const stream: any = { isClosed: false, close() { listeners.clear(); }, subscribe(fn: any) { listeners.add(fn); return () => listeners.delete(fn); }, subscribeClose: () => () => {}, rpc: async (method: string) => { calls.push(method); return { data: [] }; } };
