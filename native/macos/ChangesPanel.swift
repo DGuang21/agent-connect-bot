@@ -3,12 +3,15 @@ import AppKit
 
 /// Side panel listing file changes for the selected conversation.
 /// "本轮" and "全部" use data already streamed; "工作区" asks the host once on demand.
+/// A summary card sits above the file cards; cards can be expanded one by one or all at once.
 struct ChangesPanel: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject private var chat: ConversationState
     enum Scope: String, CaseIterable, Identifiable { case turn = "本轮", session = "全部", workspace = "工作区"; var id: Self { self } }
     @State private var scope: Scope = .turn
-    @State private var selection: String?
+    @State private var expanded: Set<String> = []
+    /// Until the user toggles a card, a lone file opens by itself.
+    @State private var touched = false
     @State private var workspace: (sha: String, files: [DiffFile])?
     @State private var loading = false
     @State private var failure: String?
@@ -38,42 +41,89 @@ struct ChangesPanel: View {
         }
         return order.compactMap { map[$0] }
     }
+    private var scopes: [Scope] { Scope.allCases.filter { $0 != .workspace || model.capabilities.workspaceDiff == true } }
+    private func isOpen(_ file: DiffFile, in list: [DiffFile]) -> Bool { touched ? expanded.contains(file.id) : (list.count == 1 || expanded.contains(file.id)) }
+    private func setOpen(_ file: DiffFile, _ open: Bool, in list: [DiffFile]) {
+        if !touched { expanded = list.count == 1 ? [file.id] : expanded; touched = true }
+        if open { expanded.insert(file.id) } else { expanded.remove(file.id) }
+    }
+    private func reset() { expanded = []; touched = false }
     var body: some View {
         let list = files
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("范围", selection: $scope) { ForEach(Scope.allCases.filter { $0 != .workspace || model.capabilities.workspaceDiff == true }) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 200)
-                Spacer()
-                let totals = list.reduce((0, 0)) { ($0.0 + $1.additions, $0.1 + $1.deletions) }
-                if !list.isEmpty {
-                    Text("\(list.count) 个文件").foregroundStyle(.secondary)
-                    Text("+\(totals.0)").foregroundStyle(DiffColors.added)
-                    Text("−\(totals.1)").foregroundStyle(DiffColors.removed)
+                PillSegments(items: scopes, selection: $scope, title: \.rawValue, height: 24)
+                Spacer(minLength: 0)
+                if scope == .workspace {
+                    HeaderIconButton(symbol: "arrow.clockwise", title: "重新读取工作区改动") { load(refresh: true) }.disabled(loading)
                 }
-                if scope == .workspace { Button { load(refresh: true) } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).disabled(loading).help("重新读取工作区改动") }
-            }.font(.system(size: 11, weight: .medium)).monospacedDigit().padding(.horizontal, 14).frame(height: 44)
-            Divider().opacity(0.6)
-            if scope == .workspace && loading { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if scope == .workspace, let failure { emptyState("无法读取工作区改动", failure, "exclamationmark.triangle") }
-            else if list.isEmpty { emptyState(scope == .workspace ? "工作区没有未推送的改动" : "还没有文件改动", scope == .workspace ? "与远端分支相比没有差异。" : "Agent 修改文件后会显示在这里。", "doc.text.magnifyingglass") }
+            }.padding(.horizontal, 12).frame(height: 44)
+            if scope == .workspace && loading {
+                VStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在读取工作区改动…").font(.system(size: 12)).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            else if scope == .workspace, let failure { PanelEmptyState(symbol: "exclamationmark.triangle", title: "无法读取工作区改动", detail: failure, tint: .orange) }
+            else if list.isEmpty {
+                PanelEmptyState(symbol: scope == .workspace ? "checkmark.seal" : "plusminus", title: scope == .workspace ? "工作区很干净" : scope == .turn ? "这一轮没有改动文件" : "还没有文件改动",
+                                detail: scope == .workspace ? "和远端分支相比，没有未推送的改动。" : "Agent 修改文件后，改动会按文件列在这里，可以展开查看完整 diff。", tint: scope == .workspace ? DiffColors.added : .secondary)
+            }
             else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(list) { file in
-                            DiffFileCard(file: file, expanded: Binding(get: { selection == file.id || (selection == nil && list.count == 1) }, set: { selection = $0 ? file.id : nil }))
+                    VStack(alignment: .leading, spacing: 8) {
+                        summary(list)
+                        HStack {
+                            Text("文件").font(.system(size: 11, weight: .medium)).foregroundStyle(.tertiary)
+                            Spacer()
+                            if list.count > 1 && list.count <= 40 {
+                                let all = list.allSatisfy { isOpen($0, in: list) }
+                                Button(all ? "全部收起" : "全部展开") { withAnimation(.easeOut(duration: 0.16)) { touched = true; expanded = all ? [] : Set(list.map(\.id)) } }
+                                    .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.agentAccent)
+                            }
+                        }.padding(.horizontal, 4).padding(.top, 6)
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(list) { file in
+                                DiffFileCard(file: file, expanded: Binding(get: { isOpen(file, in: list) }, set: { setOpen(file, $0, in: list) }))
+                            }
                         }
-                    }.padding(12)
+                    }.padding(.horizontal, 12).padding(.bottom, 14).padding(.top, 2)
                 }
             }
-            if scope == .workspace, let sha = workspace?.sha, !sha.isEmpty {
-                Divider(); Text("对比基准 \(String(sha.prefix(10)))").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 6)
+        }
+        .onChange(of: scope) { _, value in reset(); if value == .workspace, workspace == nil { load(refresh: false) } }
+        .onChange(of: model.selectedID) { _, _ in workspace = nil; failure = nil; reset(); if scope == .workspace { load(refresh: false) } }
+    }
+    private func summary(_ list: [DiffFile]) -> some View {
+        let added = list.reduce(0) { $0 + $1.additions }, removed = list.reduce(0) { $0 + $1.deletions }
+        let kinds = Dictionary(grouping: list, by: \.kind).mapValues(\.count)
+        let caption: String = {
+            switch scope {
+            case .turn: return "最近一轮"
+            case .session: return "整个对话"
+            case .workspace: return workspace.map { $0.sha.isEmpty ? "相对远端分支" : "对比基准 " + String($0.sha.prefix(10)) } ?? "相对远端分支"
+            }
+        }()
+        return HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "doc.badge.ellipsis").font(.system(size: 15)).foregroundStyle(Color.agentAccent)
+                .frame(width: 34, height: 34).background(Color.agentAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(list.count) 个文件已修改").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Text(caption).font(.system(size: 11, design: scope == .workspace ? .monospaced : .default)).foregroundStyle(.secondary)
+                    ForEach([DiffFile.Kind.add, .delete, .rename], id: \.self) { kind in
+                        if let count = kinds[kind] { Text("\(DiffFileCard.label(kind)) \(count)").font(.system(size: 10, weight: .medium)).foregroundStyle(DiffFileCard.color(kind)) }
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text("+\(added)").foregroundStyle(DiffColors.added)
+                    Text("−\(removed)").foregroundStyle(DiffColors.removed)
+                }.font(.system(size: 12, weight: .semibold, design: .monospaced))
+                DiffBar(added: added, removed: removed)
             }
         }
-        .onChange(of: scope) { _, value in selection = nil; if value == .workspace, workspace == nil { load(refresh: false) } }
-        .onChange(of: model.selectedID) { _, _ in workspace = nil; failure = nil; selection = nil; if scope == .workspace { load(refresh: false) } }
-    }
-    private func emptyState(_ title: String, _ detail: String, _ symbol: String) -> some View {
-        VStack(spacing: 8) { Image(systemName: symbol).font(.system(size: 26, weight: .light)).foregroundStyle(.tertiary); Text(title).font(.headline); Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(12).background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
     }
     private func load(refresh: Bool) {
         guard let key = model.selectedID, !loading else { return }
@@ -98,50 +148,60 @@ enum DiffColors {
 }
 
 /// One changed file: a header row that expands into its patch, like Codex's review list.
+/// Modified files show no kind label; added, deleted and renamed files get a coloured tag.
 struct DiffFileCard: View {
     let file: DiffFile
     @Binding var expanded: Bool
     @State private var hovering = false
     @State private var copied = false
+    static func label(_ kind: DiffFile.Kind) -> String { switch kind { case .add: "新增"; case .delete: "删除"; case .rename: "重命名"; case .update: "修改" } }
+    static func color(_ kind: DiffFile.Kind) -> Color { switch kind { case .add: DiffColors.added; case .delete: DiffColors.removed; case .rename: .blue; case .update: .orange } }
     var body: some View {
         VStack(spacing: 0) {
-            Button { withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() } } label: {
+            Button { withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() } } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary).rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 10)
-                    Text(badge).font(.system(size: 9.5, weight: .bold, design: .monospaced)).foregroundStyle(color).frame(width: 15, height: 15).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 3))
-                    Text((file.path as NSString).lastPathComponent).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary).rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 10)
+                    Image(systemName: file.kind == .delete ? "doc.badge.minus" : file.kind == .add ? "doc.badge.plus" : "doc.text").font(.system(size: 12)).foregroundStyle(file.kind == .update ? Color.secondary : Self.color(file.kind)).frame(width: 15)
+                    Text((file.path as NSString).lastPathComponent).font(.system(size: 12.5, weight: .medium)).strikethrough(file.kind == .delete, color: .secondary).lineLimit(1).layoutPriority(1)
+                    if file.kind != .update {
+                        Text(Self.label(file.kind)).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(Self.color(file.kind))
+                            .padding(.horizontal, 5).frame(height: 15).background(Self.color(file.kind).opacity(0.12), in: Capsule())
+                    }
                     Text((file.path as NSString).deletingLastPathComponent).font(.system(size: 11)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                     Spacer(minLength: 6)
                     if hovering || copied {
-                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(file.patch, forType: .string); copied = true } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11)) }
-                            .buttonStyle(.borderless).foregroundStyle(.secondary).help("复制此文件的 diff")
+                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(file.patch, forType: .string); copied = true } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 11)).frame(width: 22, height: 22)
+                        }.buttonStyle(QuietButtonStyle()).foregroundStyle(copied ? DiffColors.added : .secondary).help("复制此文件的 diff").transition(.opacity)
                     }
                     HStack(spacing: 5) {
                         if file.additions > 0 { Text("+\(file.additions)").foregroundStyle(DiffColors.added) }
                         if file.deletions > 0 { Text("−\(file.deletions)").foregroundStyle(DiffColors.removed) }
                     }.font(.system(size: 11, weight: .medium, design: .monospaced))
-                }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-            }.buttonStyle(.plain).onHover { hovering = $0 }.help(file.oldPath.map { $0 + " → " + file.path } ?? file.path)
+                }.padding(.horizontal, 10).frame(height: 36)
+                    .background(hovering ? Color.primary.opacity(0.035) : .clear).contentShape(Rectangle())
+            }.buttonStyle(.plain).onHover { hovering = $0 }.help(file.oldPath.map { $0 != file.path ? $0 + " → " + file.path : file.path } ?? file.path)
             if expanded {
                 Divider().opacity(0.5)
                 PatchTextView(patch: file.patch).frame(height: min(520, max(60, CGFloat(PatchTextView.visibleLineCount(file.patch)) * 18 + 16)))
+                    .background(DS.panel)
             }
-        }.background(DS.panel, in: RoundedRectangle(cornerRadius: 9)).clipShape(RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(DS.hairline))
+        }.background(DS.codeSurface).clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(hovering || expanded ? 0.12 : 0.08), lineWidth: 0.75))
+            .animation(.easeOut(duration: 0.12), value: hovering)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
-    private var badge: String { switch file.kind { case .add: "A"; case .delete: "D"; case .rename: "R"; case .update: "M" } }
-    private var color: Color { switch file.kind { case .add: DiffColors.added; case .delete: DiffColors.removed; case .rename: .blue; case .update: .orange } }
 }
 
 /// Read-only colored patch. Rendered as one attributed string in a native text
 /// view, so long diffs scroll smoothly and remain selectable. Git headers are
-/// hidden; hunks show old/new line numbers in a gutter.
+/// hidden; hunks show old/new line numbers in a gutter. Long lines scroll
+/// sideways instead of wrapping, so every row keeps its line number.
 struct PatchTextView: NSViewRepresentable {
     let patch: String
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
-        if let text = scroll.documentView as? NSTextView { text.isEditable = false; text.isSelectable = true; text.drawsBackground = false; text.textContainerInset = NSSize(width: 0, height: 6); text.isHorizontallyResizable = true; text.textContainer?.widthTracksTextView = false; text.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); text.textContainer?.lineFragmentPadding = 0 }
+        if let text = scroll.documentView as? NSTextView { text.isEditable = false; text.isSelectable = true; text.drawsBackground = false; text.textContainerInset = NSSize(width: 0, height: 6); text.isHorizontallyResizable = true; text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); text.textContainer?.widthTracksTextView = false; text.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude); text.textContainer?.lineFragmentPadding = 0 }
         scroll.hasHorizontalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
         return scroll
     }
@@ -149,6 +209,7 @@ struct PatchTextView: NSViewRepresentable {
         guard let text = scroll.documentView as? NSTextView, context.coordinator.rendered != patch else { return }
         context.coordinator.rendered = patch
         text.textStorage?.setAttributedString(Self.render(patch))
+        text.sizeToFit()
         text.scroll(.zero)
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -156,15 +217,25 @@ struct PatchTextView: NSViewRepresentable {
     private static func isHeader(_ line: Substring) -> Bool {
         line.hasPrefix("diff --git") || line.hasPrefix("index ") || line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("new file mode") || line.hasPrefix("deleted file mode") || line.hasPrefix("similarity index") || line.hasPrefix("rename from") || line.hasPrefix("rename to") || line.hasPrefix("old mode") || line.hasPrefix("new mode")
     }
-    static func visibleLineCount(_ patch: String) -> Int { min(6000, patch.split(separator: "\n", omittingEmptySubsequences: false).filter { !isHeader($0) }.count) }
+    static func visibleLineCount(_ patch: String) -> Int {
+        var lines = patch.split(separator: "\n", omittingEmptySubsequences: false).filter { !isHeader($0) }
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        return min(6000, lines.count)
+    }
     private static let hunkPattern = try! NSRegularExpression(pattern: #"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$"#)
     // Caps very large patches to keep layout responsive; copy still has the full text.
     static func render(_ patch: String) -> NSAttributedString {
         let font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), gutterFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
         let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = 2; paragraph.minimumLineHeight = 16
+        // The default 12 tab stops end near 336pt and AppKit wraps any tab past them; use an endless 4-column interval.
+        paragraph.tabStops = []; paragraph.defaultTabInterval = 4 * ("0" as NSString).size(withAttributes: [.font: font]).width
         let result = NSMutableAttributedString()
-        let lines = patch.split(separator: "\n", omittingEmptySubsequences: false).filter { !isHeader($0) }
+        var lines = patch.split(separator: "\n", omittingEmptySubsequences: false).filter { !isHeader($0) }
+        while lines.last?.isEmpty == true { lines.removeLast() }
         var old = 0, new = 0
+        // Pad rows to a common width so added/removed backgrounds form even bands.
+        let widest = lines.prefix(6000).reduce(0) { max($0, $1.count) }
+        let band = min(widest, 240), padRows = lines.count * band <= 600_000
         func gutter(_ a: Int?, _ b: Int?) -> String { (a.map { String($0) } ?? "").leftPad(4) + " " + (b.map { String($0) } ?? "").leftPad(4) + "  " }
         for (index, line) in lines.prefix(6000).enumerated() {
             let text = String(line), end = index < min(lines.count, 6000) - 1 ? "\n" : ""
@@ -181,7 +252,8 @@ struct PatchTextView: NSViewRepresentable {
             if let background { attributes[.backgroundColor] = background }
             var gutterAttributes = attributes; gutterAttributes[.font] = gutterFont; gutterAttributes[.foregroundColor] = NSColor.tertiaryLabelColor
             result.append(NSAttributedString(string: " " + prefix, attributes: gutterAttributes))
-            result.append(NSAttributedString(string: text + "    " + end, attributes: attributes))
+            let pad = padRows && background != nil ? max(4, band - text.count + 4) : 4
+            result.append(NSAttributedString(string: text + String(repeating: " ", count: pad) + end, attributes: attributes))
         }
         if lines.count > 6000 { result.append(NSAttributedString(string: "\n… 还有 \(lines.count - 6000) 行，请复制完整 diff 查看", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])) }
         return result

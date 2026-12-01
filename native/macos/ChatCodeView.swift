@@ -41,6 +41,8 @@ enum ChatCodeHighlight {
         let key = (language + "\n" + text) as NSString
         if let found = cache.object(forKey: key) { return found }
         let paragraph = NSMutableParagraphStyle(); paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
+        // AppKit's 12 default tab stops run out near 336pt and force a wrap; tabs here are 4 columns forever.
+        paragraph.tabStops = []; paragraph.defaultTabInterval = 4 * ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)]).width
         let value = NSMutableAttributedString(string: text, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
         if !["text", "txt", "log"].contains(language) {
             let rules: [(String, NSColor)] = [

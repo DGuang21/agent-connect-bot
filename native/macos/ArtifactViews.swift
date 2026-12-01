@@ -7,7 +7,10 @@ struct ArtifactReference: Identifiable, Hashable {
     let path: String
     let title: String
     var id: String { path }
-    var symbol: String { let ext = URL(fileURLWithPath: path).pathExtension.lowercased(); return ["html", "htm", "svg"].contains(ext) ? "safari" : ["png", "jpg", "jpeg", "webp", "gif"].contains(ext) ? "photo" : ext == "pdf" ? "doc.richtext" : "doc.text" }
+    var ext: String { URL(fileURLWithPath: path).pathExtension.lowercased() }
+    var symbol: String { ["html", "htm", "svg"].contains(ext) ? "safari" : ["png", "jpg", "jpeg", "webp", "gif"].contains(ext) ? "photo" : ext == "pdf" ? "doc.richtext" : ["md", "markdown", "txt"].contains(ext) ? "doc.plaintext" : ["json", "yaml", "yml", "toml", "xml"].contains(ext) ? "curlybraces" : ["csv", "xlsx", "xls"].contains(ext) ? "tablecells" : ext.isEmpty ? "doc" : "chevron.left.forwardslash.chevron.right" }
+    /// Hue per file family so a list of artifacts scans by type at a glance.
+    var tint: Color { ["html", "htm", "svg"].contains(ext) ? .blue : ["png", "jpg", "jpeg", "webp", "gif"].contains(ext) ? .purple : ext == "pdf" ? .red : ["md", "markdown", "txt"].contains(ext) ? .gray : ["json", "yaml", "yml", "toml", "xml"].contains(ext) ? .orange : ["csv", "xlsx", "xls"].contains(ext) ? .green : .teal }
     static func extract(_ value: [String: Any]) -> [ArtifactReference] {
         guard ["assistant_message", "file_change"].contains(value["type"] as? String ?? "") else { return [] }
         var result = (value["changes"] as? [[String: Any]] ?? []).compactMap { c -> ArtifactReference? in guard let p = c["path"] as? String, !p.isEmpty else { return nil }; return .init(path: p, title: URL(fileURLWithPath: p).lastPathComponent) }
@@ -92,21 +95,35 @@ struct ArtifactList: View {
 struct ArtifactCard: View {
     @EnvironmentObject var model: AppModel
     let reference: ArtifactReference
+    /// Fills the inspector width and shows the folder path instead of the file name.
+    var wide = false
     @State private var hovering = false
+    private var detail: String {
+        guard wide else { return URL(fileURLWithPath: reference.path).lastPathComponent }
+        let folder = (reference.path as NSString).deletingLastPathComponent
+        return folder.isEmpty ? reference.path : (folder as NSString).abbreviatingWithTildeInPath
+    }
     var body: some View {
         Button { model.previewFile(reference) } label: {
-            HStack(spacing: 12) {
-                Image(systemName: reference.symbol).font(.system(size: 17, weight: .light)).foregroundStyle(.secondary).frame(width: 34, height: 38).background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 7))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(reference.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    Text(URL(fileURLWithPath: reference.path).lastPathComponent).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1)
+            HStack(spacing: 11) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: reference.symbol).font(.system(size: 15, weight: .regular)).foregroundStyle(reference.tint)
+                        .frame(width: 34, height: 38).background(reference.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    if !reference.ext.isEmpty {
+                        Text(reference.ext.prefix(4).uppercased()).font(.system(size: 7, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                            .padding(.horizontal, 3).frame(height: 11).background(reference.tint.opacity(0.85), in: RoundedRectangle(cornerRadius: 3)).offset(x: 4, y: 3)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(reference.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    Text(detail).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.head)
                 }
                 Spacer(minLength: 10)
-                Image(systemName: "sidebar.right").font(.system(size: 12)).foregroundStyle(hovering ? Color.primary : Color.secondary.opacity(0.6))
-            }.padding(10).frame(maxWidth: 420, alignment: .leading)
-                .background(hovering ? Color.primary.opacity(0.045) : Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(hovering ? 0.13 : 0.08), lineWidth: 1)).contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { hovering = $0 }.help("打开预览 · " + reference.path)
+                Image(systemName: "arrow.up.forward.square").font(.system(size: 12)).foregroundStyle(hovering ? Color.agentAccent : Color.secondary.opacity(0.5))
+            }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: wide ? .infinity : 420, alignment: .leading)
+                .background(hovering ? Color.primary.opacity(0.04) : DS.codeSurface, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(hovering ? 0.13 : 0.08), lineWidth: 0.75)).contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }.animation(.easeOut(duration: 0.12), value: hovering).help("打开预览 · " + reference.path)
     }
 }
 struct ArtifactPreviewView: View {

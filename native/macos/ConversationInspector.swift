@@ -23,10 +23,11 @@ struct ConversationInspector: View {
         VStack(spacing: 0) {
             HStack(spacing: DS.Space.s) {
                 InspectorTabs(tabs: tabs, selection: $tab, title: { ["changes": "改动", "terminal": "终端", "artifacts": "工件", "dispatch": "调度"][$0.rawValue]! },
-                              symbol: { ["changes": "plusminus", "terminal": "terminal", "artifacts": "doc.richtext", "dispatch": "point.3.connected.trianglepath.dotted"][$0.rawValue]! }, badge: badge)
+                              symbol: { ["changes": "plusminus.circle", "terminal": "apple.terminal", "artifacts": "doc.richtext", "dispatch": "point.3.connected.trianglepath.dotted"][$0.rawValue]! },
+                              badge: { $0 == .terminal ? 0 : badge($0) }, live: { $0 == .terminal && badge($0) > 0 })
                 Spacer(minLength: 0)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24) }.buttonStyle(QuietButtonStyle()).help("关闭检查器").accessibilityLabel("关闭检查器")
-            }.padding(.horizontal, 10).frame(height: DS.headerHeight).windowDragArea()
+                HeaderIconButton(symbol: "sidebar.trailing", title: "关闭检查器", action: close)
+            }.padding(.leading, 12).padding(.trailing, 10).frame(height: DS.headerHeight).windowDragArea()
             Divider().opacity(0.6)
             Group {
                 switch tab {
@@ -43,9 +44,18 @@ struct ConversationInspector: View {
     private var artifacts: some View {
         Group {
             if model.artifactReferences.isEmpty {
-                VStack(spacing: 8) { Image(systemName: "doc.richtext").font(.system(size: 26, weight: .light)).foregroundStyle(.tertiary); Text("还没有工件").font(.headline); Text("Agent 回复里的文件链接、改动文件会出现在这里。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                PanelEmptyState(symbol: "doc.richtext", title: "还没有工件", detail: "Agent 回复里链接的文件和改动过的文件会收集在这里，点击即可预览。")
             } else {
-                ScrollView { LazyVStack(alignment: .leading, spacing: DS.Space.s) { ForEach(model.artifactReferences) { ArtifactCard(reference: $0) } }.padding(DS.Space.l) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Text("\(model.artifactReferences.count) 个工件").font(.system(size: 12, weight: .semibold))
+                            Text("· 点击在右侧预览").font(.system(size: 11.5)).foregroundStyle(.tertiary)
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 2)
+                        LazyVStack(alignment: .leading, spacing: 6) { ForEach(model.artifactReferences) { ArtifactCard(reference: $0, wide: true) } }
+                    }.padding(DS.Space.m)
+                }
             }
         }
     }

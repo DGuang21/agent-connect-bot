@@ -41,30 +41,105 @@ enum DS {
     static let composer = Color.adaptive(0xFFFFFF, 0x1F1F21)
     static let textMuted = Color.primary.opacity(0.6)
     static let textFaint = Color.primary.opacity(0.45)
+    /// Raised thumb of capsule segmented controls (white on light, lifted grey on dark).
+    static let segmentThumb = Color.adaptive(0xFFFFFF, 0x3A3A3C)
 }
 
-/// Segmented tab bar used by the conversation inspector.
+/// Tab bar of the conversation inspector. Shows icon + title + count when the
+/// pane is wide enough; otherwise only the selected tab keeps its title.
 struct InspectorTabs<Tab: Hashable & Identifiable>: View {
     let tabs: [Tab]
     @Binding var selection: Tab
     let title: (Tab) -> String
     let symbol: (Tab) -> String
     let badge: (Tab) -> Int
+    var live: (Tab) -> Bool = { _ in false }
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            PillSegments(items: tabs, selection: $selection, title: title, symbol: symbol, badge: badge, live: live)
+            PillSegments(items: tabs, selection: $selection, title: title, symbol: symbol, badge: badge, live: live, compact: true)
+        }
+    }
+}
+
+/// Capsule segmented control with a raised thumb that slides between items.
+/// Shared by the inspector tabs and the change-scope switch.
+struct PillSegments<Item: Hashable>: View {
+    let items: [Item]
+    @Binding var selection: Item
+    let title: (Item) -> String
+    var symbol: ((Item) -> String)? = nil
+    var badge: (Item) -> Int = { _ in 0 }
+    var live: (Item) -> Bool = { _ in false }
+    var compact = false
+    var height: CGFloat = 26
+    @Namespace private var thumb
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(tabs) { tab in
-                Button { selection = tab } label: {
-                    HStack(spacing: 5) {
-                        Text(title(tab)).font(.system(size: 12, weight: selection == tab ? .semibold : .regular))
-                        if badge(tab) > 0 { Text("\(badge(tab))").font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(selection == tab ? Color.agentAccent : Color.secondary).padding(.horizontal, 5).frame(minWidth: 16, minHeight: 15).background(selection == tab ? Color.agentAccent.opacity(0.12) : Color.primary.opacity(0.07), in: Capsule()) }
-                    }
-                    .foregroundStyle(selection == tab ? Color.primary : .secondary)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(selection == tab ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel(title(tab)).accessibilityAddTraits(selection == tab ? .isSelected : [])
+            ForEach(items, id: \.self) { item in
+                PillSegment(title: title(item), symbol: symbol?(item), badge: badge(item), live: live(item), selected: selection == item,
+                            showTitle: !compact || selection == item || symbol == nil, thumb: thumb, height: height) {
+                    guard selection != item else { return }
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { selection = item }
+                }
             }
-        }
+        }.padding(2).background(Color.primary.opacity(0.055), in: Capsule())
+    }
+}
+
+private struct PillSegment: View {
+    let title: String
+    let symbol: String?
+    let badge: Int
+    let live: Bool
+    let selected: Bool
+    let showTitle: Bool
+    let thumb: Namespace.ID
+    let height: CGFloat
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .medium)).frame(width: 14) }
+                if showTitle { Text(title).font(.system(size: 12, weight: selected ? .semibold : .medium)).lineLimit(1).fixedSize() }
+                if badge > 0 {
+                    Text(badge > 99 ? "99+" : "\(badge)").font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(selected ? Color.agentAccent : Color.secondary)
+                        .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 15)
+                        .background(selected ? Color.agentAccent.opacity(0.13) : Color.primary.opacity(0.07), in: Capsule())
+                }
+                if live { Circle().fill(Color.green).frame(width: 6, height: 6) }
+            }
+            .foregroundStyle(selected ? Color.primary : hovering ? Color.primary.opacity(0.85) : Color.secondary)
+            .padding(.horizontal, showTitle ? 10 : 8).frame(height: height)
+            .background {
+                if selected {
+                    Capsule().fill(DS.segmentThumb).shadow(color: .black.opacity(0.10), radius: 1.5, y: 0.5)
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5))
+                        .matchedGeometryEffect(id: "thumb", in: thumb)
+                } else if hovering { Capsule().fill(Color.primary.opacity(0.045)) }
+            }
+            .contentShape(Capsule())
+        }.buttonStyle(.plain).onHover { hovering = $0 }.help(title).accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Empty / error state for side panels: a soft disc with the glyph, a title and one line of guidance.
+struct PanelEmptyState: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    var tint: Color = .secondary
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(systemName: symbol).font(.system(size: 21, weight: .regular)).foregroundStyle(tint)
+                .frame(width: 54, height: 54).background(Color.primary.opacity(0.045), in: Circle())
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.05)))
+            Text(title).font(.system(size: 14, weight: .semibold)).padding(.top, 14)
+            Text(detail).font(.system(size: 12.5)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(2).frame(maxWidth: 270).padding(.top, 6)
+        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
