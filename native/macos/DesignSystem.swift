@@ -143,6 +143,54 @@ struct PanelEmptyState: View {
     }
 }
 
+/// One card surface for every settings pane: opaque panel, hairline border, faint lift.
+extension View {
+    func settingsCard(padding: CGFloat = 18) -> some View {
+        self.padding(padding).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DS.panel, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.035), radius: 8, y: 2)
+    }
+}
+
+/// Small status capsule with a dot, used on account, device and service cards.
+struct ToneBadge: View {
+    enum Tone { case ok, warn, idle, info }
+    let text: String
+    var tone: Tone = .idle
+    private var color: Color { switch tone { case .ok: DiffColors.added; case .warn: .orange; case .idle: .secondary; case .info: .agentAccent } }
+    var body: some View {
+        HStack(spacing: 5) { Circle().fill(color).frame(width: 6, height: 6); Text(text).font(.system(size: 11, weight: .medium)).lineLimit(1) }
+            .foregroundStyle(color).padding(.horizontal, 8).frame(height: 20).background(color.opacity(tone == .idle ? 0.08 : 0.11), in: Capsule())
+    }
+}
+
+/// Heading above a group of settings cards.
+struct SettingsSectionHeader: View {
+    let title: String
+    var detail: String? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 13, weight: .semibold))
+            if let detail { Text(detail).font(.system(size: 12)).foregroundStyle(.secondary) }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 2).padding(.top, 6)
+    }
+}
+
+/// Rounded capsule meter for quotas and balances.
+struct MeterBar: View {
+    let value: Double
+    var tint: Color = .agentAccent
+    var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.07))
+                Capsule().fill(LinearGradient(colors: [tint.opacity(0.75), tint], startPoint: .leading, endPoint: .trailing)).frame(width: max(6, proxy.size.width * min(1, max(0, value))))
+            }
+        }.frame(height: 6)
+    }
+}
+
 /// 28pt square title-bar control with hover feedback; one size across every header.
 struct HeaderIconButton: View {
     let symbol: String

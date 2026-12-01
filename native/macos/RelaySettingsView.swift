@@ -22,11 +22,13 @@ struct RelaySettingsView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Image(systemName: "iphone.and.arrow.forward").font(.title2).foregroundStyle(Color.agentAccent)
+            HStack(spacing: 12) {
+                Image(systemName: "iphone.gen3.radiowaves.left.and.right").font(.system(size: 17)).foregroundStyle(Color.agentAccent)
+                    .frame(width: 38, height: 38).background(Color.agentAccent.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 3) { Text("手机访问").font(.headline); Text(model.relay.status).font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                ToneBadge(text: model.relay.connected ? "已连接" : model.relay.enabled ? "连接中" : "未启用", tone: model.relay.connected ? .ok : model.relay.enabled ? .warn : .idle)
                 if model.relay.enabled { Button("关闭中转") { perform("relayDisable") }.disabled(busy) }
             }
             Text("手机 App 扫码后，可查看已接入设备与完整对话、发送消息、新建对话和处理审批。此 Mac 需要保持运行并联网。").font(.callout).foregroundStyle(.secondary)
@@ -58,7 +60,7 @@ struct RelaySettingsView: View {
                 HStack { Image(systemName: "iphone"); VStack(alignment: .leading) { Text(phone.name); Text(phone.online && model.relay.connected ? "在线" : "离线").font(.caption).foregroundStyle(.secondary) }; Spacer(); Button("移除") { removing = phone }.disabled(!model.relay.connected || busy) }
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
-        }.padding(18).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 14))
+        }.settingsCard()
             .onAppear { server = model.relay.server; allowLocal = server.hasPrefix("http://") }
             .onChange(of: model.relay.server) { _, value in if server.isEmpty { server = value; allowLocal = value.hasPrefix("http://") } }
             .confirmationDialog("移除此手机的访问权限？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) { Button("移除手机", role: .destructive) { if let phone = removing { perform("relayRevoke", ["deviceId": phone.id]) }; removing = nil } } message: { Text("会立即断开连接，之后需要重新扫码配对。") }

@@ -11,18 +11,17 @@ struct DevicesSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(spacing: 16) {
-                    RelaySettingsView()
+                VStack(spacing: 12) {
+                    if let notice = model.accountNotice { Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(Color.agentAccent).font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Color.agentAccent.opacity(0.07), in: RoundedRectangle(cornerRadius: 10)) }
+                    SettingsSectionHeader(title: "远程 Agent", detail: "登录账号后，账号下运行中的设备会自动出现。")
                     ForEach(["codex", "kimi"], id: \.self) { provider in accountCard(provider) }
                     DSHRemoteSettingsView()
-                    VStack(alignment: .leading, spacing: 14) {
-                        Text("本机 Agent").font(.title3.weight(.semibold))
-                        Text("复用各 Agent 在本机的登录和配置。接入后可查看会话，并在指定项目里运行任务。").font(.callout).foregroundStyle(.secondary)
-                        ForEach(model.localAgents) { agent in LocalAgentRow(agent: agent).environmentObject(model) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    if let notice = model.accountNotice { Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(Color.agentAccent).font(.callout).frame(maxWidth: .infinity, alignment: .leading) }
+                    SettingsSectionHeader(title: "本机 Agent", detail: "复用各 Agent 在本机的登录和配置，接入后可在指定项目里运行任务。")
+                    ForEach(model.localAgents) { agent in LocalAgentRow(agent: agent).environmentObject(model) }
+                    SettingsSectionHeader(title: "手机访问", detail: "通过中转服务器，用手机查看对话、发送消息和处理审批。")
+                    RelaySettingsView()
                     if let error = model.error { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                }.padding(24)
+                }.padding(.horizontal, 24).padding(.vertical, 18)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
             .confirmationDialog("断开这个 Agent 的账号？", isPresented: Binding(get: { logoutProvider != nil }, set: { if !$0 { logoutProvider = nil } })) { Button("断开连接", role: .destructive) { if let p = logoutProvider { model.accountAction("logout", provider: p) }; logoutProvider = nil } } message: { Text("会移除此客户端的登录状态。桌面 Agent 和原有对话不受影响。") }
@@ -39,6 +38,7 @@ struct DevicesSettingsView: View {
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                accountBadge(connected: connected, codex: codex, verified: verified, devices: devices)
                 if connected { accountMenu(provider, verified: verified, busy: busy) }
             }
             if !connected {
@@ -78,7 +78,7 @@ struct DevicesSettingsView: View {
                             if index > 0 { Divider() }
                             deviceRow(device, provider: provider, verified: verified, busy: busy)
                         }
-                    }.padding(.horizontal, 12).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+                    }.padding(.horizontal, 12).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 11)).overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.05)))
                 } else if verified {
                     Text(codex ? "账号下还没有发现主机。可直接用目标主机生成的配对码添加。" : "还没有发现设备。在目标设备的 Kimi Code 中用同一账号登录并保持 Kimi Remote 运行，然后刷新。").font(.callout).foregroundStyle(.secondary)
                 }
@@ -94,7 +94,13 @@ struct DevicesSettingsView: View {
                 Button("取消") { model.action("cancelLogin"); model.accountBusy = nil }.font(.caption)
             }
             if let error = account?.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange) }
-        }.padding(18).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14)).overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08)) }
+        }.settingsCard()
+    }
+    private func accountBadge(connected: Bool, codex: Bool, verified: Bool, devices: [RemoteDevice]) -> ToneBadge {
+        guard connected else { return ToneBadge(text: codex ? "未登录" : "未连接") }
+        guard verified else { return ToneBadge(text: "待验证", tone: .warn) }
+        let online = devices.filter(\.online).count
+        return ToneBadge(text: "\(online) 台在线", tone: online > 0 ? .ok : .idle)
     }
     private func accountSummary(_ provider: String, connected: Bool, verified: Bool, devices: [RemoteDevice]) -> String {
         guard connected else { return provider == "codex" ? "未登录" : "未连接" }
@@ -130,13 +136,14 @@ struct DevicesSettingsView: View {
     private func deviceRow(_ device: RemoteDevice, provider: String, verified: Bool, busy: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: device.admitted ? "desktopcomputer" : "lock.desktopcomputer").foregroundStyle(.secondary).frame(width: 18)
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: device.admitted ? "desktopcomputer" : "lock.desktopcomputer").font(.system(size: 14)).foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32).background(DS.panel, in: RoundedRectangle(cornerRadius: 8)).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.07)))
+                    Circle().fill(device.online ? DiffColors.added : Color.secondary.opacity(0.5)).frame(width: 8, height: 8).overlay(Circle().strokeBorder(DS.panel, lineWidth: 1.5)).offset(x: 2, y: 2)
+                }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(device.name).font(.callout)
-                    HStack(spacing: 5) {
-                        Circle().fill(device.online ? Color.green.opacity(0.75) : Color.secondary.opacity(0.35)).frame(width: 6, height: 6)
-                        Text("\(device.accessLabel) · \(device.online ? "在线" : "离线")")
-                    }.font(.caption).foregroundStyle(.secondary)
+                    Text(device.name).font(.system(size: 13, weight: .medium))
+                    Text("\(device.accessLabel) · \(device.online ? "在线" : "离线")").font(.caption).foregroundStyle(.secondary)
                     if let error = device.error { Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2) }
                 }
                 Spacer()

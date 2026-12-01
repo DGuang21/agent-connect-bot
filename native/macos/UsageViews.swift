@@ -98,11 +98,11 @@ struct QuotaSettingsView: View {
     @EnvironmentObject var model: AppModel
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) { Text("账号额度与余额").font(.title2.weight(.semibold)); Text("按已接入设备显示。相同账号的额度可能共享，不合并相加。").font(.callout).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center) {
+                    Text("按已接入设备显示。同一账号的额度可能是共享的，不会相加。").font(.system(size: 12)).foregroundStyle(.secondary)
                     Spacer()
-                    Button { model.refreshQuotas() } label: { Label("刷新", systemImage: "arrow.clockwise") }.disabled(model.loadingQuotas)
+                    Button { model.refreshQuotas() } label: { Label("刷新", systemImage: "arrow.clockwise") }.controlSize(.small).disabled(model.loadingQuotas)
                 }
                 if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取额度，补全远程设备…").foregroundStyle(.secondary) } }
                 if let error = model.quotaError { Text(error).font(.caption).foregroundStyle(.orange) }
@@ -118,21 +118,28 @@ struct QuotaSettingsView: View {
                         }
                         ForEach(row.windows) { window in
                             VStack(spacing: 7) {
-                                HStack { Text(window.label).font(.callout); Spacer(); Text("剩余 \(Int(window.remainingPercent.rounded()))%").font(.callout.weight(.medium)).monospacedDigit() }
-                                ProgressView(value: window.remainingPercent, total: 100).tint(window.remainingPercent < 15 ? .orange : .agentAccent)
-                                if let reset = window.resetsAt.flatMap(Self.date) { HStack { Spacer(); Text("重置于 " + reset.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) } }
+                                HStack { Text(window.label).font(.callout); Spacer(); Text("剩余 \(Int(window.remainingPercent.rounded()))%").font(.callout.weight(.medium)).monospacedDigit().foregroundStyle(window.remainingPercent < 15 ? Color.orange : Color.primary) }
+                                MeterBar(value: window.remainingPercent / 100, tint: window.remainingPercent < 15 ? .orange : .agentAccent)
+                                if let reset = window.resetsAt.flatMap(Self.date) { HStack { Spacer(); Text("重置于 " + ChatFormatting.stamp(reset)).font(.caption).foregroundStyle(.secondary) } }
                             }
                         }
                         ForEach(Array(row.balances.enumerated()), id: \.offset) { _, balance in HStack { Text(balance.label).font(.callout); Spacer(); Text(balance.display).font(.title3.weight(.semibold)).monospacedDigit() } }
                         if let error = row.error { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange); if row.updatedAt != nil { Text("以上为上次成功获取的数据。").font(.caption).foregroundStyle(.secondary) } }
                         if let note = row.note { Text(note).font(.caption).foregroundStyle(.secondary) }
                         if row.windows.isEmpty && row.balances.isEmpty && row.note == nil && row.error == nil { Text("当前连接没有返回账号额度。").font(.caption).foregroundStyle(.secondary) }
-                        HStack { Text(row.source); Spacer(); if let date = row.updatedAt.flatMap(Self.date) { Text(date, style: .relative); Text("前更新") } }.font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }.padding(18).background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 13))
+                        HStack { Text(row.source); Spacer(); if let date = row.updatedAt.flatMap(Self.date) { Text(Self.updated(date)) } }.font(.system(size: 10)).foregroundStyle(.tertiary)
+                    }.settingsCard()
                 }
                 Text("打开此页时读取，可手动刷新；后台不轮询额度。未提供数据不代表额度为零。").font(.caption).foregroundStyle(.secondary)
-            }.padding(24)
+            }.padding(.horizontal, 24).padding(.vertical, 18)
         }.task { model.refreshQuotas() }
+    }
+    /// "刚刚更新", "5 分钟前更新", otherwise the stamp: "14:20 更新" / "11月30日 14:20 更新".
+    static func updated(_ date: Date, now: Date = Date()) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "刚刚更新" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) 分钟前更新" }
+        return ChatFormatting.stamp(date, now: now) + " 更新"
     }
     static func date(_ text: String) -> Date? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: text) ?? ISO8601DateFormatter().date(from: text) }
 }

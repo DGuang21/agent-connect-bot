@@ -10,11 +10,8 @@ struct AIModelsSettingsView: View {
     @State private var removing = false
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("自己的 AI，统一调度").font(.title2.weight(.semibold))
-                    Text("新对话中选择这里的模型，即可直接对话，或让 AI 查找已接入的设备、项目与对话并下发任务。").font(.callout).foregroundStyle(.secondary)
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                Text("在新对话里选这里的模型，可以直接对话，也可以让 AI 查找已接入的设备、项目和对话并下发任务。").font(.system(size: 12)).foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     if !store.profiles.isEmpty {
                         Picker("已配置模型", selection: Binding(get: { form.id }, set: { id in if let value = store.profiles.first(where: { $0.id == id }) { form = value; status = "" } })) {
@@ -26,6 +23,16 @@ struct AIModelsSettingsView: View {
                     Button("添加模型", systemImage: "plus") { form = DirectAIProfile(); status = "" }
                 }
                 VStack(alignment: .leading, spacing: 15) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles").font(.system(size: 14)).foregroundStyle(Color.purple).frame(width: 32, height: 32).background(Color.purple.opacity(0.11), in: RoundedRectangle(cornerRadius: 9))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(form.name.isEmpty ? "新模型" : form.name).font(.system(size: 14, weight: .semibold))
+                            Text(form.model.isEmpty ? "填写 OpenAI 兼容接口的地址、模型 ID 和 API Key" : form.model).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        ToneBadge(text: store.profiles.contains(where: { $0.id == form.id }) ? "已保存" : "未保存", tone: store.profiles.contains(where: { $0.id == form.id }) ? .ok : .idle)
+                    }
+                    Divider().opacity(0.6)
                     field("名称") { TextField("例如：我的 DeepSeek / 私有模型", text: $form.name) }
                     field("API 地址") { TextField("https://api.example.com/v1", text: $form.baseURL) }
                     Text("支持 OpenAI 兼容的 Chat Completions 接口与工具调用。本机服务可使用 localhost 地址。").font(.caption).foregroundStyle(.secondary)
@@ -34,7 +41,7 @@ struct AIModelsSettingsView: View {
                     HStack { Text("上下文窗口（可选）").font(.callout); Spacer(); TextField("0", value: $form.contextWindow, format: .number.grouping(.never)).textFieldStyle(.roundedBorder).frame(width: 120); Text("tokens").foregroundStyle(.secondary) }
                     Toggle("请求返回 Token 用量", isOn: Binding(get: { form.requestUsage != false }, set: { form.requestUsage = $0 })).font(.callout).help("用于统计实际消耗；不兼容 stream_options 的服务可关闭。")
                     Text("填 0 表示未知，不估算容量。仅在服务返回 token 用量后显示上下文比例。").font(.caption).foregroundStyle(.secondary)
-                }.textFieldStyle(.roundedBorder)
+                }.textFieldStyle(.roundedBorder).settingsCard()
                 HStack {
                     if store.profiles.contains(where: { $0.id == form.id }) { Button("移除配置", role: .destructive) { removing = true }.disabled(checking) }
                     Spacer()
@@ -44,13 +51,12 @@ struct AIModelsSettingsView: View {
                 }
                 if !status.isEmpty { Label(status, systemImage: failed ? "exclamationmark.circle" : "checkmark.circle").font(.callout).foregroundStyle(failed ? Color.orange : Color.secondary) }
                 if let notice = store.notice { Text(notice).font(.caption).foregroundStyle(.orange) }
-                Divider()
                 Text("该模型会收到你在此模式下发送的消息，以及调度时所需的设备、项目或对话内容。AI 模型配置独立于 Codex / Kimi 等 Agent 账号。外部 MCP 访问仍由「AI 接入」设置控制。").font(.caption).foregroundStyle(.secondary)
                 Text("调度记录保存在本机。任务执行与工具审批仍发生在目标 Agent 中，可以从任务卡片进入查看。").font(.caption).foregroundStyle(.secondary)
                 if store.chats.contains(where: { $0.archived == true }) {
                     DisclosureGroup("已归档的 AI 对话") { ForEach(store.chats.filter { $0.archived == true }) { chat in HStack { Text(chat.title).lineLimit(1); Spacer(); Button("恢复") { do { _ = try store.manage(chat.id, action: "restore", value: "") } catch { status = error.localizedDescription; failed = true } } }.padding(.vertical, 5) } }
                 }
-            }.padding(28)
+            }.padding(.horizontal, 24).padding(.vertical, 18)
         }.onAppear { if let first = store.profiles.first { form = first } }
             .confirmationDialog("移除此模型配置？", isPresented: $removing) { Button("移除配置", role: .destructive) { do { try store.deleteProfile(form.id); form = store.profiles.first ?? DirectAIProfile(); status = "配置已移除，对话记录已保留。"; failed = false } catch { status = error.localizedDescription; failed = true } } }
     }

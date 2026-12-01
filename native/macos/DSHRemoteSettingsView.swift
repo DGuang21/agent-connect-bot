@@ -19,6 +19,7 @@ struct DSHRemoteSettingsView: View {
                 }
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
+                ToneBadge(text: device != nil ? "已连接" : configured ? "服务未打开" : "未连接", tone: device != nil ? .ok : configured ? .warn : .idle)
                 if configured { Button("修改连接") { editing.toggle() }.controlSize(.small) }
             }
             Text("使用 DSH Web 的登录链接接入。服务打开时显示会话，关闭后自动移出在线列表。").font(.callout).foregroundStyle(.secondary)
@@ -31,7 +32,7 @@ struct DSHRemoteSettingsView: View {
             }
             if let device { DeviceDescriptionEditor(device: device) }
             if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-        }.padding(18).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14)).overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08)))
+        }.settingsCard()
             .onAppear { name = model.dshRemote["name"] as? String ?? "DSH" }
     }
     private func save(disconnect: Bool = false) {

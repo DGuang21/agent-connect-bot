@@ -4,84 +4,190 @@ struct ConnectionsView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     private var tab: String { model.settingsTab }
+    /// Settings panes: key, title, symbol, tile colour and the one-line description shown under the title.
+    private static let panes: [(key: String, title: String, symbol: String, tint: Color, detail: String)] = [
+        ("devices", "设备", "desktopcomputer", .blue, "接入 Codex、Kimi、DSH 与本机 Agent，管理手机访问"),
+        ("appearance", "外观", "circle.lefthalf.filled", .indigo, "主题与布局，选择会自动保存"),
+        ("quota", "额度", "gauge.with.dots.needle.67percent", .orange, "各设备账号的用量窗口与余额"),
+        ("models", "AI 模型", "sparkles", .purple, "接入自己的 OpenAI 兼容模型，直接对话或调度设备"),
+        ("ai", "AI 接入", "point.3.connected.trianglepath.dotted", .teal, "通过 MCP 让其他 Agent 读取对话、下发任务"),
+        ("about", "关于", "info.circle", .gray, "版本、数据存放位置与说明")
+    ]
+    private var current: (key: String, title: String, symbol: String, tint: Color, detail: String) { Self.panes.first { $0.key == tab } ?? Self.panes[Self.panes.count - 1] }
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("设置").font(.title2.weight(.semibold)).padding(.bottom, 18)
-                navigation("设备", "desktopcomputer", "devices")
-                navigation("外观", "circle.lefthalf.filled", "appearance")
-                navigation("额度", "chart.pie", "quota")
-                navigation("AI 模型", "sparkles", "models")
-                navigation("AI 接入", "point.3.connected.trianglepath.dotted", "ai")
-                navigation("关于", "info.circle", "about")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("设置").font(.system(size: 18, weight: .semibold)).padding(.horizontal, 10).padding(.top, 22).padding(.bottom, 14)
+                ForEach(Self.panes, id: \.key) { pane in navigation(pane.title, pane.symbol, pane.key, pane.tint) }
                 Spacer()
-                Text("Agent Connect").font(.caption).foregroundStyle(.secondary)
-            }.padding(20).frame(width: 160).background(.bar)
-            Divider()
+                HStack(spacing: 8) {
+                    AgentMark(provider: "assistant", size: 18)
+                    VStack(alignment: .leading, spacing: 1) { Text("Agent Connect").font(.system(size: 11, weight: .medium)); Text("版本 0.4.0").font(.system(size: 10)).foregroundStyle(.tertiary) }
+                }.padding(.horizontal, 10).padding(.bottom, 16)
+            }.padding(.horizontal, 10).frame(width: 196).background(Color.workspaceSidebar)
+            Rectangle().fill(DS.hairline).frame(width: 1)
             VStack(spacing: 0) {
-                HStack { Text(tab == "devices" ? "设备" : tab == "appearance" ? "外观" : tab == "quota" ? "额度" : tab == "models" ? "AI 模型" : tab == "ai" ? "AI 接入" : "关于").font(.headline); Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.cancelAction) }.padding(20)
-                Divider()
-                if tab == "devices" { DevicesSettingsView().environmentObject(model) }
-                else if tab == "appearance" { AppearanceSettingsView() }
-                else if tab == "quota" { QuotaSettingsView().environmentObject(model) }
-                else if tab == "models" { AIModelsSettingsView(store: model.directAI).environmentObject(model) }
-                else if tab == "ai" { aiPanel }
-                else { aboutPanel }
-            }.frame(maxWidth: .infinity)
-        }.frame(width: 880, height: 700).task { model.action("settings") }
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: current.symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(.white)
+                        .frame(width: 32, height: 32).background(current.tint.gradient, in: RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(current.title).font(.system(size: 16, weight: .semibold))
+                        Text(current.detail).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    HeaderIconButton(symbol: "xmark", title: "关闭设置") { dismiss() }.keyboardShortcut(.cancelAction)
+                }.padding(.horizontal, 24).frame(height: 68)
+                Rectangle().fill(DS.hairline).frame(height: 1)
+                Group {
+                    if tab == "devices" { DevicesSettingsView().environmentObject(model) }
+                    else if tab == "appearance" { AppearanceSettingsView() }
+                    else if tab == "quota" { QuotaSettingsView().environmentObject(model) }
+                    else if tab == "models" { AIModelsSettingsView(store: model.directAI).environmentObject(model) }
+                    else if tab == "ai" { aiPanel }
+                    else { aboutPanel }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.workspaceSidebar.opacity(0.55))
+            }.frame(maxWidth: .infinity).background(Color.workspaceCanvas)
+        }.frame(width: 900, height: 700).task { model.action("settings") }
     }
-    private func navigation(_ name: String, _ icon: String, _ key: String) -> some View {
-        Button { model.settingsTab = key } label: { Label(name, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(tab == key ? Color.agentAccent.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain)
+    private func navigation(_ name: String, _ icon: String, _ key: String, _ tint: Color) -> some View {
+        SettingsNavRow(title: name, symbol: icon, tint: tint, selected: tab == key) { model.settingsTab = key }
     }
     private var aiPanel: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 34)).foregroundStyle(Color.agentAccent)
-                Text("让 Agent 调用你的 Agent").font(.title2.weight(.semibold))
-                Text("把 Agent Connect 加到支持 MCP 的客户端。它可以查看已接入设备、读取对话，并把新任务交给指定设备执行。").foregroundStyle(.secondary)
-                Toggle("允许读取设备与对话", isOn: Binding(get: { model.aiEnabled }, set: { model.saveAI(enabled: $0, tasks: model.aiTasks) }))
-                Toggle("允许下发新任务", isOn: Binding(get: { model.aiTasks }, set: { model.saveAI(enabled: model.aiEnabled, tasks: $0) })).disabled(!model.aiEnabled)
-                Divider()
-                LabeledContent("MCP 地址", value: model.aiAccess["endpoint"] as? String ?? "http://127.0.0.1:47821/mcp").textSelection(.enabled)
-                Button("复制 MCP 配置") { model.action("copyAIConfig") }.buttonStyle(.borderedProminent).disabled(!model.aiEnabled)
-                Text("配置包含访问密钥，仅粘贴到你信任的本机 Agent。密钥保存在 macOS 钥匙串；服务仅监听本机，退出应用后停止。").font(.caption).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 10) {
-                    Label("读取设备与描述", systemImage: "desktopcomputer")
-                    Label("搜索和读取已连接的对话", systemImage: "text.bubble")
-                    Label("新建任务、查询进度与结果", systemImage: "arrow.up.forward.app")
-                }.font(.callout).padding(18).frame(maxWidth: .infinity, alignment: .leading).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 12))
-                Text("任务执行中的工具审批仍由你确认。请求需提供 requestKey，同一次应用运行期间重复提交不会重复创建任务。").font(.caption).foregroundStyle(.secondary)
-                if let error = model.aiAccess["error"] as? String, !error.isEmpty { Text(error).foregroundStyle(.orange) }
-                if let error = model.error { Text(error).foregroundStyle(.orange).font(.caption) }
-            }.padding(28).frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 18)).foregroundStyle(Color.teal)
+                            .frame(width: 40, height: 40).background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("让 Agent 调用你的 Agent").font(.system(size: 14, weight: .semibold))
+                            Text("把 Agent Connect 加到支持 MCP 的客户端，读取设备与对话，并把任务交给指定设备。").font(.system(size: 12)).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        ToneBadge(text: model.aiEnabled ? (model.aiTasks ? "读取与下发" : "仅读取") : "未开启", tone: model.aiEnabled ? .ok : .idle)
+                    }
+                    Divider().opacity(0.6)
+                    SettingsToggleRow(title: "允许读取设备与对话", detail: "列出已接入设备、搜索并读取已连接的对话。", isOn: Binding(get: { model.aiEnabled }, set: { model.saveAI(enabled: $0, tasks: model.aiTasks) }))
+                    SettingsToggleRow(title: "允许下发新任务", detail: "新建任务、查询进度与结果。工具审批仍由你确认。", isOn: Binding(get: { model.aiTasks }, set: { model.saveAI(enabled: model.aiEnabled, tasks: $0) })).disabled(!model.aiEnabled).opacity(model.aiEnabled ? 1 : 0.5)
+                }.settingsCard()
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("连接信息").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Image(systemName: "link").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(model.aiAccess["endpoint"] as? String ?? "http://127.0.0.1:47821/mcp").font(.system(size: 12.5, design: .monospaced)).textSelection(.enabled)
+                        Spacer()
+                        Button { model.action("copyAIConfig") } label: { Label("复制 MCP 配置", systemImage: "doc.on.doc") }.buttonStyle(.borderedProminent).controlSize(.small).disabled(!model.aiEnabled)
+                    }.padding(12).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+                    Label("配置包含访问密钥，只粘贴到你信任的本机 Agent。密钥保存在 macOS 钥匙串，服务只监听本机，退出应用后停止。", systemImage: "lock.shield").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Label("请求需带 requestKey，同一次运行期间重复提交不会重复创建任务。", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }.settingsCard()
+                if let error = model.aiAccess["error"] as? String, !error.isEmpty { Label(error, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
+                if let error = model.error { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.caption) }
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     private var aboutPanel: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 46)).foregroundStyle(Color.agentAccent)
-            Text("Agent Connect").font(.largeTitle.weight(.semibold))
-            Text("版本 0.4.0 · macOS 原生客户端").foregroundStyle(.secondary)
-            Text("在一个工作台里管理本机与远程 Agent。按设备汇集对话，保留最近使用的连接，沿用各 Agent 的工具、技能与审批流程。")
-            Divider()
-            Text("连接与数据").font(.headline)
-            Text("账号和 AI 模型凭据存储于钥匙串。远程会话列表和设备描述保存在本机，最近三天打开或连接的对话缓存在本机 SQLite；AI 调度对话单独保存在本机。远程 Codex 主机需要逐台配对。").font(.callout).foregroundStyle(.secondary)
-            Text("品牌图标来自各产品的官方应用、官网或官方代码仓库，用于标识对应 Agent。Agent Connect 是独立客户端。").font(.caption).foregroundStyle(.secondary)
-            HStack { Link("Codex", destination: URL(string: "https://github.com/openai/codex")!); Link("MCP", destination: URL(string: "https://modelcontextprotocol.io")!) }
-            Spacer()
-        }.padding(32).frame(maxWidth: .infinity, alignment: .leading)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 16) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16).fill(LinearGradient(colors: [Color.agentAccent, Color.agentAccent.opacity(0.7)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 26)).foregroundStyle(.white)
+                    }.frame(width: 64, height: 64).shadow(color: Color.agentAccent.opacity(0.3), radius: 10, y: 4)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Agent Connect").font(.system(size: 20, weight: .semibold))
+                        Text("版本 0.4.0 · macOS 原生客户端").font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text("在一个工作台里管理本机与远程 Agent，按设备汇集对话，沿用各 Agent 自己的工具、技能与审批流程。").font(.system(size: 12.5)).padding(.top, 4)
+                    }
+                }.settingsCard(padding: 20)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("连接与数据").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    aboutRow("key.fill", "账号和 AI 模型凭据", "保存在 macOS 钥匙串")
+                    aboutRow("internaldrive", "会话列表与设备描述", "保存在本机；最近三天打开过的对话缓存在本机 SQLite")
+                    aboutRow("sparkles", "AI 调度对话", "单独保存在本机")
+                    aboutRow("lock.desktopcomputer", "远程 Codex 主机", "需要逐台配对")
+                }.settingsCard()
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("品牌图标来自各产品的官方应用、官网或官方代码仓库，只用来标识对应的 Agent。Agent Connect 是独立客户端。").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    HStack(spacing: 14) { Link("Codex", destination: URL(string: "https://github.com/openai/codex")!); Link("MCP", destination: URL(string: "https://modelcontextprotocol.io")!) }.font(.system(size: 12, weight: .medium))
+                }.settingsCard()
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private func aboutRow(_ symbol: String, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Color.agentAccent).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) { Text(title).font(.system(size: 12.5, weight: .medium)); Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+        }
     }
 }
+
+/// Settings sidebar entry: coloured icon tile, title, soft selection.
+struct SettingsNavRow: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 24, height: 24).background(tint.gradient, in: RoundedRectangle(cornerRadius: 7))
+                Text(title).font(.system(size: 13, weight: selected ? .semibold : .regular)).foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 8).frame(height: 36)
+                .background(selected ? Color.primary.opacity(0.07) : hovering ? Color.primary.opacity(0.035) : .clear, in: RoundedRectangle(cornerRadius: 9))
+                .contentShape(RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityLabel(title).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Switch row with a title and one line of explanation.
+struct SettingsToggleRow: View {
+    let title: String
+    let detail: String
+    @Binding var isOn: Bool
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) { Text(title).font(.system(size: 13, weight: .medium)); Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+            Spacer(minLength: 12)
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+}
+/// Device description and host group: shown as one quiet line, expanded into fields on 编辑.
 struct DeviceDescriptionEditor: View {
     @EnvironmentObject var model: AppModel
     let device: RemoteDevice
     @State private var value = ""
     @State private var group = ""
+    @State private var editing = false
+    private var remote: Bool { device.remoteId != "localhost" }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) { HStack(spacing: 8) {
-            TextField("设备描述，例如：工作 Mac · 后端项目", text: $value).textFieldStyle(.roundedBorder).font(.caption).accessibilityLabel("设备描述：" + device.name)
-            if value != model.descriptionFor(device.id) { Button("保存") { model.saveDescription(device.id, value) }.controlSize(.small) }
-        }
-            if device.remoteId != "localhost" { HStack { TextField("归属设备名称（同一台设备填写相同名称）", text: $group).textFieldStyle(.roundedBorder).font(.caption); if group != model.groupName(device) { Button("合并归类") { model.saveHostGroup(device.id, name: group) }.controlSize(.small) } } }
+        VStack(alignment: .leading, spacing: 8) {
+            if editing {
+                TextField("设备描述，例如：工作 Mac · 后端项目", text: $value).textFieldStyle(.roundedBorder).font(.caption).accessibilityLabel("设备描述：" + device.name)
+                if remote { TextField("归属设备名称（同一台设备填写相同名称）", text: $group).textFieldStyle(.roundedBorder).font(.caption) }
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("取消") { value = model.descriptionFor(device.id); group = model.groupName(device); editing = false }.controlSize(.small)
+                    Button("保存") {
+                        if value != model.descriptionFor(device.id) { model.saveDescription(device.id, value) }
+                        if remote && group != model.groupName(device) { model.saveHostGroup(device.id, name: group) }
+                        editing = false
+                    }.controlSize(.small).buttonStyle(.borderedProminent)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.alignleft").font(.system(size: 10)).foregroundStyle(.tertiary)
+                    Text(value.isEmpty ? "添加描述，帮助 Agent 选择执行设备" : value).font(.system(size: 11.5)).foregroundStyle(value.isEmpty ? .tertiary : .secondary).lineLimit(1)
+                    if remote && !group.isEmpty && group != device.name { Text("· 归属 " + group).font(.system(size: 11.5)).foregroundStyle(.tertiary).lineLimit(1) }
+                    Spacer(minLength: 6)
+                    Button("编辑") { editing = true }.buttonStyle(.plain).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color.agentAccent).accessibilityLabel("编辑设备描述：" + device.name)
+                }
+            }
         }.onAppear { value = model.descriptionFor(device.id); group = model.groupName(device) }
     }
 }
@@ -96,9 +202,10 @@ struct LocalAgentRow: View {
                 AgentMark(provider: agent.id, size: 32)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.agentName(agent.id)).font(.headline)
-                    Text(agent.installed ? agent.enabled ? "已启用 · 本机" : "已发现本机安装" : "未找到可执行文件").font(.caption).foregroundStyle(.secondary)
+                    Text(agent.installed ? "本机安装 · 复用本机登录和配置" : "没有找到可执行文件，可在下方填写路径").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                ToneBadge(text: agent.installed ? agent.enabled ? "已启用" : "未启用" : "未安装", tone: agent.installed ? agent.enabled ? .ok : .idle : .warn)
                 Toggle("启用 " + model.agentName(agent.id), isOn: Binding(get: { agent.enabled }, set: { model.saveLocal(agent.id, enabled: $0, path: path) })).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(!agent.installed)
             }
             ForEach(model.devices.filter { $0.provider == agent.id }) { device in
@@ -108,6 +215,6 @@ struct LocalAgentRow: View {
             DisclosureGroup("可执行文件", isExpanded: $advanced) {
                 HStack { TextField("自动发现，或填写绝对路径", text: $path).textFieldStyle(.roundedBorder); Button("保存") { model.saveLocal(agent.id, enabled: agent.enabled, path: path) } }.padding(.top, 8)
             }.font(.caption).foregroundStyle(.secondary)
-        }.padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12)).overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.06)) }.onAppear { path = agent.path }
+        }.settingsCard(padding: 16).onAppear { path = agent.path }
     }
 }
