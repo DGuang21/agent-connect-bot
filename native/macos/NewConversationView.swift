@@ -13,71 +13,182 @@ struct NewConversationView: View {
         !model.creatingConversation && !model.newDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         (isAI ? profile != nil : model.onlineDevices.contains { $0.id == model.newTarget } && model.newProject.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/"))
     }
+    /// A greeting by the time of day, like the desktop Agents' start pages.
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: Date())
+        return hour < 5 ? "夜深了，还在忙？" : hour < 11 ? "早上好" : hour < 14 ? "中午好" : hour < 18 ? "下午好" : "晚上好"
+    }
+    private var subtitle: String {
+        if isAI { return "AI 会拆解任务，并调度已连接的设备执行" }
+        guard let device else { return "选择一个 Agent，描述任务即可开始" }
+        return (device.remoteId == "localhost" ? "在这台 Mac 上" : "在 " + Self.hostLabel(device) + " 上") + "由 " + model.agentName(device.provider) + " 执行"
+    }
+    /// Projects this Agent has worked in, newest first, for one-click selection.
+    private var recentProjects: [(path: String, deviceID: String, count: Int, date: Date)] {
+        var order: [String] = [], rows: [String: (String, String, Int, Date)] = [:]
+        for item in model.conversations where item.cwd.hasPrefix("/") && (isAI || item.deviceId == model.newTarget) {
+            let key = item.deviceId + "\n" + item.cwd
+            if let row = rows[key] { rows[key] = (row.0, row.1, row.2 + 1, max(row.3, item.date)) } else { order.append(key); rows[key] = (item.cwd, item.deviceId, 1, item.date) }
+        }
+        return order.compactMap { rows[$0] }.sorted { $0.3 > $1.3 }.prefix(6).map { ($0.0, $0.1, $0.2, $0.3) }
+    }
+    private var recentConversations: [AgentConversation] {
+        Array(model.conversations.filter { isAI || $0.deviceId == model.newTarget }.prefix(4))
+    }
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    VStack(alignment: .center, spacing: 8) {
-                        Text("想让 Agent 做什么？").font(.system(size: 24, weight: .semibold))
-                        Text(isAI ? "AI 会帮你拆解任务，并调度已连接的设备。" : device.map { $0.remoteId == "localhost" ? "任务会在这台 Mac 上由 \(model.agentName($0.provider)) 执行。" : "任务会在 \(Self.hostLabel($0)) 上由 \(model.agentName($0.provider)) 执行。" } ?? "选择一个 Agent，描述任务即可开始。").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity)
-                    VStack(spacing: 10) {
-                        ZStack(alignment: .topLeading) {
-                            if model.newDraft.isEmpty { Text("描述任务，或问一个问题…").font(.system(size: 15)).foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
-                            NativeMessageEditor(text: $model.newDraft, height: $height, focused: $focused, onSend: submit).frame(height: max(76, height)).accessibilityLabel("新对话消息")
-                        }.padding(.horizontal, 4)
-                        HStack(spacing: 4) {
-                            agentPicker
-                                Button { showProjects.toggle() } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "folder").font(.system(size: 11))
-                                        Text(model.newProject.isEmpty ? (isAI ? "项目（可选）" : "选择项目") : URL(fileURLWithPath: model.newProject).lastPathComponent).lineLimit(1).truncationMode(.middle)
-                                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-                                    }.padding(.horizontal, 8).frame(height: 28)
-                                        .foregroundStyle(!isAI && model.newProject.isEmpty ? Color.orange : Color.secondary)
-                                }.buttonStyle(QuietButtonStyle()).font(.system(size: 12)).help(model.newProject.isEmpty ? "选择执行任务的项目" : model.newProject)
-                                    .popover(isPresented: $showProjects, arrowEdge: .bottom) { ProjectChooser(device: device, isPresented: $showProjects).environmentObject(model) }
-                            if !isAI { modelPicker }
-                            Spacer(minLength: 4)
-                            if model.creatingConversation { ProgressView().controlSize(.small) }
-                            Button(action: submit) { Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5)).frame(width: 32, height: 32).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle()) }
-                                .buttonStyle(.plain).disabled(!canSend).help("发送并开始对话 ⌘↩").accessibilityLabel("发送并开始对话")
-                        }
-                    }.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(focused ? Color.agentAccent.opacity(0.35) : Color.primary.opacity(0.11), lineWidth: 1))
-                        .shadow(color: .black.opacity(focused ? 0.07 : 0.04), radius: 16, y: 4)
-                        .disabled(model.creatingConversation)
-                    HStack(alignment: .center, spacing: 8) {
-                        if !isAI, model.deviceFeatures[model.newTarget]?.dispatch == true {
-                            Toggle("作为主 Agent 接入调度 MCP", isOn: $model.newDispatch).toggleStyle(.checkbox)
-                        } else if isAI, profile == nil {
-                            Button("配置 AI 模型") { configureAI() }.buttonStyle(.plain).foregroundStyle(Color.agentAccent)
-                        } else if !isAI, model.newProject.isEmpty {
-                            Label("请先选择项目目录", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                        }
-                        Spacer(minLength: 8)
-                        Text("⌘↩ 发送 · ↩ 换行").fixedSize()
-                    }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 8)
-                }.frame(maxWidth: 700).padding(.horizontal, 40)
-                    .padding(.top, max(70, geometry.size.height * 0.32 - 70)).padding(.bottom, 70)
+                VStack(alignment: .leading, spacing: 0) {
+                    hero.padding(.bottom, 26)
+                    composerCard
+                    footnote.padding(.top, 10).padding(.horizontal, 6)
+                    if !recentProjects.isEmpty && !isAI { projectsSection.padding(.top, 34) }
+                    if !recentConversations.isEmpty { conversationsSection.padding(.top, 30) }
+                }.frame(maxWidth: 720).padding(.horizontal, 40)
+                    .padding(.top, max(56, geometry.size.height * 0.22 - 40)).padding(.bottom, 60)
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-            }
+            }.scrollIndicators(.hidden)
         }.background(Color.workspaceCanvas)
             .onAppear { seedTarget() }
             .onChange(of: model.newTarget) { _, target in model.newModel = ""; model.newEffort = ""; model.newDispatch = false; if model.devices.contains(where: { $0.id == target }) { model.loadDeviceOptions(target) } }
             .onChange(of: model.onlineDevices.map(\.id)) { _, _ in seedTarget() }
     }
+    private var hero: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle().fill(Color.agentAccent.opacity(0.08)).frame(width: 64, height: 64)
+                Circle().strokeBorder(Color.agentAccent.opacity(0.14), lineWidth: 1).frame(width: 64, height: 64)
+                if let device { AgentMark(provider: device.provider, size: 34) } else { Image(systemName: "sparkles").font(.system(size: 24, weight: .medium)).foregroundStyle(Color.agentAccent) }
+            }
+            VStack(spacing: 6) {
+                Text(greeting + "，想让 Agent 做什么？").font(.system(size: 24, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.9))
+                HStack(spacing: 6) {
+                    if let device { Circle().fill(device.online ? Color.green : Color.secondary).frame(width: 6, height: 6) }
+                    Text(subtitle)
+                }.font(.system(size: 13)).foregroundStyle(DS.textMuted)
+            }
+        }.frame(maxWidth: .infinity)
+    }
+    private var composerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .topLeading) {
+                if model.newDraft.isEmpty { Text("描述任务，或问一个问题…").font(.system(size: 15)).foregroundStyle(DS.textFaint).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
+                NativeMessageEditor(text: $model.newDraft, height: $height, focused: $focused, onSend: submit).frame(height: max(84, height)).accessibilityLabel("新对话消息")
+            }.padding(.horizontal, 6)
+            HStack(spacing: 6) {
+                agentPicker
+                projectButton
+                if !isAI { modelPicker }
+                Spacer(minLength: 4)
+                if model.creatingConversation { ProgressView().controlSize(.small) }
+                Button(action: submit) {
+                    Image(systemName: "arrow.up").font(.system(size: 14, weight: .semibold)).foregroundStyle(canSend ? Color.white : Color.secondary.opacity(0.5))
+                        .frame(width: 34, height: 34).background(canSend ? Color.agentAccent : Color.primary.opacity(0.06), in: Circle())
+                }.buttonStyle(.plain).disabled(!canSend).help("发送并开始对话 ⌘↩").accessibilityLabel("发送并开始对话")
+            }
+        }.padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 10)
+            .background(DS.composer, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(focused ? Color.primary.opacity(0.25) : Color.primary.opacity(0.13), lineWidth: 0.5))
+            .shadow(color: .black.opacity(focused ? 0.09 : 0.06), radius: 12, y: 6)
+            .disabled(model.creatingConversation)
+            .animation(.easeOut(duration: 0.15), value: focused)
+    }
+    private var projectButton: some View {
+        Button { showProjects.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: model.newProject.isEmpty ? "folder.badge.plus" : "folder").font(.system(size: 11.5))
+                Text(model.newProject.isEmpty ? (isAI ? "项目（可选）" : "选择项目") : URL(fileURLWithPath: model.newProject).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }.font(.system(size: 12.5)).padding(.horizontal, 10).frame(height: 30)
+                .foregroundStyle(!isAI && model.newProject.isEmpty ? Color.orange : Color.primary.opacity(0.75))
+                .background(!isAI && model.newProject.isEmpty ? Color.orange.opacity(0.08) : Color.primary.opacity(0.045), in: Capsule())
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).help(model.newProject.isEmpty ? "选择执行任务的项目" : model.newProject)
+            .popover(isPresented: $showProjects, arrowEdge: .bottom) { ProjectChooser(device: device, isPresented: $showProjects).environmentObject(model) }
+    }
+    private var footnote: some View {
+        HStack(alignment: .center, spacing: 8) {
+            if !isAI, model.deviceFeatures[model.newTarget]?.dispatch == true {
+                Toggle("作为主 Agent 接入调度 MCP", isOn: $model.newDispatch).toggleStyle(.checkbox)
+            } else if isAI, profile == nil {
+                Button("配置 AI 模型") { configureAI() }.buttonStyle(.plain).foregroundStyle(Color.agentAccent)
+            } else if !isAI, model.newProject.isEmpty {
+                Label("先选一个项目，Agent 会在该目录下工作", systemImage: "info.circle").foregroundStyle(DS.textFaint)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) { KeyCap("⌘"); KeyCap("↩"); Text("发送") ; Text("·").padding(.horizontal, 2); KeyCap("↩"); Text("换行") }.fixedSize()
+        }.font(.system(size: 11.5)).foregroundStyle(DS.textFaint)
+    }
+    private var projectsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("最近项目", detail: "点击即选中")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 360), spacing: 10)], spacing: 10) {
+                ForEach(recentProjects, id: \.path) { project in
+                    let selected = model.newProject == project.path && model.newProjectDeviceID == project.deviceID
+                    Button { model.newProject = project.path; model.newProjectDeviceID = project.deviceID } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: selected ? "folder.fill" : "folder").font(.system(size: 15)).foregroundStyle(selected ? Color.agentAccent : DS.textMuted)
+                                .frame(width: 32, height: 32).background((selected ? Color.agentAccent : Color.primary).opacity(selected ? 0.1 : 0.045), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(URL(fileURLWithPath: project.path).lastPathComponent).font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary.opacity(0.88)).lineLimit(1)
+                                Text("\(project.count) 个对话 · " + ChatFormatting.relativeTime(project.date)).font(.system(size: 11.5)).foregroundStyle(DS.textFaint).lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            if selected { Image(systemName: "checkmark.circle.fill").font(.system(size: 14)).foregroundStyle(Color.agentAccent) }
+                        }.padding(.horizontal, 10).padding(.vertical, 9)
+                            .background(DS.composer, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(selected ? Color.agentAccent.opacity(0.45) : DS.hairline, lineWidth: selected ? 1 : 0.5))
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }.buttonStyle(HoverLift()).help(project.path)
+                }
+            }
+        }
+    }
+    private var conversationsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("继续最近的对话", detail: nil)
+            VStack(spacing: 0) {
+                ForEach(recentConversations) { item in
+                    Button { model.select(item.id) } label: {
+                        HStack(spacing: 10) {
+                            AgentMark(provider: item.provider, size: 16)
+                            Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.85)).lineLimit(1)
+                            Text(item.project).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(1)
+                            Spacer(minLength: 8)
+                            if item.isRunning { RunningRing() } else { Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 11.5)).foregroundStyle(DS.textFaint) }
+                            Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(DS.textFaint)
+                        }.padding(.horizontal, 12).frame(height: 40).contentShape(Rectangle())
+                    }.buttonStyle(QuietButtonStyle())
+                }
+            }.padding(4).background(Color.primary.opacity(0.022), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+    private func sectionTitle(_ title: String, detail: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(DS.textMuted)
+            if let detail { Text(detail).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.3)) }
+            Spacer()
+        }.padding(.horizontal, 4)
+    }
     private var newModels: [AgentOption] { model.deviceFeatures[model.newTarget]?.models ?? [] }
-    private var newModelOption: AgentOption? { newModels.first { $0.id == model.newModel } }
+    private var newDefaults: DeviceDefaults? { model.deviceFeatures[model.newTarget]?.defaults }
+    /// The host default model when nothing is picked, so the label is a real model, not "default".
+    private var effectiveNewModel: String { model.newModel.isEmpty ? newDefaults?.model ?? "" : model.newModel }
+    private var newModelOption: AgentOption? { newModels.first { $0.id == effectiveNewModel } }
+    private var effectiveNewEffort: String {
+        if !model.newEffort.isEmpty { return model.newEffort }
+        if model.newModel.isEmpty || model.newModel == newDefaults?.model, let effort = newDefaults?.effort, newModelOption?.efforts?.contains(effort) == true { return effort }
+        return newModelOption?.defaultEffort ?? ""
+    }
     /// Grouped by provider like the chat composer, with the chosen model's reasoning levels below.
     private var modelPicker: some View {
         Menu {
-            FlatMenuChoice(title: "Agent 默认模型", value: "", selection: $model.newModel)
-            ModelMenuSections(models: newModels, selection: $model.newModel)
+            ModelMenuSections(models: newModels, selection: Binding(get: { effectiveNewModel }, set: { model.newModel = $0 == newDefaults?.model ? "" : $0 }), current: newDefaults?.model ?? "")
             if let efforts = newModelOption?.efforts, !efforts.isEmpty {
                 Section("推理强度") {
-                    FlatMenuChoice(title: "默认" + (newModelOption?.defaultEffort.map { "（\(effortLabel($0))）" } ?? ""), value: "", selection: $model.newEffort)
-                    ForEach(efforts, id: \.self) { FlatMenuChoice(title: effortLabel($0), value: $0, selection: $model.newEffort) }
+                    ForEach(efforts, id: \.self) { effort in
+                        MenuCheck(effortLabel(effort), on: effectiveNewEffort == effort) { model.newEffort = effort }
+                    }
                 }
             }
             Divider()
@@ -86,13 +197,16 @@ struct NewConversationView: View {
             Button("刷新模型列表") { model.loadDeviceOptions(model.newTarget, force: true) }.disabled(model.featureLoading.contains(model.newTarget))
         } label: {
             HStack(spacing: 4) {
-                Text(newModelOption?.name ?? "默认模型").lineLimit(1)
-                if !model.newEffort.isEmpty { Text("·").foregroundStyle(.tertiary); Text(effortLabel(model.newEffort)).foregroundStyle(Color.agentAccent) }
+                Image(systemName: "cpu").font(.system(size: 11))
+                Text(newModelOption?.name ?? (effectiveNewModel.isEmpty ? "选择模型" : effectiveNewModel)).lineLimit(1).truncationMode(.middle)
+                if !effectiveNewEffort.isEmpty { Text("·").foregroundStyle(.tertiary); Text(effortLabel(effectiveNewEffort)).foregroundStyle(Color.agentAccent) }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-            }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.horizontal, 8).frame(height: 28).frame(maxWidth: 220)
+            }.font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.75)).padding(.horizontal, 10).frame(height: 30).frame(maxWidth: 260)
+                .background(Color.primary.opacity(0.045), in: Capsule()).contentShape(Capsule())
         }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("新对话模型")
             .onChange(of: model.newModel) { _, _ in if !(newModelOption?.efforts ?? []).contains(model.newEffort) { model.newEffort = "" } }
+            .onAppear { if !model.newTarget.isEmpty, model.devices.contains(where: { $0.id == model.newTarget }) { model.loadDeviceOptions(model.newTarget) } }
     }
     private var agentPicker: some View {
         Menu {
@@ -123,7 +237,7 @@ struct NewConversationView: View {
                 if let device, let icon = BrandIcons.menuImage(device.provider) { Image(nsImage: icon) } else { Image(systemName: "sparkles").foregroundStyle(Color.agentAccent) }
                 Text(profile?.name ?? (isAI ? "AI 调度" : device.map { model.agentName($0.provider) + " · " + ($0.remoteId == "localhost" ? "本机" : Self.hostLabel($0)) } ?? "选择 Agent")).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-            }.font(.system(size: 12, weight: .medium)).padding(.horizontal, 9).frame(height: 28).background(Color.primary.opacity(0.05), in: Capsule())
+            }.font(.system(size: 12.5, weight: .medium)).foregroundStyle(Color.primary.opacity(0.85)).padding(.horizontal, 10).frame(height: 30).background(Color.primary.opacity(0.045), in: Capsule()).contentShape(Capsule())
         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("选择 Agent 或 AI 模型")
     }
     /// Device names can already carry the Agent ("m1 · Codex"); keep only the host part.
@@ -194,3 +308,34 @@ private struct ProjectChooser: View {
     }
     private func usePath() { let value = path.trimmingCharacters(in: .whitespacesAndNewlines); if value.hasPrefix("/") { model.newProject = value; model.newProjectDeviceID = device?.id ?? ""; isPresented = false } }
 }
+
+/// A small keyboard key, as in Kimi Code's composer hints.
+struct KeyCap: View {
+    let key: String
+    init(_ key: String) { self.key = key }
+    var body: some View {
+        Text(key).font(.system(size: 10.5, weight: .medium)).foregroundStyle(DS.textMuted)
+            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 17)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(DS.hairline, lineWidth: 0.5))
+    }
+}
+
+/// Cards that rise slightly on hover and press, for tappable tiles.
+struct HoverLift: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { LiftBody(configuration: configuration) }
+    private struct LiftBody: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .shadow(color: .black.opacity(hovering ? 0.07 : 0), radius: 8, y: 3)
+                .scaleEffect(configuration.isPressed ? 0.985 : 1)
+                .offset(y: hovering && !configuration.isPressed ? -1 : 0)
+                .animation(.easeOut(duration: 0.14), value: hovering)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
