@@ -35,6 +35,24 @@ export class ApiError extends Error { constructor(public status: number, public 
 const AUTH = 'https://auth.kimi.com';
 const REMOTE = 'https://code-rc.kimi.com';
 const CLIENT = '17e5f671-d194-4dfb-9706-5516cb48c098'; // Public device-flow client, used by Kimi's remote web client.
+/** Kimi requires `kind` on interaction replies: approvals carry `decision`, questions carry `answers`. */
+export function kimiAnswer(body: unknown): Record<string, unknown> {
+  const value = (body && typeof body === 'object' ? body : {}) as Record<string, any>;
+  if (value.kind === 'approval' || value.kind === 'question') return value;
+  if (typeof value.decision === 'string') {
+    const out: Record<string, unknown> = { kind: 'approval', decision: value.decision };
+    if (value.scope === 'session') out.scope = 'session';
+    if (typeof value.feedback === 'string' && value.feedback.trim()) out.feedback = value.feedback.trim();
+    return out;
+  }
+  const answers: Record<string, unknown> = {};
+  for (const [id, raw] of Object.entries((value.answers || {}) as Record<string, any>)) {
+    const answer = raw || {};
+    if (answer.kind === 'multiWithOther' || answer.kind === 'multi_with_other') answers[id] = { kind: 'multi_with_other', option_ids: answer.option_ids || [], other_text: answer.other_text ?? answer.text ?? '' };
+    else answers[id] = answer;
+  }
+  return { kind: 'question', answers, ...(value.dismissed === true ? { dismissed: true } : {}), ...(value.method ? { method: value.method } : {}) };
+}
 export const emptyConversation = (): Conversation => ({ turns: [], interactions: [], hasMore: false });
 
 // Snapshots and final items replace prior state; deltas only append between them.
@@ -267,7 +285,7 @@ export class KimiClient {
   async steer(device: string, session: string, text: string, messageId: string) {
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/steer`), { prompt_id: messageId, content: [{ type: 'text', text }] });
   }
-  answer(device: string, session: string, interaction: string, body: unknown) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/interactions/${encodeURIComponent(interaction)}`), body); }
+  answer(device: string, session: string, interaction: string, body: unknown) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/interactions/${encodeURIComponent(interaction)}`), kimiAnswer(body)); }
   older(device: string, session: string, agent: string, ordinal: number) { return this.request<{ turns: Turn[]; has_more: boolean }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/${encodeURIComponent(agent)}/turns?before_ordinal=${ordinal}&page_size=30`)); }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (state: string) => void) {
     let stopped = false, socket: Socket | undefined, attempts = 0, timer: ReturnType<typeof setTimeout> | undefined, watchdog: ReturnType<typeof setInterval> | undefined, unpark: (() => void) | undefined;

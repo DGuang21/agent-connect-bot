@@ -150,3 +150,19 @@ test('Newly started thread sends its first turn without resuming a missing rollo
     const resumed = await watchOnce(); assert.equal(resumed[0].turns.length, 1); assert.equal(methods.includes('thread/resume'), true);
   } finally { client.suspend(); }
 });
+test('approval and question answers map to the Codex app-server decisions', async () => {
+  const client = new CodexClient({} as CodexIO);
+  const replies: unknown[] = [];
+  const stream = { respond: (_id: unknown, result: unknown) => { replies.push(result); } };
+  const approvals = (client as any).approvals as Map<string, unknown>;
+  const ask = async (method: string, body: unknown, params: unknown = {}) => { approvals.set('r', { stream, id: 1, method, params }); await client.answer('d', 's', 'r', body); return replies.pop(); };
+  assert.deepEqual(await ask('item/commandExecution/requestApproval', { decision: 'approved' }), { decision: 'accept' });
+  assert.deepEqual(await ask('item/commandExecution/requestApproval', { decision: 'approved', scope: 'session' }), { decision: 'acceptForSession' });
+  assert.deepEqual(await ask('item/fileChange/requestApproval', { decision: 'rejected' }), { decision: 'decline' });
+  assert.deepEqual(await ask('item/fileChange/requestApproval', { decision: 'cancelled' }), { decision: 'cancel' });
+  const questions = { questions: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
+  assert.deepEqual(await ask('item/tool/requestUserInput', { answers: { a: { kind: 'single', option_id: '测试' }, b: { kind: 'multiWithOther', option_ids: ['x'], other_text: ' 补充 ' }, c: { kind: 'skipped' } } }, questions),
+    { answers: { a: { answers: ['测试'] }, b: { answers: ['x', '补充'] }, c: { answers: [] } } });
+  assert.equal(approvals.size, 0);
+});
+

@@ -492,10 +492,10 @@ export class CodexClient {
   async answer(_device: string, _session: string, interaction: string, body: any) {
     const request = this.approvals.get(interaction); if (!request) throw new Error('审批已过期，请刷新会话');
     let result: any;
-    if (request.method.endsWith('/requestApproval')) result = { decision: body.decision === 'approved' ? 'accept' : 'decline' };
+    if (request.method.endsWith('/requestApproval')) result = { decision: body.decision === 'approved' ? (body.scope === 'session' ? 'acceptForSession' : 'accept') : body.decision === 'cancelled' ? 'cancel' : 'decline' };
     else if (request.method === 'item/tool/requestUserInput') {
       const answers: Record<string, { answers: string[] }> = {};
-      for (const question of request.params.questions || []) { const answer = body.answers?.[question.id]; answers[question.id] = { answers: answer?.kind === 'other' ? [answer.text] : answer?.kind === 'multi' ? answer.option_ids : answer?.option_id ? [answer.option_id] : [] }; }
+      for (const question of request.params.questions || []) { const answer = body.answers?.[question.id]; answers[question.id] = { answers: answer?.kind === 'other' ? [answer.text] : answer?.kind === 'multi' ? answer.option_ids : answer?.kind === 'multiWithOther' || answer?.kind === 'multi_with_other' ? [...(answer.option_ids || []), ...(answer.other_text?.trim() ? [answer.other_text.trim()] : [])] : answer?.option_id ? [answer.option_id] : [] }; }
       result = { answers };
     } else throw new Error('此审批类型请在 Codex 桌面端处理');
     request.stream.respond(request.id, result); this.approvals.delete(interaction);

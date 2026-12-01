@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyConversation, reduceFrame, KimiClient, type Runtime } from '../src/core/kimi';
+import { emptyConversation, reduceFrame, KimiClient, kimiAnswer, type Runtime } from '../src/core/kimi';
 test('snapshot after reconnect replaces partial deltas; final item is authoritative', () => {
   const snapshot = { type: 'turns', agent_id: 'main', has_more: false, turns: [{ turn_id: 't', ordinal: 1, items: [{ item_id: 'i', type: 'assistant_message', text: 'Hello' }] }] };
   let state = reduceFrame(emptyConversation(), snapshot);
@@ -60,3 +60,13 @@ test('stop uses :cancel when the host advertises it and falls back to :abort; st
   assert.match(legacy[0].url, /\/sessions\/sess:abort$/);
   assert.deepEqual(JSON.parse(legacy[0].body!), {});
 });
+test('interaction replies carry the kind Kimi requires', () => {
+  assert.deepEqual(kimiAnswer({ decision: 'approved' }), { kind: 'approval', decision: 'approved' });
+  assert.deepEqual(kimiAnswer({ decision: 'approved', scope: 'session' }), { kind: 'approval', decision: 'approved', scope: 'session' });
+  assert.deepEqual(kimiAnswer({ decision: 'rejected', feedback: '  先别推送  ' }), { kind: 'approval', decision: 'rejected', feedback: '先别推送' });
+  assert.deepEqual(kimiAnswer({ answers: { a: { kind: 'single', option_id: 'x' }, b: { kind: 'skipped' } }, method: 'click' }), { kind: 'question', answers: { a: { kind: 'single', option_id: 'x' }, b: { kind: 'skipped' } }, method: 'click' });
+  assert.deepEqual(kimiAnswer({ answers: { a: { kind: 'multiWithOther', option_ids: ['x'], other_text: 'y' } } }), { kind: 'question', answers: { a: { kind: 'multi_with_other', option_ids: ['x'], other_text: 'y' } } });
+  assert.deepEqual(kimiAnswer({ answers: {}, dismissed: true }), { kind: 'question', answers: {}, dismissed: true });
+  assert.deepEqual(kimiAnswer({ kind: 'approval', decision: 'cancelled' }), { kind: 'approval', decision: 'cancelled' });
+});
+
