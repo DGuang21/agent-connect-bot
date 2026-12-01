@@ -3,7 +3,7 @@ import SwiftUI
 // A fixed navigation rail leaves the two resizable panes to conversations and
 // content. Every control shares one square so brand marks and symbols align.
 struct SidebarRail: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     /// Inside the navigation column the shared title row (traffic lights, new conversation) sits above the rail.
     var embedded = false
     private func selected(_ scope: String) -> Bool { !model.showingStatistics && !model.showingNewConversation && model.scope == scope }
@@ -60,7 +60,7 @@ struct SidebarRail: View {
 /// a 48 pt title row for the traffic lights and the collapse button, hairlines
 /// that continue the chat header's, labelled 新建对话 / 搜索 rows, then the list.
 struct NavigationColumn: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {

@@ -55,7 +55,7 @@ extension AppModel {
 }
 /// Files a reply links to, as one compact list card (three rows, then an expander).
 struct ArtifactList: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let references: [ArtifactReference]
     @State private var expanded = false
     var body: some View {
@@ -93,7 +93,7 @@ struct ArtifactList: View {
     }
 }
 struct ArtifactCard: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let reference: ArtifactReference
     /// Fills the inspector width and shows the folder path instead of the file name.
     var wide = false
@@ -128,7 +128,7 @@ struct ArtifactCard: View {
 }
 struct ArtifactPreviewView: View {
     let artifact: ArtifactPreview
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var source = false
     @State private var compact = false
     @State private var copied = false

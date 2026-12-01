@@ -4,13 +4,13 @@ import SwiftTerm
 
 /// One local PTY shell. The terminal view is owned here so switching panes or
 /// conversations does not kill the process.
-@MainActor final class LocalShellSession: NSObject, ObservableObject, Identifiable, LocalProcessTerminalViewDelegate {
+@MainActor @Observable final class LocalShellSession: NSObject, Identifiable, LocalProcessTerminalViewDelegate {
     enum Kind: Equatable { case global, conversation(String) }
     let id = UUID().uuidString
     let kind: Kind
-    @Published var title: String
-    @Published private(set) var directory: String
-    @Published private(set) var exitCode: Int32??
+    var title: String
+    private(set) var directory: String
+    private(set) var exitCode: Int32??
     let terminal: LocalProcessTerminalView
     var running: Bool { exitCode == nil }
     init(kind: Kind, directory: String?, title: String?) {
@@ -52,11 +52,11 @@ import SwiftTerm
 
 /// All local shells. Only created by explicit user action; never exposed to
 /// MCP, relay or the network. Processes end when the app terminates.
-@MainActor final class LocalShellStore: ObservableObject {
+@MainActor @Observable final class LocalShellStore {
     static let limit = 12
-    @Published private(set) var sessions: [LocalShellSession] = []
-    @Published var selectedGlobal: String?
-    @Published var error: String?
+    private(set) var sessions: [LocalShellSession] = []
+    var selectedGlobal: String?
+    var error: String?
     init() {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.closeAll() } }
     }

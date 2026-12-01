@@ -9,10 +9,10 @@ private struct ComposerCommand: Identifiable {
 }
 
 struct ComposerView: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     /// The only observer of the draft: keystrokes re-render the composer, not the transcript.
-    @ObservedObject var draftStore: DraftStore
+    @Bindable var draftStore: DraftStore
     var showHistory: () -> Void = {}
     var previousQuestion: () -> Void = {}
     var nextQuestion: () -> Void = {}
@@ -92,7 +92,7 @@ struct ComposerView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ComposerStatusPills().environmentObject(model).environmentObject(chat).padding(.leading, 14)
+            ComposerStatusPills().environment(model).environment(chat).padding(.leading, 14)
             VStack(alignment: .leading, spacing: 6) {
                 ComposerAttachments()
                 ComposerSelections()
@@ -130,6 +130,7 @@ struct ComposerView: View {
     }
     /// The current permission, red when it lets the Agent act without asking.
     @ViewBuilder private var permissionChip: some View {
+        @Bindable var model = model
         if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
             let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access"].contains(activePermission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
             Menu {
@@ -159,6 +160,7 @@ struct ComposerView: View {
     }
     private var addMenu: some View {
         Menu {
+            @Bindable var model = model
             if model.capabilities.images || model.capabilities.files { Button("添加图片或文件…", systemImage: "paperclip", action: model.addAttachments) }
             if !model.capabilities.skills.isEmpty { Button("选择 Skill…", systemImage: "wand.and.stars") { open("skills") } }
             Button("MCP 工具…", systemImage: "puzzlepiece.extension") { showMCP = true }
@@ -267,7 +269,7 @@ struct ComposerView: View {
         }.frame(maxWidth: .infinity).frame(height: commandPanelHeight).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13)).overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.10))).shadow(color: .black.opacity(0.12), radius: 18, y: 5).onExitCommand { close() }
     }
     private var goalEditor: some View {
-        VStack(alignment: .leading, spacing: 14) { Label("持续目标", systemImage: "scope").font(.headline); TextField("想要完成什么？", text: $model.composer.goal, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(3...6); Text("随下一条消息交给 Agent 持续推进。").font(.caption).foregroundStyle(.secondary); HStack { Button("清空") { model.composer.goal = "" }; Spacer(); Button("完成") { showGoal = false; focusToken += 1 }.buttonStyle(.borderedProminent) } }.padding(20).frame(width: 360)
+        VStack(alignment: .leading, spacing: 14) { @Bindable var model = model; Label("持续目标", systemImage: "scope").font(.headline); TextField("想要完成什么？", text: $model.composer.goal, axis: .vertical).textFieldStyle(.roundedBorder).lineLimit(3...6); Text("随下一条消息交给 Agent 持续推进。").font(.caption).foregroundStyle(.secondary); HStack { Button("清空") { model.composer.goal = "" }; Spacer(); Button("完成") { showGoal = false; focusToken += 1 }.buttonStyle(.borderedProminent) } }.padding(20).frame(width: 360)
     }
     private func open(_ kind: String) { palette = kind; query = ""; selection = 0; paletteFocused = true }
     private func close() { palette = nil; dismissedSlash = model.draft; focusToken += 1 }

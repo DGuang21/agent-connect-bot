@@ -42,7 +42,7 @@ extension AppModel {
 }
 
 struct ReviewLauncher: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     @State private var target = "uncommittedChanges"
     @State private var branch = "main"

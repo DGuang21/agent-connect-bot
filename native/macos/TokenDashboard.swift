@@ -16,7 +16,7 @@ private enum Arsenal {
     static let palette: [Color] = [mint, blue, gold, Color(red: 0.77, green: 0.62, blue: 1), .pink, .cyan]
 }
 struct SidebarStatisticsButton: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let store: TokenStatistics
     var body: some View {
         Button { model.artifact = nil; model.showingStatistics = true } label: {
@@ -30,8 +30,8 @@ struct SidebarStatisticsButton: View {
 }
 
 struct TokenDashboard: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var store: TokenStatistics
+    @Environment(AppModel.self) var model
+    var store: TokenStatistics
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @State private var period: TokenPeriod = .all

@@ -4,8 +4,8 @@ import SwiftUI
 /// artifacts and dispatch, replacing separate popovers in the title bar.
 struct ConversationInspector: View {
     enum Tab: String, CaseIterable, Identifiable { case changes, terminal, artifacts, dispatch; var id: Self { self } }
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     let selected: AgentConversation
     @Binding var tab: Tab
     let close: () -> Void

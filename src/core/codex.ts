@@ -21,13 +21,16 @@ const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 export function codexSession(thread: any): Session {
   return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
+// Legacy approvals (execCommandApproval, applyPatchApproval) name the thread `conversationId`.
+const threadOf = (p: any): string | undefined => p?.threadId ?? p?.conversationId;
+const changesText = (changes: any) => (Array.isArray(changes) ? changes : []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n');
 export function codexItem(item: any): Item {
   const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex', ...(typeof item.durationMs === 'number' ? { duration_ms: item.durationMs } : {}) };
   if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) => c.text || (c.type === 'image' ? '[图片]' : '')).join('\n') };
   if (item.type === 'agentMessage' || item.type === 'plan') return { ...base, type: item.type === 'plan' ? 'plan' : 'assistant_message', text: item.text || '', ...(item.phase ? { phase: item.phase } : {}) };
   if (item.type === 'reasoning') return { ...base, type: 'reasoning', text: [...(item.summary || []), ...(item.content || [])].join('\n') };
   if (item.type === 'commandExecution') return { ...base, type: 'tool_call', name: '终端', input_text: item.command, output: item.aggregatedOutput || '' };
-  if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: (item.changes || []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n') };
+  if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: changesText(item.changes) };
   if (item.type === 'collabAgentToolCall') return { ...base, type: 'subagent', name: item.tool || '协作 Agent', input_text: item.prompt || '', output: JSON.stringify(item.agentsStates || item.receiverThreadIds || {}, null, 2) };
   return { ...base, type: 'tool_call', name: item.tool || item.name || item.type, input_text: JSON.stringify(item.arguments ?? item.input ?? {}), output: typeof item.result === 'string' ? item.result : item.result ? JSON.stringify(item.result) : '' };
 }
@@ -41,7 +44,79 @@ export function codexModels(rows: any[]): ModelOption[] {
 const unixTime = (value: unknown) => typeof value === 'number' && value > 0 ? new Date(value * 1000).toISOString() : undefined;
 export function codexTurn(turn: any, index: number): Turn {
   const started = unixTime(turn.startedAt), ended = unixTime(turn.completedAt);
-  return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), ...(started ? { started_at: started } : {}), ...(ended ? { ended_at: ended } : {}), ...(typeof turn.durationMs === 'number' ? { duration_ms: turn.durationMs } : {}), items: (turn.items || []).map(codexItem) };
+  const failure = typeof turn.error?.message === 'string' && turn.error.message ? [codexNotice('error:' + turn.id, '错误', turn.error.message, typeof turn.error.additionalDetails === 'string' ? turn.error.additionalDetails : '')] : [];
+  return { turn_id: turn.id, ordinal: index, status: turn.status === 'inProgress' ? 'running' : 'ended', outcome: turn.status, error: turn.error, items_complete: !['summary', 'notLoaded'].includes(turn.itemsView), ...(started ? { started_at: started } : {}), ...(ended ? { ended_at: ended } : {}), ...(typeof turn.durationMs === 'number' ? { duration_ms: turn.durationMs } : {}), items: [...(turn.items || []).map(codexItem), ...failure] };
+}
+/** A timeline entry for errors and warnings Codex reports outside of thread items. */
+export const codexNotice = (id: string, name: string, text: string, detail = ''): Item => ({ item_id: id, type: 'tool_call', status: 'ended', provider: 'codex', name, input_text: text, output: detail });
+/** Server requests a person answers through an interaction card. */
+export const codexInteractive = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'item/tool/requestUserInput', 'mcpServer/elicitation/request', 'execCommandApproval', 'applyPatchApproval']);
+const accessText: Record<string, string> = { read: '读取', write: '写入', deny: '禁止访问' };
+function permissionPath(path: any): string {
+  if (typeof path === 'string') return path;
+  if (path?.type === 'path') return String(path.path);
+  if (path?.type === 'glob_pattern') return String(path.pattern);
+  const v = path?.type === 'special' ? path.value || {} : {}, sub = v.subpath ? ` / ${v.subpath}` : '';
+  const named: Record<string, string> = { root: '整个文件系统', minimal: '系统必需路径', project_roots: '项目目录' + sub, tmpdir: '临时目录', slash_tmp: '/tmp' };
+  return named[v.kind] ?? (typeof v.path === 'string' ? v.path + sub : '未知路径');
+}
+/** Readable lines for a Codex permission profile: file system entries, legacy read/write lists and network access. */
+export function codexPermissionLines(profile: any): string[] {
+  const fs = profile?.fileSystem, lines: string[] = [];
+  for (const e of Array.isArray(fs?.entries) ? fs.entries : []) lines.push(`${accessText[e?.access] || '访问'}：${permissionPath(e?.path)}`);
+  for (const path of Array.isArray(fs?.read) ? fs.read : []) lines.push(`读取：${path}`);
+  for (const path of Array.isArray(fs?.write) ? fs.write : []) lines.push(`写入：${path}`);
+  if (profile?.network?.enabled === true) lines.push('访问网络');
+  return lines;
+}
+// The persistent decision behind "允许并记住": an execpolicy prefix rule, else an allow rule for the requested host.
+function rememberDecision(p: any): any {
+  if (p?.kind === 'humanCommand') return undefined;
+  const offered: any[] | undefined = Array.isArray(p?.availableDecisions) ? p.availableDecisions : undefined;
+  const prefix = Array.isArray(p?.proposedExecpolicyAmendment) && p.proposedExecpolicyAmendment.length ? p.proposedExecpolicyAmendment : undefined;
+  const execpolicy = offered ? offered.find(d => d?.acceptWithExecpolicyAmendment?.execpolicy_amendment?.length) : prefix && { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } };
+  if (execpolicy) return execpolicy;
+  const host = (Array.isArray(p?.proposedNetworkPolicyAmendments) ? p.proposedNetworkPolicyAmendments : []).find((a: any) => a?.action === 'allow' && a.host);
+  return offered ? offered.find(d => d?.applyNetworkPolicyAmendment?.network_policy_amendment?.action === 'allow') : host && { applyNetworkPolicyAmendment: { network_policy_amendment: host } };
+}
+const sessionAllowed = (method: string, p: any) => method === 'mcpServer/elicitation/request' ? false
+  : method === 'item/commandExecution/requestApproval' ? p?.kind !== 'humanCommand' && (!Array.isArray(p?.availableDecisions) || p.availableDecisions.includes('acceptForSession')) : true;
+// URL elicitations and forms without fields can be accepted here; forms with fields need the desktop app.
+function elicitationAccept(p: any): { action: 'accept'; content?: Record<string, never> } | undefined {
+  if (p?.mode === 'url') return /^https?:\/\//i.test(p.url || '') ? { action: 'accept' } : undefined;
+  if (['form', 'openai/form', 'openaiForm'].includes(p?.mode) && p.requestedSchema && typeof p.requestedSchema === 'object' && !Object.keys(p.requestedSchema.properties || {}).length) return { action: 'accept', content: {} };
+  return undefined;
+}
+/** Maps a Codex server request to the generic interaction the apps render. Approval cards read the optional
+ *  `title`, `session_scope`, `can_approve`, `approve_label`, `remember_label`, `link` and `permissions_text`. */
+export function codexInteraction(method: string, p: any): { kind: 'approval' | 'question'; request: Record<string, unknown> } {
+  if (method === 'item/tool/requestUserInput') return { kind: 'question', request: { questions: (p.questions || []).map((q: any) => ({ ...q, allow_other: true, options: (q.options || []).map((o: any) => ({ ...o, id: o.label })) })) } };
+  if (method === 'item/permissions/requestApproval') {
+    const lines = codexPermissionLines(p.permissions);
+    return { kind: 'approval', request: { tool_name: '权限', title: '授予额外权限？', action: p.reason || 'Codex 请求扩大沙箱权限', tool_input_display: lines.join('\n') || '（未列出具体范围）', permissions_text: lines, session_scope: true } };
+  }
+  if (method === 'mcpServer/elicitation/request') {
+    const schema = p.requestedSchema && typeof p.requestedSchema === 'object' ? p.requestedSchema : {}, required: string[] = Array.isArray(schema.required) ? schema.required : [];
+    const fields = Object.entries(schema.properties || {}).map(([key, field]: [string, any]) => `${field?.title || key}${required.includes(key) ? '（必填）' : ''}${field?.description ? '：' + field.description : ''}`);
+    const accept = elicitationAccept(p), link = accept && p.mode === 'url' ? String(p.url) : undefined;
+    return { kind: 'approval', request: { tool_name: 'MCP · ' + (p.serverName || '服务'), title: link ? '在浏览器中完成 MCP 请求？' : 'MCP 服务请求信息', action: p.message || 'MCP 服务请求你的输入',
+      tool_input_display: link || (fields.length ? '需要填写：\n' + fields.join('\n') + '\n\n这类表单请在 Codex 桌面端填写，也可以拒绝让任务继续。' : p.mode === 'openai/userVerification' ? '需要在 Codex 桌面端完成设备验证，也可以拒绝让任务继续。' : undefined),
+      session_scope: false, can_approve: !!accept, approve_label: link ? '已完成' : '确认', ...(link ? { link } : {}) } };
+  }
+  const file = method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval';
+  const command = Array.isArray(p.command) ? p.command.join(' ') : p.command, network = p.networkApprovalContext?.host ? `访问网络：${p.networkApprovalContext.host}（${p.networkApprovalContext.protocol}）` : undefined;
+  const remember = method === 'item/commandExecution/requestApproval' ? rememberDecision(p) : undefined, extra = codexPermissionLines(p.additionalPermissions);
+  const rule = remember?.acceptWithExecpolicyAmendment?.execpolicy_amendment, host = remember?.applyNetworkPolicyAmendment?.network_policy_amendment?.host;
+  return { kind: 'approval', request: { tool_name: file ? '文件修改' : '终端命令', action: p.reason || network || command || 'Codex 请求执行操作', tool_input_display: command || p.changes || p.fileChanges, session_scope: sessionAllowed(method, p),
+    ...(remember ? { remember_label: rule ? '允许并记住此类命令' : `始终允许 ${host}`, remember_detail: rule ? rule.join(' ') : host } : {}), ...(extra.length ? { permissions_text: extra } : {}) } };
+}
+/** Result for a server request no person answers. Only sent on connections this app owns exclusively. */
+export function codexAutomaticReply(method: string, params: any): { result: unknown } | { error: string } {
+  if (method === 'currentTime/read') return { result: { currentTimeAt: Math.floor(Date.now() / 1000) } };
+  if (method === 'item/tool/call') return { result: { success: false, contentItems: [{ type: 'inputText', text: `Agent Connect 没有注册动态工具 ${params?.tool || ''}`.trim() }] } };
+  if (method === 'account/chatgptAuthTokens/refresh') return { error: 'Agent Connect 不托管这台主机的 ChatGPT 登录令牌' };
+  if (method === 'attestation/generate') return { error: 'Agent Connect 不提供客户端证明' };
+  return { error: `Agent Connect 不支持 ${method}` };
 }
 export class CodexClient {
   private credentials: CodexCredentials | null = null;
@@ -293,11 +368,21 @@ export class CodexClient {
       }
     });
   }
+  // Only on the local app-server: it is spawned for this app alone, so no other client can be the intended responder.
+  private replyAutomatically(stream: AppStream) {
+    stream.subscribe(message => {
+      if (message.id == null || typeof message.method !== 'string' || codexInteractive.has(message.method)) return;
+      const reply = codexAutomaticReply(message.method, message.params);
+      this.io.trace?.('server_request', { method: message.method, handled: 'result' in reply });
+      if ('result' in reply) stream.respond(message.id, reply.result);
+      else (stream as AppStream & { reject?(id: string | number, message: string): void }).reject?.(message.id, reply.error);
+    });
+  }
   private async stream(device: string) {
     this.io.trace?.('connection', { device, phase: 'requested', cached: this.connections.has(device) });
     if (this.local) {
       if (!this.connections.has(device)) {
-        const pending = this.local.connect().then(stream => { this.liveStreams.add(stream); this.observeUsage(device, stream); stream.subscribeClose(() => { this.liveStreams.delete(stream); this.connections.delete(device); }); return stream; }).catch(error => { this.connections.delete(device); throw error; });
+        const pending = this.local.connect().then(stream => { this.liveStreams.add(stream); this.observeUsage(device, stream); this.replyAutomatically(stream); stream.subscribeClose(() => { this.liveStreams.delete(stream); this.connections.delete(device); }); return stream; }).catch(error => { this.connections.delete(device); throw error; });
         this.connections.set(device, pending);
       }
       return this.connections.get(device)!;
@@ -456,7 +541,7 @@ export class CodexClient {
     return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
-      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
+      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start') };
   }
   // A method rejected as unknown is hidden for the rest of this connection.
   private unsupported = new Map<string, Set<string>>();
@@ -483,6 +568,11 @@ export class CodexClient {
     if (this.activeTurns.has(session)) throw new Error('请先停止当前任务');
     return this.optional(device, 'thread/rollback', { threadId: session, numTurns: turns });
   }
+  // Codex summarizes on its own; thread/compact/start takes no instructions.
+  async compact(device: string, session: string, instruction?: string) {
+    if (instruction?.trim()) throw new Error('Codex 不支持自定义压缩说明');
+    return this.optional(device, 'thread/compact/start', { threadId: session });
+  }
   async workspaceDiff(device: string, cwd: string) {
     const result: any = await this.optional(device, 'gitDiffToRemote', { cwd }, 30000);
     return { sha: String(result?.sha || ''), diff: typeof result?.diff === 'string' ? result.diff : '' };
@@ -491,9 +581,19 @@ export class CodexClient {
   async abort(device: string, threadId: string) { const turnId = this.activeTurns.get(threadId); if (!turnId) throw new Error('没有正在运行的任务，请刷新状态'); return (await this.stream(device)).rpc('turn/interrupt', { threadId, turnId }); }
   async answer(_device: string, _session: string, interaction: string, body: any) {
     const request = this.approvals.get(interaction); if (!request) throw new Error('审批已过期，请刷新会话');
-    let result: any;
-    if (request.method.endsWith('/requestApproval')) result = { decision: body.decision === 'approved' ? (body.scope === 'session' ? 'acceptForSession' : 'accept') : body.decision === 'cancelled' ? 'cancel' : 'decline' };
-    else if (request.method === 'item/tool/requestUserInput') {
+    let result: any; const approved = body.decision === 'approved', cancelled = body.decision === 'cancelled' || body.dismissed === true;
+    if (request.method === 'item/permissions/requestApproval') result = { permissions: approved ? request.params.permissions || {} : {}, scope: approved && body.scope === 'session' ? 'session' : 'turn' };
+    else if (request.method === 'mcpServer/elicitation/request') {
+      const accept = approved ? elicitationAccept(request.params) : undefined;
+      if (approved && !accept) throw new Error('此 MCP 表单请在 Codex 桌面端填写，或选择拒绝');
+      result = accept || { action: cancelled ? 'cancel' : 'decline' };
+    } else if (request.method === 'execCommandApproval' || request.method === 'applyPatchApproval') result = { decision: approved ? (body.scope === 'session' ? 'approved_for_session' : 'approved') : cancelled ? 'abort' : 'denied' };
+    else if (request.method.endsWith('/requestApproval')) {
+      const remember = approved && body.scope === 'remember' ? rememberDecision(request.params) : undefined;
+      if (approved && body.scope === 'remember' && !remember) throw new Error('这次审批没有可记住的规则');
+      if (approved && body.scope === 'session' && !sessionAllowed(request.method, request.params)) throw new Error('这次审批只能单次批准');
+      result = { decision: remember || (approved ? (body.scope === 'session' ? 'acceptForSession' : 'accept') : cancelled ? 'cancel' : 'decline') };
+    } else if (request.method === 'item/tool/requestUserInput') {
       const answers: Record<string, { answers: string[] }> = {};
       for (const question of request.params.questions || []) { const answer = body.answers?.[question.id]; answers[question.id] = { answers: answer?.kind === 'other' ? [answer.text] : answer?.kind === 'multi' ? answer.option_ids : answer?.kind === 'multiWithOther' || answer?.kind === 'multi_with_other' ? [...(answer.option_ids || []), ...(answer.other_text?.trim() ? [answer.other_text.trim()] : [])] : answer?.option_id ? [answer.option_id] : [] }; }
       result = { answers };
@@ -508,7 +608,7 @@ export class CodexClient {
   }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
     let stopped = false, connecting = false, unclose: (() => void) | undefined, unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setTimeout>, attempts = 0, ordinal = 0; const ordinals = new Map<string, number>();
-    let unpark: (() => void) | undefined;
+    let unpark: (() => void) | undefined, latestTurn: string | undefined;
     const reportSettings = (settings: { model?: string; effort?: string; permission?: string }) => { if (!stopped && session) onFrame({ session_id: session, agent_id: 'main', type: 'model', ...settings }); };
     if (session) this.settingsWatchers.set(session, reportSettings);
     // Watchers of one host share a gate: a fatal error parks every watcher until
@@ -528,7 +628,7 @@ export class CodexClient {
       try {
         const stream = await this.stream(device); if (stopped) return;
         unsubscribe?.(); unclose?.();
-        for (const [id, request] of this.approvals) if (request.params.threadId === session) this.approvals.delete(id);
+        for (const [id, request] of this.approvals) if (threadOf(request.params) === session) this.approvals.delete(id);
         unclose = stream.subscribeClose(error => { if (!stopped) { onStatus(error.message); unsubscribe?.(); schedule(error); } });
         const queued: any[] = []; let loading = !!session;
         const handle = (message: any) => {
@@ -543,24 +643,32 @@ export class CodexClient {
             if (session === p.threadId) onFrame({ session_id: session, agent_id: 'main', type: 'read_state', unread: p.readState.firstUnread != null });
             return;
           }
-          if (p.threadId !== session) return;
+          if ((method === 'thread/archived' || method === 'thread/deleted') && p.threadId && (session === undefined || session === p.threadId)) onFrame({ type: 'session', change: method === 'thread/archived' ? 'archived' : 'deleted', session: { id: p.threadId } });
+          if (threadOf(p) !== session) return;
           if (loading) { queued.push(message); return; }
           const base = { session_id: session, agent_id: 'main' };
+          const notice = (id: string, name: string, text: string, detail = '', turn = p.turnId || latestTurn) => { if (turn) onFrame({ ...base, type: 'item.started', turn_id: turn, item: codexNotice(id, name, text, detail) }); };
           if (method === 'turn/plan/updated') onFrame({ ...base, type: 'plan', entries: p.plan || [], explanation: p.explanation });
           if (method === 'thread/goal/updated') onFrame({ ...base, type: 'goal', goal: p.goal });
           if (method === 'thread/goal/cleared') onFrame({ ...base, type: 'goal', goal: null });
           if (method === 'thread/tokenUsage/updated') onFrame({ ...base, type: 'usage', usage: p.tokenUsage });
           if (method === 'turn/diff/updated' && p.turnId) onFrame({ ...base, type: 'turn.diff', turn_id: p.turnId, diff: typeof p.diff === 'string' ? p.diff : '' });
-          if (method === 'turn/started' || method === 'turn/completed') { if (!ordinals.has(p.turn.id)) ordinals.set(p.turn.id, ++ordinal); const turn = codexTurn(p.turn, ordinals.get(p.turn.id)!); if (method === 'turn/started') this.activeTurns.set(session!, p.turn.id); else this.activeTurns.delete(session!); onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn }); }
+          if (method === 'thread/settings/updated' && p.threadSettings) { const t = p.threadSettings; if (typeof t.model === 'string') this.threadModels.set(session!, t.model); onFrame({ ...base, type: 'model', ...(typeof t.model === 'string' ? { model: t.model } : {}), ...(typeof t.effort === 'string' ? { effort: t.effort } : {}), ...(typeof t.approvalPolicy === 'string' ? { permission: t.approvalPolicy } : {}) }); }
+          if (method === 'model/rerouted') { onFrame({ ...base, type: 'model', model: p.toModel }); notice('reroute:' + p.turnId, '模型切换', `${p.fromModel} → ${p.toModel}`, p.reason === 'highRiskCyberActivity' ? '因安全策略改用其他模型' : String(p.reason || '')); }
+          if (method === 'item/fileChange/patchUpdated' && p.itemId) onFrame({ ...base, type: 'item.updated', turn_id: p.turnId, item_id: p.itemId, set: { changes: p.changes, input_text: changesText(p.changes) } });
+          if (method === 'item/mcpToolCall/progress' && p.itemId && p.message) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: 'output', delta: p.message + '\n' });
+          if (method === 'item/reasoning/summaryPartAdded' && p.summaryIndex > 0) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: 'text', delta: '\n' });
+          if (method === 'warning' || method === 'guardianWarning') notice(`warning:${latestTurn}:${p.message}`, method === 'guardianWarning' ? '安全提醒' : '提醒', p.message || '');
+          if (method === 'mcpServer/startupStatus/updated' && p.status === 'failed') notice('mcp:' + p.name, 'MCP 启动失败', p.name, p.error || '');
+          if (method === 'error') notice('error:' + p.turnId, p.willRetry ? '正在重试' : '错误', p.error?.message || 'Codex 执行出错', p.error?.additionalDetails || '');
+          if (method === 'turn/started' || method === 'turn/completed') { latestTurn = p.turn.id; if (!ordinals.has(p.turn.id)) ordinals.set(p.turn.id, ++ordinal); const turn = codexTurn(p.turn, ordinals.get(p.turn.id)!); if (method === 'turn/started') this.activeTurns.set(session!, p.turn.id); else this.activeTurns.delete(session!); onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn }); }
           if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(p.item) });
-          if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
-          if (message.id != null && (method?.endsWith('/requestApproval') || method === 'item/tool/requestUserInput')) {
+          if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
+          if (message.id != null && codexInteractive.has(method)) {
             const id = String(message.id); this.approvals.set(id, { stream, id: message.id, method, params: p });
-            if (method === 'item/permissions/requestApproval') { onStatus('权限范围审批请在 Codex 桌面端处理'); return; }
-            onFrame({ ...base, type: 'interaction', status: 'pending', interaction_id: id, kind: method.endsWith('/requestApproval') ? 'approval' : 'question', request: method.endsWith('/requestApproval') ? { tool_name: method.includes('fileChange') ? '文件修改' : '终端命令', action: p.reason || p.command || 'Codex 请求执行操作', tool_input_display: p.command || p.changes } : { questions: (p.questions || []).map((q: any) => ({ ...q, allow_other: true, options: (q.options || []).map((o: any) => ({ ...o, id: o.label })) })) } });
+            onFrame({ ...base, type: 'interaction', status: 'pending', interaction_id: id, ...codexInteraction(method, p) });
           }
           if (method === 'serverRequest/resolved') { const id = String(p.requestId); this.approvals.delete(id); onFrame({ ...base, type: 'interaction', status: 'resolved', interaction_id: id }); }
-          if (method === 'error') onStatus(p.error?.message || 'Codex 执行出错');
         };
         unsubscribe = stream.subscribe(handle);
         if (session) {
@@ -580,7 +688,7 @@ export class CodexClient {
           const turns: Turn[] = page.data.slice().reverse().map(codexTurn); ordinal = turns.length;
           ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
           if (page.nextCursor) this.historyCursors.set(session, page.nextCursor); else this.historyCursors.delete(session);
-          const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(session, active.turn_id); else this.activeTurns.delete(session);
+          const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(session, active.turn_id); else this.activeTurns.delete(session); latestTurn = turns.at(-1)?.turn_id;
           onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
           void stream.rpc('thread/goal/get', { threadId: session }).then(result => { if (!stopped) onFrame({ type: 'goal', session_id: session, goal: result.goal }); }).catch(() => {});
           // The response is authoritative for notifications received before it. Only

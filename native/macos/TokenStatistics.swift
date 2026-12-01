@@ -173,24 +173,24 @@ struct TokenSummary {
     }
 }
 
-@MainActor final class TokenStatistics: ObservableObject {
-    @Published private(set) var records: [TokenRecord] = []
-    @Published private(set) var visibleRecords: [TokenRecord] = []
-    @Published private(set) var runningLocal = Set<String>()
-    private var presenceTask: Task<Void, Never>?
-    @Published var scanning = false
-    @Published var lastScan: Date?
-    @Published var lastReadDuration: Double?
-    @Published var notice: String?
-    @Published var remoteRunning = false
-    @Published var remoteDone = 0
-    @Published var remoteTotal = 0
-    @Published var remoteFailures = 0
-    @Published var sources: [TokenSourceState] = []
-    private var localProtocolSources: [String: TokenSourceState] = [:]
-    @Published var aliases: [String: String] = [:]
-    @Published var revision = 0
-    private var overrides = UserDefaults.standard.dictionary(forKey: "statistics.modelAliases") as? [String: String] ?? [:]
+@MainActor @Observable final class TokenStatistics {
+    private(set) var records: [TokenRecord] = []
+    private(set) var visibleRecords: [TokenRecord] = []
+    private(set) var runningLocal = Set<String>()
+    @ObservationIgnored private var presenceTask: Task<Void, Never>?
+    var scanning = false
+    var lastScan: Date?
+    var lastReadDuration: Double?
+    var notice: String?
+    var remoteRunning = false
+    var remoteDone = 0
+    var remoteTotal = 0
+    var remoteFailures = 0
+    var sources: [TokenSourceState] = []
+    @ObservationIgnored private var localProtocolSources: [String: TokenSourceState] = [:]
+    var aliases: [String: String] = [:]
+    var revision = 0
+    @ObservationIgnored private var overrides = UserDefaults.standard.dictionary(forKey: "statistics.modelAliases") as? [String: String] ?? [:]
     func mapModel(provider: String, raw: String, target: String?) {
         overrides[provider + "|" + raw] = target
         UserDefaults.standard.set(overrides, forKey: "statistics.modelAliases")
@@ -199,12 +199,16 @@ struct TokenSummary {
     // No sidebar consumes a live total. Derive it only when explicitly needed;
     // chart aggregation runs separately off the main thread while visible.
     var total: Double { TokenSummary.effective(visibleRecords).reduce(0) { $0 + $1.total } }
-    private var archive = TokenArchive()
-    private var index: [String: TokenRecord] = [:]
-    private var loaded = false, started = false, writable = true, active = false
-    private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var archive = TokenArchive()
+    @ObservationIgnored private var index: [String: TokenRecord] = [:]
+    @ObservationIgnored private var loaded = false
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var writable = true
+    @ObservationIgnored private var active = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
     // Ids changed or removed since the last save; only these rows are written.
-    private var dirty = Set<String>(), removedIDs = Set<String>()
+    @ObservationIgnored private var dirty = Set<String>()
+    @ObservationIgnored private var removedIDs = Set<String>()
     private let store: TokenStore
     private let queue = DispatchQueue(label: "agent-connect.usage", qos: .utility)
     private let file: URL

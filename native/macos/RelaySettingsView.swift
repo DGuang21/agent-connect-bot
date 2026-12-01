@@ -9,7 +9,7 @@ struct RelayState: Codable {
 }
 
 struct RelaySettingsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var server = ""
     @State private var registrationKey = ""
     @State private var allowLocal = false

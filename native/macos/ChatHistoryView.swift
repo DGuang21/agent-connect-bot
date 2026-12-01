@@ -13,8 +13,8 @@ extension AppModel {
 }
 
 struct ChatHistoryView: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     let messages: [ChatMessage]
     let jump: (String) -> Void
     @State private var query = ""

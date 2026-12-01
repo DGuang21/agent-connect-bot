@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 struct NewConversationView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var height: CGFloat = 76
     @State private var focused = false
     @State private var showProjects = false
@@ -71,6 +71,7 @@ struct NewConversationView: View {
     }
     private var composerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
+            @Bindable var model = model
             ZStack(alignment: .topLeading) {
                 if model.newDraft.isEmpty { Text("描述任务，或问一个问题…").font(.system(size: 15)).foregroundStyle(DS.textFaint).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }
                 NativeMessageEditor(text: $model.newDraft, height: $height, focused: $focused, onSend: submit).frame(height: max(84, height)).accessibilityLabel("新对话消息")
@@ -104,10 +105,11 @@ struct NewConversationView: View {
                 .background(!isAI && model.newProject.isEmpty ? Color.orange.opacity(0.08) : Color.primary.opacity(0.045), in: Capsule())
                 .contentShape(Capsule())
         }.buttonStyle(.plain).help(model.newProject.isEmpty ? "选择执行任务的项目" : model.newProject)
-            .popover(isPresented: $showProjects, arrowEdge: .bottom) { ProjectChooser(device: device, isPresented: $showProjects).environmentObject(model) }
+            .popover(isPresented: $showProjects, arrowEdge: .bottom) { ProjectChooser(device: device, isPresented: $showProjects).environment(model) }
     }
     private var footnote: some View {
         HStack(alignment: .center, spacing: 8) {
+            @Bindable var model = model
             if !isAI, model.deviceFeatures[model.newTarget]?.dispatch == true {
                 Toggle("作为主 Agent 接入调度 MCP", isOn: $model.newDispatch).toggleStyle(.checkbox)
             } else if isAI, profile == nil {
@@ -255,7 +257,7 @@ struct NewConversationView: View {
 }
 
 private struct ProjectChooser: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let device: RemoteDevice?
     @Binding var isPresented: Bool
     @State private var path = ""

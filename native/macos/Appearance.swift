@@ -19,7 +19,7 @@ extension Color {
 }
 
 struct AppearanceSettingsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @AppStorage("appearance.mode") private var mode = AppAppearance.system.rawValue
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {

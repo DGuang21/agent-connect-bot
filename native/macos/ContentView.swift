@@ -158,48 +158,49 @@ struct QuietIconButton: View {
     var body: some View { Button(action: action) { Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).frame(width: 28, height: 28) }.buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title) }
 }
 struct ContentView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     private var layoutPrefix: String { model.dualColumnMode ? "rail-" : "" }
     private var sidebar: NativePane {
         model.dualColumnMode
-            ? NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environmentObject(model)))
-            : NativePane("sidebar", minimum: 176, ideal: 192, maximum: 240, content: AnyView(SidebarView().environmentObject(model)))
+            ? NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environment(model)))
+            : NativePane("sidebar", minimum: 176, ideal: 192, maximum: 240, content: AnyView(SidebarView().environment(model)))
     }
     private var conversationList: NativePane {
-        NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environmentObject(model)))
+        NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environment(model)))
     }
     /// Dual-column mode: rail and list share one pane, so there is no seam between them.
     private var navigation: NativePane {
-        NativePane("navigation", minimum: DS.Rail.width + 252, ideal: DS.Rail.width + 300, maximum: DS.Rail.width + 420, content: AnyView(NavigationColumn().environmentObject(model)))
+        NativePane("navigation", minimum: DS.Rail.width + 252, ideal: DS.Rail.width + 300, maximum: DS.Rail.width + 420, content: AnyView(NavigationColumn().environment(model)))
     }
     private var leading: [NativePane] {
         if model.dualColumnMode && !model.compactConversationList { return [navigation] }
         return [sidebar] + (model.compactConversationList ? [] : [conversationList])
     }
-    private var chatPane: NativePane { NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environmentObject(model).environmentObject(model.chat))) }
+    private var chatPane: NativePane { NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environment(model).environment(model.chat))) }
     /// One `NativeColumns` for every screen: only the pane list changes, so panes
     /// that stay visible keep their views and nothing is torn down to a blank window.
     private var layout: (id: String, panes: [NativePane]) {
         if model.showingStatistics {
-            return (layoutPrefix + "statistics", [sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environmentObject(model)))])
+            return (layoutPrefix + "statistics", [sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environment(model)))])
         }
         if let artifact = model.artifact {
-            let preview = NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environmentObject(model)))
+            let preview = NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environment(model)))
             return (model.artifactExpanded ? "artifact-focus" : "artifact", (model.artifactExpanded ? [] : [chatPane]) + [preview])
         }
         if model.showingNewConversation {
-            return (layoutPrefix + "compose", (model.dualColumnMode ? leading : [sidebar]) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environmentObject(model)))])
+            return (layoutPrefix + "compose", (model.dualColumnMode ? leading : [sidebar]) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environment(model)))])
         }
         return (layoutPrefix + (model.compactConversationList ? "focused-chat" : "conversations"), leading + [chatPane])
     }
     var body: some View {
+        @Bindable var model = model
         let layout = layout
         NativeColumns(layout: layout.id, panes: layout.panes)
         .frame(minWidth: 960, minHeight: 650)
         .tint(.agentAccent)
         .ignoresSafeArea(.container, edges: .top)
         .background(WindowChrome())
-        .sheet(isPresented: $model.connectionsPresented) { ConnectionsView().environmentObject(model) }
+        .sheet(isPresented: $model.connectionsPresented) { ConnectionsView().environment(model) }
         .sheet(isPresented: $model.showingTerminal) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
@@ -251,7 +252,7 @@ struct ContentView: View {
     }
 }
 struct SidebarView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("sidebar.agentsExpanded") private var agentsExpanded = true
     @AppStorage("sidebar.devicesExpanded") private var devicesExpanded = true
@@ -292,8 +293,8 @@ struct SidebarView: View {
             }.scrollIndicators(.hidden)
             VStack(spacing: 7) {
                 Divider().opacity(0.55).padding(.bottom, 4)
-                SidebarQuotaView().environmentObject(model)
-                SidebarStatisticsButton(store: model.statistics).environmentObject(model)
+                SidebarQuotaView().environment(model)
+                SidebarStatisticsButton(store: model.statistics).environment(model)
                 Button { model.showingTerminal = true } label: {
                     HStack(spacing: 8) { Image(systemName: "terminal").font(.system(size: 13)); Text("本机终端").font(.system(size: 12, weight: .medium)); Spacer(minLength: 4); Text("⌃`").font(.system(size: 10)).foregroundStyle(.tertiary) }
                         .foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 34)
@@ -404,7 +405,7 @@ private enum ConversationListEntry: Identifiable {
     var id: String { switch self { case let .header(id, _, _, _): "header:" + id; case let .row(item): item.id } }
 }
 struct ConversationList: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     /// Inside `NavigationColumn` the title row and background belong to the column.
     var embedded = false
     @FocusState private var listFocused: Bool
@@ -417,7 +418,7 @@ struct ConversationList: View {
         return Button { model.select(item.id); listFocused = true } label: {
             ConversationRow(item: item, device: model.devices.first(where: { $0.id == item.deviceId }).map { model.groupName($0) } ?? model.deviceName(item.deviceId), selected: selected, unread: model.unreadIDs.contains(item.id), pinned: model.pinnedIDs.contains(item.id))
         }.buttonStyle(QuietButtonStyle(selected: selected)).id(item.id)
-            .contextMenu { ConversationMenu(item: item).environmentObject(model) }
+            .contextMenu { ConversationMenu(item: item).environment(model) }
             .disabled(model.conversationActions.contains(item.id))
             .accessibilityLabel(item.title + "，" + model.deviceName(item.deviceId))
             .accessibilityValue(model.agentName(item.provider) + (item.project.isEmpty ? "" : " · " + item.project) + (item.isRunning ? " · 进行中" : ""))
@@ -425,6 +426,7 @@ struct ConversationList: View {
             .help(item.title + "\n" + model.agentName(item.provider) + " · " + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : "\n" + item.cwd))
     }
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             if !embedded {
                 HStack(spacing: 6) {
@@ -483,7 +485,7 @@ struct ConversationList: View {
 /// Kimi Code's two-line row: the title with time or status on the right, then the
 /// Agent mark and project in faint text. The host lives in the tooltip, not the row.
 struct ConversationRow: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let item: AgentConversation
     let device: String
     var selected = false

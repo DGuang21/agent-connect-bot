@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DSHRemoteSettingsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var address = ""
     @State private var name = "DSH"
     @State private var editing = false

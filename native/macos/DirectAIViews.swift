@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct AIModelsSettingsView: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var store: DirectAIStore
+    @Environment(AppModel.self) var model
+    var store: DirectAIStore
     @State private var form = DirectAIProfile()
     @State private var status = ""
     @State private var failed = false
@@ -76,8 +76,8 @@ struct AIModelsSettingsView: View {
 }
 
 struct DirectAIChatView: View {
-    @EnvironmentObject var model: AppModel
-    @ObservedObject var store: DirectAIStore
+    @Environment(AppModel.self) var model
+    var store: DirectAIStore
     let chatID: String
     var windowControls = false
     @State private var height: CGFloat = 38
@@ -102,7 +102,7 @@ struct DirectAIChatView: View {
                     VStack(alignment: .leading, spacing: 4) { Text(chat.title).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(chat.profileName + " · " + chat.model).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
                     DispatchTasksButton(source: chatID)
-                    Button { showHistory = true } label: { Label("查找", systemImage: "magnifyingglass").font(.system(size: 11)) }.buttonStyle(QuietButtonStyle()).keyboardShortcut("f", modifiers: [.command, .shift]).popover(isPresented: $showHistory) { ChatHistoryView(messages: messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environmentObject(model).environmentObject(model.chat) }
+                    Button { showHistory = true } label: { Label("查找", systemImage: "magnifyingglass").font(.system(size: 11)) }.buttonStyle(QuietButtonStyle()).keyboardShortcut("f", modifiers: [.command, .shift]).popover(isPresented: $showHistory) { ChatHistoryView(messages: messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat) }
                     QuietIconButton(symbol: "slider.horizontal.3", title: "AI 模型设置") { model.settingsTab = "models"; model.connectionsPresented = true }
                 }.padding(.leading, windowControls ? DS.trafficLightInset : model.dualColumnMode && model.compactConversationList ? DS.trafficLightInset - DS.Rail.width : 24).padding(.trailing, 24).frame(height: DS.headerHeight).windowDragArea()
                 Divider().opacity(0.45)

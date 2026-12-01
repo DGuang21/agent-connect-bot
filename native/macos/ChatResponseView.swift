@@ -48,7 +48,7 @@ struct AgentResponseView: View {
 
 /// Copy and quote for a finished turn, shown once under its last reply.
 private struct TurnFooter: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let text: String
     var finished: Date? = nil
     @State private var copied = false

@@ -5,7 +5,7 @@ export type Attachment = { id: string; name: string; mime: string; size: number;
 export type Skill = { name: string; description: string; path?: string };
 /** A model the host offers. `efforts` are the reasoning levels it advertises; `group` is its provider. */
 export type ModelOption = { id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
-export type AgentCapabilities = { permissions?: { id: string; name: string; detail?: string }[]; images: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; review?: boolean; steer?: boolean; rollback?: boolean; workspaceDiff?: boolean; note?: string };
+export type AgentCapabilities = { permissions?: { id: string; name: string; detail?: string }[]; images: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; review?: boolean; steer?: boolean; rollback?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean };
 export const noCapabilities = (): AgentCapabilities => ({ images: false, files: false, skills: [], modes: [], models: [], goal: false, plan: false });
 export type SendOptions = { attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean };
 export type SessionAction = 'archive' | 'delete' | 'fork' | 'rename';
@@ -35,7 +35,8 @@ export interface ChatAgent {
   review?(device: string, session: string, target: ReviewTarget, detached?: boolean): Promise<{ reviewThreadId: string }>;
   steer?(device: string, session: string, text: string, messageId: string): Promise<unknown>;
   rollback?(device: string, session: string, turns: number): Promise<unknown>;
-  workspaceDiff?(device: string, cwd: string): Promise<{ sha: string; diff: string }>;
+  workspaceDiff?(device: string, cwd: string, session?: string): Promise<{ sha: string; diff: string }>;
+  compact?(device: string, session: string, instruction?: string): Promise<unknown>;
   suspend?(): void;
 }
 export function textAttachments(options?: SendOptions) {

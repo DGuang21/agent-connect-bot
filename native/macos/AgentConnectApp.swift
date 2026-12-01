@@ -1,11 +1,11 @@
 import SwiftUI
 
 struct AgentConnectApp: App {
-    @StateObject private var model = AppModel()
+    @State private var model = AppModel()
     @AppStorage("appearance.mode") private var appearance = AppAppearance.system.rawValue
     var body: some Scene {
         Window("Agent Connect", id: "main") {
-            ContentView().environmentObject(model)
+            ContentView().environment(model)
                 .preferredColorScheme((AppAppearance(rawValue: appearance) ?? .system).scheme)
                 .onAppear { (AppAppearance(rawValue: appearance) ?? .system).apply() }
                 .onChange(of: appearance) { _, value in (AppAppearance(rawValue: value) ?? .system).apply() }

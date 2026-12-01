@@ -578,13 +578,17 @@ async function command(method: string, p: any) {
       // History changed server-side: reload the authoritative turns once.
       await select(p.key, true); return null;
     }
+    case 'compact': {
+      const e = await pool.ready(open(p.key)); if (!e.client.compact || !e.capabilities.compact) throw new Error('该 Agent 不支持压缩上下文');
+      await e.client.compact(e.device, e.session, typeof p.instruction === 'string' ? p.instruction.slice(0, 4000) : undefined); return null;
+    }
     case 'workspaceDiff': {
       const s = hub.session(p.key), d = hub.device(s.deviceId), client = clients[s.provider];
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对');
       if (!s.cwd.startsWith('/')) throw new Error('该对话没有项目目录');
       const cached = workspaceDiffs.get(s.id); if (cached && !p.refresh && cached.until > Date.now()) return cached.value;
       if (!client.workspaceDiff) throw new Error('该 Agent 不提供工作区改动');
-      const value = await client.workspaceDiff(d.remoteId, s.cwd);
+      const value = await client.workspaceDiff(d.remoteId, s.cwd, s.remoteId);
       workspaceDiffs.set(s.id, { value, until: Date.now() + 120000 }); return value;
     }
     case 'answer': { const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); publishChat(); return null; }

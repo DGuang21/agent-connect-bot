@@ -49,10 +49,12 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
         id = turn + "/" + (value["item_id"] as? String ?? UUID().uuidString); type = value["type"] as? String ?? "tool_call"
         let raw = value["text"] as? String ?? ""
         let regex = Self.attachmentPattern
-        let names = regex.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)).compactMap { match -> String? in guard let range = Range(match.range(at: 1), in: raw), let data = String(raw[range]).data(using: .utf8) else { return nil }; return (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) as? String }
+        // Most items carry no attachment; skip both regex passes for them.
+        let tagged = raw.contains("<attachment")
+        let names = !tagged ? [] : regex.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)).compactMap { match -> String? in guard let range = Range(match.range(at: 1), in: raw), let data = String(raw[range]).data(using: .utf8) else { return nil }; return (try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)) as? String }
         attachmentNames = names + (value["attachments"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
-        let withoutAttachments = regex.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "")
-        text = type == "user_message" ? withoutAttachments.replacingOccurrences(of: "<(system-reminder|agent_connect_dispatch_context)>[\\s\\S]*?</\\1>", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines) : raw; name = value["name"] as? String ?? "工具"
+        let withoutAttachments = tagged ? regex.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "") : raw
+        text = type == "user_message" ? (withoutAttachments.contains("</") ? withoutAttachments.replacingOccurrences(of: "<(system-reminder|agent_connect_dispatch_context)>[\\s\\S]*?</\\1>", with: "", options: .regularExpression) : withoutAttachments).trimmingCharacters(in: .whitespacesAndNewlines) : raw; name = value["name"] as? String ?? "工具"
         // Kimi sends completed tool arguments as an `input` object, while
         // streaming inputs and the other adapters use `input_text`.
         if let arguments = value["input"], !(arguments is NSNull) {
@@ -69,66 +71,66 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
 
 /// The composer's live text. Only the composer observes it, so typing does not
 /// re-render the transcript that observes `ConversationState`.
-@MainActor final class DraftStore: ObservableObject {
-    @Published var text = ""
+@MainActor @Observable final class DraftStore {
+    var text = ""
 }
 
 /// Observable state of the selected conversation (messages, status, plan, diffs).
-@MainActor final class ConversationState: ObservableObject {
-    @Published var messages: [ChatMessage] = [] { didSet { chatBlocks = ChatBlock.group(messages); recountChanges() } }
+@MainActor @Observable final class ConversationState {
+    var messages: [ChatMessage] = [] { didSet { chatBlocks = ChatBlock.group(messages); recountChanges() } }
     private(set) var chatBlocks: [ChatBlock] = []
     /// Distinct changed file paths across message changes and per-turn diffs.
     private(set) var changedFileCount = 0
     private func recountChanges() { changedFileCount = Set(messages.flatMap(\.fileDiffs).map(\.path) + turnDiffs.values.flatMap { DiffFile.parse($0).map(\.path) }).count }
     /// When each turn started and finished, for "· 23s" durations and the reply's time stamp.
-    @Published var turnTimes: [String: TurnTime] = [:]
-    @Published var conversationModel: String = ""
+    var turnTimes: [String: TurnTime] = [:]
+    var conversationModel: String = ""
     /// Reasoning level and permission the host reports as in effect for this conversation.
-    @Published var conversationEffort: String = ""
-    @Published var conversationPermission: String = ""
-    @Published var turnDiffs: [String: String] = [:] { didSet { recountChanges() } }
-    @Published var planSteps: [PlanStep] = []
-    @Published var goalSummary: String = ""
-    @Published var usageSummary: String = ""
-    @Published var contextUsage: ContextUsage? = nil
-    @Published var interactions: [AgentInteraction] = []
-    @Published var connection: String = ""
+    var conversationEffort: String = ""
+    var conversationPermission: String = ""
+    var turnDiffs: [String: String] = [:] { didSet { recountChanges() } }
+    var planSteps: [PlanStep] = []
+    var goalSummary: String = ""
+    var usageSummary: String = ""
+    var contextUsage: ContextUsage? = nil
+    var interactions: [AgentInteraction] = []
+    var connection: String = ""
     let draftStore = DraftStore()
     var draft: String { get { draftStore.text } set { if draftStore.text != newValue { draftStore.text = newValue } } }
-    @Published var running: Bool = false
-    @Published var hasMoreHistory: Bool = false
-    @Published var olderBusy: Bool = false
+    var running: Bool = false
+    var hasMoreHistory: Bool = false
+    var olderBusy: Bool = false
 }
 
-@MainActor final class AppModel: ObservableObject {
-    @Published var relay = RelayState()
-    @Published var preferences: [String: Any] = [:]
-    @Published var aiAccess: [String: Any] = [:]
-    @Published var dshRemote: [String: Any] = [:]
-    @Published var localAgents: [LocalAgent] = []
-    @Published var capabilities = AgentCapabilities()
-    @Published var composer = ComposerOptions()
-    @Published var composerFocusToken = 0
-    @Published var artifact: ArtifactPreview?
-    @Published var artifactExpanded = false
-    @Published var showingStatistics = false
-    @Published var quotas: [DeviceQuota] = []
-    @Published var loadingQuotas = false
-    @Published var quotaError: String?
-    @Published var settingsTab = "devices"
-    private var composerDrafts: [String: ComposerOptions] = [:]
-    @Published var accounts: [AgentAccount] = []
-    @Published var devices: [RemoteDevice] = []
-    @Published var conversations: [AgentConversation] = []
-    @Published var customGroups = CustomConversationGroup.load()
-    @Published var conversationGrouping = UserDefaults.standard.string(forKey: "conversations.grouping") ?? "merged"
-    @Published var groupManagerPresented = false
-    @Published var groupConversationID: String?
-    @Published var scope: String? = "all"
-    @Published var search = "" { didSet { scheduleSearch() } }
+@MainActor @Observable final class AppModel {
+    var relay = RelayState()
+    var preferences: [String: Any] = [:]
+    var aiAccess: [String: Any] = [:]
+    var dshRemote: [String: Any] = [:]
+    var localAgents: [LocalAgent] = []
+    var capabilities = AgentCapabilities()
+    var composer = ComposerOptions()
+    var composerFocusToken = 0
+    var artifact: ArtifactPreview?
+    var artifactExpanded = false
+    var showingStatistics = false
+    var quotas: [DeviceQuota] = []
+    var loadingQuotas = false
+    var quotaError: String?
+    var settingsTab = "devices"
+    @ObservationIgnored private var composerDrafts: [String: ComposerOptions] = [:]
+    var accounts: [AgentAccount] = []
+    var devices: [RemoteDevice] = []
+    var conversations: [AgentConversation] = []
+    var customGroups = CustomConversationGroup.load()
+    var conversationGrouping = UserDefaults.standard.string(forKey: "conversations.grouping") ?? "merged"
+    var groupManagerPresented = false
+    var groupConversationID: String?
+    var scope: String? = "all"
+    var search = "" { didSet { scheduleSearch() } }
     // Debounced copy of `search` used for filtering, so typing stays responsive.
-    @Published private(set) var appliedSearch = ""
-    private var searchTask: Task<Void, Never>?
+    private(set) var appliedSearch = ""
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
     private func scheduleSearch() {
         searchTask?.cancel()
         let value = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,13 +138,13 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         searchTask = Task { [weak self] in try? await Task.sleep(for: .milliseconds(150)); guard !Task.isCancelled, let self, self.appliedSearch != value else { return }; self.appliedSearch = value }
     }
     // Filtered rows cached against every input they depend on.
-    private var filterCache: (key: FilterKey, rows: [AgentConversation])?
-    var listGroupCache: (key: ListGroupKey, groups: [ConversationListGroup])?
+    @ObservationIgnored private var filterCache: (key: FilterKey, rows: [AgentConversation])?
+    @ObservationIgnored var listGroupCache: (key: ListGroupKey, groups: [ConversationListGroup])?
     struct FilterKey: Equatable { let conversations: [AgentConversation]; let scope: String?; let query: String; let groups: [String: Set<String>]; let devices: [RemoteDevice]; let descriptions: [String: String]; let hostGroups: [String: String] }
-    @Published var focusSearch = false
-    @Published var compactConversationList = false
-    @Published private(set) var dualColumnMode = UserDefaults.standard.bool(forKey: "layout.dualColumn")
-    @Published var selectedID: String?
+    var focusSearch = false
+    var compactConversationList = false
+    private(set) var dualColumnMode = UserDefaults.standard.bool(forKey: "layout.dualColumn")
+    var selectedID: String?
     // Selected-conversation state lives in `chat`, so streaming updates only
     // re-render views observing it, not the sidebar or conversation list.
     let chat = ConversationState()
@@ -164,52 +166,53 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var running: Bool { get { chat.running } set { chat.running = newValue } }
     var hasMoreHistory: Bool { get { chat.hasMoreHistory } set { chat.hasMoreHistory = newValue } }
     var olderBusy: Bool { get { chat.olderBusy } set { chat.olderBusy = newValue } }
-    private var messageLookup: [String: ChatMessage] = [:]
-    private var recentChatMessages: [String: [ChatMessage]] = [:]
-    private var recentChatOrder: [String] = []
-    @Published var readSyncIssues: [String: String] = [:]
-    @Published var dispatchTasks: [DispatchTaskRecord] = []
-    @Published var sending = false
-    @Published var hasMore = false
-    @Published var refreshing = false
-    @Published var started = false
-    @Published var connectionsPresented = false
-    @Published var showingNewConversation = false
-    @Published var newTarget = ""
-    @Published var newProject = ""
-    @Published var newProjectDeviceID = ""
-    @Published var newDraft = ""
-    @Published var creatingConversation = false
-    @Published var newModel = ""
-    @Published var newEffort = ""
-    @Published var newDispatch = false
-    @Published var deviceFeatures: [String: DeviceFeatures] = [:]
-    var featureSessionDevices = Set<String>()
-    @Published var featureLoading = Set<String>()
-    @Published var stopping = false
-    private var lastInteractionKey = Data()
-    @Published var pinnedIDs = Set(UserDefaults.standard.stringArray(forKey: "conversations.pinned") ?? [])
-    @Published var unreadIDs = Set(UserDefaults.standard.stringArray(forKey: "inbox.unread") ?? [])
-    var seenDates = UserDefaults.standard.dictionary(forKey: "inbox.seen") as? [String: String] ?? [:]
-    @Published var hostGroups = UserDefaults.standard.dictionary(forKey: "devices.groups") as? [String: String] ?? [:]
-    @Published var conversationActions = Set<String>()
-    @Published var pendingConversationAction: ConversationAction?
-    @Published var renameValue = ""
-    @Published var managementNotice: String?
-    @Published var loginPrompt: LoginPrompt?
-    @Published var accountBusy: String?
-    @Published var error: String?
-    @Published var accountNotice: String?
-    private var drafts: [String: String] = [:]
-    private var messageIDs: [String: (String, String)] = [:]
+    @ObservationIgnored private var messageLookup: [String: ChatMessage] = [:]
+    @ObservationIgnored private var recentChatMessages: [String: [ChatMessage]] = [:]
+    @ObservationIgnored private var recentChatOrder: [String] = []
+    var readSyncIssues: [String: String] = [:]
+    var dispatchTasks: [DispatchTaskRecord] = []
+    var sending = false
+    var hasMore = false
+    var refreshing = false
+    var started = false
+    var connectionsPresented = false
+    var showingNewConversation = false
+    var newTarget = ""
+    var newProject = ""
+    var newProjectDeviceID = ""
+    var newDraft = ""
+    var creatingConversation = false
+    var newModel = ""
+    var newEffort = ""
+    var newDispatch = false
+    var deviceFeatures: [String: DeviceFeatures] = [:]
+    @ObservationIgnored var featureSessionDevices = Set<String>()
+    var featureLoading = Set<String>()
+    var stopping = false
+    @ObservationIgnored private var lastInteractionKey = Data()
+    var pinnedIDs = Set(UserDefaults.standard.stringArray(forKey: "conversations.pinned") ?? [])
+    var unreadIDs = Set(UserDefaults.standard.stringArray(forKey: "inbox.unread") ?? [])
+    @ObservationIgnored var seenDates = UserDefaults.standard.dictionary(forKey: "inbox.seen") as? [String: String] ?? [:]
+    var hostGroups = UserDefaults.standard.dictionary(forKey: "devices.groups") as? [String: String] ?? [:]
+    var conversationActions = Set<String>()
+    var pendingConversationAction: ConversationAction?
+    var renameValue = ""
+    var managementNotice: String?
+    var loginPrompt: LoginPrompt?
+    var accountBusy: String?
+    var error: String?
+    var accountNotice: String?
+    @ObservationIgnored private var drafts: [String: String] = [:]
+    @ObservationIgnored private var messageIDs: [String: (String, String)] = [:]
     let host = ProtocolHost()
     let directAI = DirectAIStore()
     let statistics = TokenStatistics()
     let shells = LocalShellStore()
-    @Published var showingTerminal = false
-    private var deviceConversations: [AgentConversation] = []
+    var showingTerminal = false
+    @ObservationIgnored private var deviceConversations: [AgentConversation] = []
     init() {
         host.event = { [weak self] kind, value in self?.receive(kind, value) }
+        host.snapshot = { [weak self] state in self?.apply(state) }
         directAI.changed = { [weak self] in self?.mergeConversations() }
         directAI.usageRecorded = { [weak self] row in self?.statistics.ingest([row]) }
         directAI.invoke = { [weak self] name, arguments in guard let self else { throw appError("应用已关闭") }; var input = arguments; let source = input.removeValue(forKey: "_sourceConversation") as? String ?? ""; return try await self.host.call("dispatchTool", ["name": name, "arguments": input, "source": source]) }
@@ -265,6 +268,17 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         statistics.start()
         do { _ = try await host.call("boot") } catch { self.error = error.localizedDescription }
     }
+    /// Applies a list snapshot the protocol engine already decoded off the main thread.
+    private func apply(_ state: HubState) {
+        if accounts != state.accounts { accounts = state.accounts }
+        if devices != state.devices { devices = state.devices }
+        if deviceConversations != state.sessions { deviceConversations = state.sessions; mergeConversations() }
+        if hasMore != state.hasMore { hasMore = state.hasMore }
+        if refreshing != state.refreshing { refreshing = state.refreshing }
+        for device in onlineDevices { loadDeviceOptions(device.id) }
+        if let id = selectedID, !conversations.contains(where: { $0.id == id }) { select(nil) }
+        if let scope, scope.hasPrefix("device:"), !connectedDevices.contains(where: { $0.id == String(scope.dropFirst(7)) }) { self.scope = "all" }
+    }
     private func receive(_ kind: String, _ value: [String: Any]) {
         if kind.hasPrefix("usage") { statistics.receive(kind, value); return }
         if kind == "deviceOptions", let id = value["id"] as? String, let data = try? JSONSerialization.data(withJSONObject: value), let options = try? JSONDecoder().decode(DeviceFeatures.self, from: data) { deviceFeatures[id] = options; return }
@@ -277,15 +291,6 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             if let data = try? JSONSerialization.data(withJSONObject: value["localAgents"] ?? []), let agents = try? JSONDecoder().decode([LocalAgent].self, from: data) { localAgents = agents }
         } else if kind == "dispatchTasks" {
             if let data = try? JSONSerialization.data(withJSONObject: value["rows"] ?? []), let rows = try? JSONDecoder().decode([DispatchTaskRecord].self, from: data) { dispatchTasks = rows }
-        } else if kind == "snapshot", let data = try? JSONSerialization.data(withJSONObject: value), let state = try? JSONDecoder().decode(HubState.self, from: data) {
-            if accounts != state.accounts { accounts = state.accounts }
-            if devices != state.devices { devices = state.devices }
-            if deviceConversations != state.sessions { deviceConversations = state.sessions; mergeConversations() }
-            if hasMore != state.hasMore { hasMore = state.hasMore }
-            if refreshing != state.refreshing { refreshing = state.refreshing }
-            for device in onlineDevices { loadDeviceOptions(device.id) }
-            if let id = selectedID, !conversations.contains(where: { $0.id == id }) { select(nil) }
-            if let scope, scope.hasPrefix("device:"), !connectedDevices.contains(where: { $0.id == String(scope.dropFirst(7)) }) { self.scope = "all" }
         } else if kind == "chat", value["key"] as? String == selectedID {
             // Snapshots arrive up to 10× a second with mostly unchanged fields.
             // Assign only what changed so an idle conversation does not re-render.

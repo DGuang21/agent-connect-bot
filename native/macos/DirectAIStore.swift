@@ -24,20 +24,20 @@ struct DirectAIChat: Codable, Identifiable {
     var error: String?
     var archived: Bool?
 }
-@MainActor final class DirectAIStore: ObservableObject {
-    @Published private(set) var profiles: [DirectAIProfile] = []
-    @Published private(set) var chats: [DirectAIChat] = []
-    @Published private(set) var running = Set<String>()
-    @Published private(set) var stopping = Set<String>()
-    @Published var notice: String?
-    @Published var drafts: [String: String] = [:]
-    var changed: (() -> Void)?
-    var usageRecorded: ((TokenRecord) -> Void)?
-    var invoke: ((String, [String: Any]) async throws -> Any)?
-    private var tasks: [String: Task<Void, Never>] = [:]
+@MainActor @Observable final class DirectAIStore {
+    private(set) var profiles: [DirectAIProfile] = []
+    private(set) var chats: [DirectAIChat] = []
+    private(set) var running = Set<String>()
+    private(set) var stopping = Set<String>()
+    var notice: String?
+    var drafts: [String: String] = [:]
+    @ObservationIgnored var changed: (() -> Void)?
+    @ObservationIgnored var usageRecorded: ((TokenRecord) -> Void)?
+    @ObservationIgnored var invoke: ((String, [String: Any]) async throws -> Any)?
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     private let client = DirectAIClient()
     private let inMemory: Bool
-    private var historyWritable = true
+    @ObservationIgnored private var historyWritable = true
     private let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/ai-conversations.json")
     init(inMemory: Bool = false) {
         self.inMemory = inMemory

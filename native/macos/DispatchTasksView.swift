@@ -12,7 +12,7 @@ struct DispatchTaskRecord: Decodable, Identifiable {
 }
 
 struct DispatchTasksButton: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let source: String
     @State private var presented = false
     private var count: Int { model.dispatchTasks.filter { $0.source == source }.count }
@@ -22,7 +22,7 @@ struct DispatchTasksButton: View {
 }
 
 struct DispatchTasksView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     let source: String
     /// Inside the conversation inspector: no close button, fills the pane.
@@ -84,7 +84,7 @@ struct DispatchTasksView: View {
 }
 
 struct DispatchInlineSummary: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let source: String
     @State private var presented = false
     private var records: [DispatchTaskRecord] { model.dispatchTasks.filter { $0.source == source } }

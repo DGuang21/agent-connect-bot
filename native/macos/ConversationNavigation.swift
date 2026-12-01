@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ConversationScopeMenu: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     private func choice(_ title: String, _ scope: String, symbol: String) -> some View {
         MenuCheck(title, on: (model.scope ?? "all") == scope) { model.browse(scope) }
     }
@@ -37,7 +37,7 @@ struct ConversationScopeMenu: View {
 }
 
 struct SidebarSearchButton: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var compact = false
     @State private var presented = false
     @FocusState private var focused: Bool
@@ -47,6 +47,7 @@ struct SidebarSearchButton: View {
         model.focusSearch = false
     }
     var body: some View {
+        @Bindable var model = model
         Button(action: open) {
             if compact {
                 RailGlyph(symbol: "magnifyingglass", selected: !model.search.isEmpty, badge: model.search.isEmpty ? nil : Color.agentAccent)

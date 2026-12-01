@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TokenModelMapping: View {
-    @ObservedObject var store: TokenStatistics
+    var store: TokenStatistics
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     private struct Row: Identifiable { let id: String; let provider: String; let raw: String; let total: Double }

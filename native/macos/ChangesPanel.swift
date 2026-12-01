@@ -5,8 +5,8 @@ import AppKit
 /// "本轮" and "全部" use data already streamed; "工作区" asks the host once on demand.
 /// A summary card sits above the file cards; cards can be expanded one by one or all at once.
 struct ChangesPanel: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     enum Scope: String, CaseIterable, Identifiable { case turn = "本轮", session = "全部", workspace = "工作区"; var id: Self { self } }
     @State private var scope: Scope = .turn
     @State private var expanded: Set<String> = []
@@ -64,7 +64,7 @@ struct ChangesPanel: View {
             else if scope == .workspace, let failure { PanelEmptyState(symbol: "exclamationmark.triangle", title: "无法读取工作区改动", detail: failure, tint: .orange) }
             else if list.isEmpty {
                 PanelEmptyState(symbol: scope == .workspace ? "checkmark.seal" : "plusminus", title: scope == .workspace ? "工作区很干净" : scope == .turn ? "这一轮没有改动文件" : "还没有文件改动",
-                                detail: scope == .workspace ? "和远端分支相比，没有未推送的改动。" : "Agent 修改文件后，改动会按文件列在这里，可以展开查看完整 diff。", tint: scope == .workspace ? DiffColors.added : .secondary)
+                                detail: scope == .workspace ? "工作区和对比基准一致，没有未提交或未推送的改动。" : "Agent 修改文件后，改动会按文件列在这里，可以展开查看完整 diff。", tint: scope == .workspace ? DiffColors.added : .secondary)
             }
             else {
                 ScrollView {
@@ -98,7 +98,7 @@ struct ChangesPanel: View {
             switch scope {
             case .turn: return "最近一轮"
             case .session: return "整个对话"
-            case .workspace: return workspace.map { $0.sha.isEmpty ? "相对远端分支" : "对比基准 " + String($0.sha.prefix(10)) } ?? "相对远端分支"
+            case .workspace: return workspace.map { $0.sha.isEmpty ? "相对当前提交" : "对比基准 " + String($0.sha.prefix(10)) } ?? "相对当前提交"
             }
         }()
         return HStack(alignment: .center, spacing: 12) {

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 struct DevicesSettingsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     @State private var pairingCode = ""
     @State private var pairingDeviceID: String?
@@ -17,7 +17,7 @@ struct DevicesSettingsView: View {
                     ForEach(["codex", "kimi"], id: \.self) { provider in accountCard(provider) }
                     DSHRemoteSettingsView()
                     SettingsSectionHeader(title: "本机 Agent", detail: "复用各 Agent 在本机的登录和配置，接入后可在指定项目里运行任务。")
-                    ForEach(model.localAgents) { agent in LocalAgentRow(agent: agent).environmentObject(model) }
+                    ForEach(model.localAgents) { agent in LocalAgentRow(agent: agent).environment(model) }
                     SettingsSectionHeader(title: "手机访问", detail: "通过中转服务器，用手机查看对话、发送消息和处理审批。")
                     RelaySettingsView()
                     if let error = model.error { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
@@ -153,7 +153,7 @@ struct DevicesSettingsView: View {
                     Button("配对接入") { pairingDeviceID = device.id; pairingCode = ""; model.error = nil }.controlSize(.small).buttonStyle(.borderedProminent).disabled(busy || !verified).help(verified ? "输入这台主机生成的配对码" : "先验证本客户端")
                 } else if device.error != nil { Button("重试连接") { model.action("retryDevice", ["id": device.id]) }.controlSize(.small) }
             }
-            if device.admitted { DeviceDescriptionEditor(device: device).environmentObject(model) }
+            if device.admitted { DeviceDescriptionEditor(device: device).environment(model) }
             if pairingDeviceID == device.id { pairingForm(device: device, busy: busy) }
         }.padding(.vertical, 10)
     }

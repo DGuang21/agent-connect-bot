@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ConnectionsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     private var tab: String { model.settingsTab }
     /// Settings panes: key, title, symbol, tile colour and the one-line description shown under the title.
@@ -39,10 +39,10 @@ struct ConnectionsView: View {
                 }.padding(.horizontal, 24).frame(height: 68)
                 Rectangle().fill(DS.hairline).frame(height: 1)
                 Group {
-                    if tab == "devices" { DevicesSettingsView().environmentObject(model) }
+                    if tab == "devices" { DevicesSettingsView().environment(model) }
                     else if tab == "appearance" { AppearanceSettingsView() }
-                    else if tab == "quota" { QuotaSettingsView().environmentObject(model) }
-                    else if tab == "models" { AIModelsSettingsView(store: model.directAI).environmentObject(model) }
+                    else if tab == "quota" { QuotaSettingsView().environment(model) }
+                    else if tab == "models" { AIModelsSettingsView(store: model.directAI).environment(model) }
                     else if tab == "ai" { aiPanel }
                     else { aboutPanel }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.workspaceSidebar.opacity(0.55))
@@ -159,7 +159,7 @@ struct SettingsToggleRow: View {
 }
 /// Device description and host group: shown as one quiet line, expanded into fields on 编辑.
 struct DeviceDescriptionEditor: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let device: RemoteDevice
     @State private var value = ""
     @State private var group = ""
@@ -192,7 +192,7 @@ struct DeviceDescriptionEditor: View {
     }
 }
 struct LocalAgentRow: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let agent: LocalAgent
     @State private var path = ""
     @State private var advanced = false
@@ -210,7 +210,7 @@ struct LocalAgentRow: View {
             }
             ForEach(model.devices.filter { $0.provider == agent.id }) { device in
                 if let error = device.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                DeviceDescriptionEditor(device: device).environmentObject(model)
+                DeviceDescriptionEditor(device: device).environment(model)
             }
             DisclosureGroup("可执行文件", isExpanded: $advanced) {
                 HStack { TextField("自动发现，或填写绝对路径", text: $path).textFieldStyle(.roundedBorder); Button("保存") { model.saveLocal(agent.id, enabled: agent.enabled, path: path) } }.padding(.top, 8)

@@ -6,13 +6,13 @@ import AppKit
 /// on macOS it is backed by `AppKitTextInteractionView`, which becomes first responder
 /// and reports its selection through `accessibilitySelectedText()`. Code blocks use a
 /// read-only `NSTextView`.
-@MainActor final class TranscriptSelection: ObservableObject {
+@MainActor @Observable final class TranscriptSelection {
     static let capsuleSize = CGSize(width: 138, height: 30)
     /// Where the capsule sits, in the transcript's top-left coordinates; nil while hidden.
-    @Published private(set) var capsule: CGRect?
-    @Published private(set) var hasText = false
-    private(set) var text = ""
-    var onQuote: (String) -> Void = { _ in }
+    private(set) var capsule: CGRect?
+    private(set) var hasText = false
+    @ObservationIgnored private(set) var text = ""
+    @ObservationIgnored var onQuote: (String) -> Void = { _ in }
 
     func update(_ value: String?) {
         text = value ?? ""
@@ -61,7 +61,7 @@ extension View {
 
 private struct TranscriptSelectionModifier: ViewModifier {
     let quote: (String) -> Void
-    @StateObject private var store = TranscriptSelection()
+    @State private var store = TranscriptSelection()
     func body(content: Content) -> some View {
         content
             .environment(\.transcriptSelection, store)
@@ -73,7 +73,7 @@ private struct TranscriptSelectionModifier: ViewModifier {
 
 /// 引用 · 复制 above the mouse-up point. Observes only the selection store.
 private struct TranscriptSelectionCapsule: View {
-    @ObservedObject var store: TranscriptSelection
+    var store: TranscriptSelection
     var body: some View {
         if let frame = store.capsule {
             HStack(spacing: 0) {
@@ -102,7 +102,7 @@ struct TranscriptSelectionMenuItem: View {
     @Environment(\.transcriptSelection) private var store
     var body: some View { if let store { Item(store: store) } }
     private struct Item: View {
-        @ObservedObject var store: TranscriptSelection
+        var store: TranscriptSelection
         var body: some View { if store.hasText { Button("引用所选内容") { store.quote() } } }
     }
 }

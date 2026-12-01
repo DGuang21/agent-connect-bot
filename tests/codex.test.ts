@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { CodexRemoteStream, base64, decode64, unutf8, type Enrollment, type KeyIdentity } from '../src/core/codex-stream';
-import { CodexClient, codexTurn, type CodexIO } from '../src/core/codex';
+import { CodexClient, codexTurn, codexInteraction, codexPermissionLines, codexAutomaticReply, type CodexIO } from '../src/core/codex';
 import { emptyConversation, reduceFrame, type Socket } from '../src/core/kimi';
 const hash = async (text: string) => crypto.createHash('sha256').update(text).digest('base64url');
 const key: KeyIdentity = { keyId: 'test-key', algorithm: 'ecdsa_p256_sha256', protectionClass: 'hardware_secure_enclave', publicKeySpkiDerBase64: 'test-public' };
@@ -166,3 +166,107 @@ test('approval and question answers map to the Codex app-server decisions', asyn
   assert.equal(approvals.size, 0);
 });
 
+const answerer = () => {
+  const client = new CodexClient({} as CodexIO), replies: unknown[] = [];
+  const stream = { respond: (_id: unknown, result: unknown) => { replies.push(result); } };
+  const approvals = (client as any).approvals as Map<string, unknown>;
+  const ask = async (method: string, body: unknown, params: unknown = {}) => { approvals.set('r', { stream, id: 1, method, params }); await client.answer('d', 's', 'r', body); return replies.pop(); };
+  return { ask, approvals };
+};
+test('permission approvals show the requested scope and grant it per turn or session', async () => {
+  const permissions = { fileSystem: { entries: [{ access: 'write', path: { type: 'path', path: '/repo/out' } }, { access: 'read', path: { type: 'special', value: { kind: 'project_roots', subpath: 'docs' } } }], write: ['/tmp/legacy'] }, network: { enabled: true } };
+  const lines = codexPermissionLines(permissions);
+  assert.deepEqual(lines, ['写入：/repo/out', '读取：项目目录 / docs', '写入：/tmp/legacy', '访问网络']);
+  const shown = codexInteraction('item/permissions/requestApproval', { reason: '需要写入构建目录', permissions });
+  assert.equal(shown.kind, 'approval'); assert.deepEqual(shown.request.permissions_text, lines); assert.equal(shown.request.action, '需要写入构建目录'); assert.equal(shown.request.session_scope, true);
+  const { ask, approvals } = answerer(), params = { threadId: 't', permissions };
+  assert.deepEqual(await ask('item/permissions/requestApproval', { decision: 'approved' }, params), { permissions, scope: 'turn' });
+  assert.deepEqual(await ask('item/permissions/requestApproval', { decision: 'approved', scope: 'session' }, params), { permissions, scope: 'session' });
+  assert.deepEqual(await ask('item/permissions/requestApproval', { decision: 'rejected' }, params), { permissions: {}, scope: 'turn' });
+  assert.equal(approvals.size, 0);
+});
+test('"允许并记住" sends the proposed execpolicy or network amendment', async () => {
+  const { ask, approvals } = answerer(), prefix = ['npm', 'test'];
+  const params = { command: 'npm test -- --watch', proposedExecpolicyAmendment: prefix };
+  assert.equal(codexInteraction('item/commandExecution/requestApproval', params).request.remember_label, '允许并记住此类命令');
+  assert.deepEqual(await ask('item/commandExecution/requestApproval', { decision: 'approved', scope: 'remember' }, params), { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } } });
+  const network = { networkApprovalContext: { host: 'registry.npmjs.org', protocol: 'https' }, proposedNetworkPolicyAmendments: [{ action: 'deny', host: 'x' }, { action: 'allow', host: 'registry.npmjs.org' }] };
+  assert.equal(codexInteraction('item/commandExecution/requestApproval', network).request.action, '访问网络：registry.npmjs.org（https）');
+  assert.deepEqual(await ask('item/commandExecution/requestApproval', { decision: 'approved', scope: 'remember' }, network), { decision: { applyNetworkPolicyAmendment: { network_policy_amendment: { action: 'allow', host: 'registry.npmjs.org' } } } });
+  // Offered decisions are authoritative; a one-time human checkpoint offers no shortcuts.
+  const offered = { command: 'git push', availableDecisions: ['accept', 'decline', 'cancel'] };
+  assert.equal(codexInteraction('item/commandExecution/requestApproval', offered).request.session_scope, false);
+  assert.equal(codexInteraction('item/commandExecution/requestApproval', offered).request.remember_label, undefined);
+  await assert.rejects(answerer().ask('item/commandExecution/requestApproval', { decision: 'approved', scope: 'remember' }, { kind: 'humanCommand', proposedExecpolicyAmendment: prefix }), /没有可记住/);
+  await assert.rejects(answerer().ask('item/commandExecution/requestApproval', { decision: 'approved', scope: 'session' }, offered), /单次/);
+});
+test('MCP elicitations can be declined or cancelled; links and empty forms can be accepted', async () => {
+  const { ask } = answerer();
+  const form = { serverName: 'jira', threadId: 't', mode: 'form', message: '选择项目', requestedSchema: { type: 'object', properties: { project: { type: 'string', title: '项目' } }, required: ['project'] } };
+  const shown = codexInteraction('mcpServer/elicitation/request', form);
+  assert.equal(shown.kind, 'approval'); assert.equal(shown.request.can_approve, false); assert.match(String(shown.request.tool_input_display), /项目（必填）/);
+  assert.deepEqual(await ask('mcpServer/elicitation/request', { decision: 'rejected' }, form), { action: 'decline' });
+  assert.deepEqual(await ask('mcpServer/elicitation/request', { answers: {}, dismissed: true }, form), { action: 'cancel' });
+  await assert.rejects(answerer().ask('mcpServer/elicitation/request', { decision: 'approved' }, form), /桌面端/);
+  const url = { serverName: 'github', threadId: 't', mode: 'url', elicitationId: 'e', message: '授权 GitHub', url: 'https://github.com/login/device' };
+  assert.equal(codexInteraction('mcpServer/elicitation/request', url).request.link, url.url);
+  assert.deepEqual(await ask('mcpServer/elicitation/request', { decision: 'approved' }, url), { action: 'accept' });
+  assert.equal(codexInteraction('mcpServer/elicitation/request', { ...url, url: 'file:///etc/passwd' }).request.can_approve, false);
+  assert.deepEqual(await ask('mcpServer/elicitation/request', { decision: 'approved' }, { ...form, requestedSchema: { type: 'object', properties: {} } }), { action: 'accept', content: {} });
+});
+test('legacy approvals answer with ReviewDecision values', async () => {
+  const { ask } = answerer();
+  assert.deepEqual(await ask('execCommandApproval', { decision: 'approved', scope: 'session' }, { conversationId: 't', command: ['ls'] }), { decision: 'approved_for_session' });
+  assert.deepEqual(await ask('applyPatchApproval', { decision: 'rejected' }, { conversationId: 't' }), { decision: 'denied' });
+  assert.equal(codexInteraction('execCommandApproval', { command: ['git', 'status'] }).request.action, 'git status');
+});
+test('local app-server: server requests become interactions or automatic replies, notices stay in the timeline', async () => {
+  const listeners = new Set<(m: any) => void>(), replies: any[] = [];
+  const stream = {
+    rpc: async (method: string) => method === 'thread/turns/list' ? { data: [{ id: 'turn-1', status: 'inProgress', items: [] }], nextCursor: null } : method === 'thread/goal/get' ? { goal: null } : {},
+    respond: (id: unknown, result: unknown) => replies.push({ id, result }), reject: (id: unknown, error: string) => replies.push({ id, error }),
+    subscribe: (l: (m: any) => void) => { listeners.add(l); return () => listeners.delete(l); }, subscribeClose: () => () => {}, close() {}, isClosed: false,
+  };
+  const client = new CodexClient({ uuid: () => 'id' } as unknown as CodexIO, { available: async () => true, connect: async () => stream as any });
+  const frames: any[] = [], statuses: string[] = [];
+  await new Promise<void>(resolve => { client.watch('localhost', 'thread', f => frames.push(f), s => { statuses.push(s); if (s === '已连接') resolve(); }); });
+  const emit = (m: any) => { for (const l of listeners) l(m); };
+  emit({ id: 7, method: 'item/permissions/requestApproval', params: { threadId: 'thread', turnId: 'turn-1', itemId: 'i', cwd: '/repo', startedAtMs: 1, permissions: { network: { enabled: true } } } });
+  emit({ id: 8, method: 'item/tool/call', params: { threadId: 'thread', turnId: 'turn-1', callId: 'c', tool: 'lookup', arguments: {} } });
+  emit({ id: 9, method: 'account/chatgptAuthTokens/refresh', params: { reason: 'unauthorized' } });
+  emit({ id: 10, method: 'currentTime/read', params: {} });
+  emit({ method: 'error', params: { threadId: 'thread', turnId: 'turn-1', willRetry: true, error: { message: 'stream disconnected' } } });
+  emit({ method: 'item/fileChange/outputDelta', params: { threadId: 'thread', turnId: 'turn-1', itemId: 'f', delta: 'patched' } });
+  emit({ method: 'item/mcpToolCall/progress', params: { threadId: 'thread', turnId: 'turn-1', itemId: 'm', message: '50%' } });
+  emit({ method: 'thread/archived', params: { threadId: 'thread' } });
+  const pending = frames.find(f => f.type === 'interaction');
+  assert.equal(pending.interaction_id, '7'); assert.deepEqual(pending.request.permissions_text, ['访问网络']);
+  assert.equal(replies.find(r => r.id === 8).result.success, false);
+  assert.match(replies.find(r => r.id === 9).error, /不托管/);
+  assert.equal(typeof replies.find(r => r.id === 10).result.currentTimeAt, 'number');
+  assert.equal(replies.some(r => r.id === 7), false);
+  assert.deepEqual(statuses.slice(-1), ['已连接']);
+  const notice = frames.find(f => f.type === 'item.started' && f.item.item_id === 'error:turn-1');
+  assert.equal(notice.item.name, '正在重试'); assert.equal(notice.item.input_text, 'stream disconnected');
+  assert.deepEqual(frames.filter(f => f.type === 'item.delta').map(f => [f.item_id, f.field, f.delta]), [['f', 'output', 'patched'], ['m', 'output', '50%\n']]);
+  assert.deepEqual(frames.find(f => f.type === 'session'), { type: 'session', change: 'archived', session: { id: 'thread' } });
+  await client.answer('localhost', 'thread', '7', { decision: 'approved' });
+  assert.deepEqual(replies.at(-1), { id: 7, result: { permissions: { network: { enabled: true } }, scope: 'turn' } });
+  client.suspend();
+});
+test('automatic replies refuse unknown server requests instead of leaving them pending', () => {
+  assert.match((codexAutomaticReply('attestation/generate', {}) as any).error, /证明/);
+  assert.match((codexAutomaticReply('future/request', {}) as any).error, /future\/request/);
+});
+test('thread/compact/start sends only the thread id and is hidden once unsupported', async () => {
+  const calls: any[] = []; let supported = true;
+  const stream = { rpc: async (method: string, params: any) => { calls.push({ method, params }); if (!supported) throw Object.assign(new Error('Method not found'), { code: -32601 }); return {}; }, respond() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, close() {}, isClosed: false };
+  const client = new CodexClient({ uuid: () => 'id' } as unknown as CodexIO, { available: async () => true, connect: async () => stream as any });
+  await client.compact('localhost', 'thread');
+  assert.deepEqual(calls.at(-1), { method: 'thread/compact/start', params: { threadId: 'thread' } });
+  await assert.rejects(client.compact('localhost', 'thread', '保留接口约定'), /自定义/);
+  supported = false;
+  await assert.rejects(client.compact('localhost', 'thread'), /不支持/);
+  assert.equal((await client.capabilities('localhost', 'thread', '/repo')).compact, false);
+  client.suspend();
+});

@@ -12,7 +12,7 @@ export type Item = { item_id: string; type: string; text?: string; name?: string
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
 /** What the host reports as in effect for the conversation, so menus show real values instead of "default". */
 export type ActiveSettings = { model?: string; effort?: string; permission?: string };
-export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage };
+export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
@@ -43,16 +43,60 @@ export function kimiAnswer(body: unknown): Record<string, unknown> {
     const out: Record<string, unknown> = { kind: 'approval', decision: value.decision };
     if (value.scope === 'session') out.scope = 'session';
     if (typeof value.feedback === 'string' && value.feedback.trim()) out.feedback = value.feedback.trim();
+    if (typeof value.selected_label === 'string' && value.selected_label) out.selected_label = value.selected_label;
     return out;
   }
+  // The host requires exactly one of `answers` and `dismissed`.
+  if (value.dismissed === true) return { kind: 'question', dismissed: true, ...(value.method ? { method: value.method } : {}) };
   const answers: Record<string, unknown> = {};
   for (const [id, raw] of Object.entries((value.answers || {}) as Record<string, any>)) {
     const answer = raw || {};
     if (answer.kind === 'multiWithOther' || answer.kind === 'multi_with_other') answers[id] = { kind: 'multi_with_other', option_ids: answer.option_ids || [], other_text: answer.other_text ?? answer.text ?? '' };
     else answers[id] = answer;
   }
-  return { kind: 'question', answers, ...(value.dismissed === true ? { dismissed: true } : {}), ...(value.method ? { method: value.method } : {}) };
+  return { kind: 'question', answers, ...(value.method ? { method: value.method } : {}) };
 }
+/**
+ * Session actions the host dispatches. Kimi Code Server 2.7/2.8 runs more
+ * `:{action}` routes than its generated OpenAPI lists; the bundled API reference
+ * and dispatcher of 2.7/2.8 expose `:fork`, and 2.8 also `:undo` and `:compact`.
+ * The compatibility rule is limited to those servers.
+ */
+export function kimiSessionActions(schema: any): Set<string> {
+  const paths = schema?.paths || {}, actions = new Set<string>();
+  for (const action of ['archive', 'delete', 'fork', 'undo', 'compact']) if (paths['/api/v1/sessions/{session_id}:' + action]?.post) actions.add(action);
+  const legacy = schema?.info?.title === 'Kimi Code Server API' && paths['/api/v1/sessions/{session_id}:archive']?.post?.operationId === 'runSessionArchiveAction', version = String(schema?.info?.version || '');
+  if (legacy && /^2\.(7|8)\./.test(version)) actions.add('fork');
+  if (legacy && /^2\.8\./.test(version)) { actions.add('undo'); actions.add('compact'); }
+  return actions;
+}
+/** Session file actions (`fs:git_status`, `fs:diff`, ...) share one dispatcher route. */
+function kimiFsActions(schema: any) {
+  const route = schema?.paths?.['/api/v1/sessions/{session_id}/{tail}']?.post;
+  return !!route && (route.operationId === 'fsAction' || /git_status/.test(route.description || '') && /\bdiff\b/.test(route.description || ''));
+}
+/** MCP rows from `/mcp/servers`, `/mcp/auth-statuses` and the session tool list (`/tools`). */
+export function kimiMcpRows(servers: any[], auth: any[] = [], tools?: any[]) {
+  // Tool rows name their server with characters outside [A-Za-z0-9_-] replaced by `_`.
+  const counts = new Map<string, number>(), authStatus = new Map((Array.isArray(auth) ? auth : []).map(a => [a?.name, a?.auth_status]));
+  for (const tool of tools || []) if (tool?.source === 'mcp' && tool.active !== false && typeof tool.mcp_server_id === 'string') counts.set(tool.mcp_server_id, (counts.get(tool.mcp_server_id) || 0) + 1);
+  return (Array.isArray(servers) ? servers : []).filter(s => typeof s?.name === 'string' && s.name).map(s => {
+    const loaded = counts.get(s.name.replace(/[^A-Za-z0-9_-]/g, '_')) ?? counts.get(s.name) ?? 0, login = authStatus.get(s.name);
+    const status = s.config?.enabled === false ? '已停用' : login === 'oauth-required' ? '需要登录' : login === 'oauth-expired' ? '登录已过期' : login === 'unavailable' ? '不可用'
+      : !tools ? '已配置' : loaded ? '已连接' : s.config?.deferred ? '按需加载' : '未连接';
+    return { name: s.name, status, tools: loaded };
+  });
+}
+// Subscribe errors the official client does not retry: invalid frame, missing session, session unavailable.
+const permanentSubscribeCodes = new Set([40001, 40401, 40930]);
+const kimiActionErrors: Record<number, string> = {
+  40901: '请先停止当前任务，再执行此操作',
+  40908: '这个项目不是 Git 仓库，或主机上没有可用的 git',
+  40910: '当前有任务或上下文变更正在进行，或没有可压缩的历史',
+  40911: '这一轮不能回退：它不是由用户输入开启，或回退范围跨越了上下文压缩',
+  40932: '会话已被其他客户端更新，请先确认最新历史再回退',
+};
+const kimiActionError = (error: unknown) => error instanceof ApiError && kimiActionErrors[error.code] ? new ApiError(error.status, error.code, kimiActionErrors[error.code]) : error;
 export const emptyConversation = (): Conversation => ({ turns: [], interactions: [], hasMore: false });
 
 // Snapshots and final items replace prior state; deltas only append between them.
@@ -62,8 +106,25 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     // reports the same through `model` frames built from thread/resume.
     const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
     const model = text(frame.model), effort = text(frame.thinking ?? frame.effort), permission = text(frame.permission_mode ?? frame.permission);
-    if (model || effort || permission) return { ...state, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
+    const live = frame.type === 'agent' ? { ...(typeof frame.status === 'string' ? { status: frame.status } : {}), ...(typeof frame.compacting === 'boolean' ? { compacting: frame.compacting } : {}) } : {};
+    if (model || effort || permission || Object.keys(live).length) return { ...state, ...live, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
   }
+  // Kimi re-sends pending interactions after every accepted subscription; ones
+  // that ended while disconnected get no frame, so the reset clears them first.
+  if (frame.type === 'interaction' && frame.reset === true) return { ...state, interactions: [] };
+  if (frame.type === 'task.list') return { ...state, tasks: (frame.tasks || []).filter((t: any) => t?.task_id) };
+  if (frame.type === 'task' && frame.task_id) {
+    const { type: _type, session_id: _session, event_created_at: _at, ...task } = frame, rest = (state.tasks || []).filter(t => t.task_id !== frame.task_id);
+    return { ...state, tasks: frame.status === 'ended' ? rest : [...rest, task] };
+  }
+  if (frame.type === 'notice' && typeof frame.title === 'string') return { ...state, notice: { level: frame.level || 'info', title: frame.title, ...(frame.detail ? { detail: frame.detail } : {}), ...(frame.code ? { code: frame.code } : {}) } };
+  // A finished step lands in `steps` by index; `retry` replaces the turn's copy and its absence clears it.
+  if (frame.type === 'turn.updated') return { ...state, turns: state.turns.map(turn => {
+    if (turn.turn_id !== frame.turn_id) return turn;
+    const { retry: _retry, ...rest } = turn, next: Turn = { ...rest, ...(frame.retry ? { retry: frame.retry } : {}) };
+    if (frame.step && Number.isInteger(frame.step.index)) { const steps = [...(turn.steps || [])]; steps[frame.step.index - 1] = frame.step; next.steps = steps; }
+    return next;
+  }) };
   if (frame.type === 'todo') return { ...state, plan: (frame.items || []).map((i: any) => ({ step: i.title, status: i.status === 'done' ? 'completed' : i.status })) };
   if (frame.type === 'context') return { ...state, context: contextUsage(frame.context_tokens, frame.max_context_tokens, frame.estimated), usage: { ...state.usage, contextTokens: frame.context_tokens, maxContextTokens: frame.max_context_tokens } };
   if (frame.type === 'plan') return { ...state, plan: frame.entries };
@@ -107,6 +168,7 @@ export class KimiClient {
   private refreshing?: Promise<void>;
   private authGeneration = 0;
   private gates = new HostGates();
+  private handshakeRefreshAt = 0;
   constructor(private io: Runtime) {}
   resetConnections(device?: string) { this.gates.reset(device); }
   nudgeConnections() { this.gates.nudge(); }
@@ -149,6 +211,10 @@ export class KimiClient {
         const tokens = this.tokens!; const generation = this.authGeneration;
         const { status, data } = await this.oauth('/api/oauth/token', { grant_type: 'refresh_token', refresh_token: tokens.refreshToken }, tokens.deviceId);
         if (generation !== this.authGeneration) throw new Error('登录状态已改变');
+        // Only a rejected grant ends the login; an unavailable or throttled auth
+        // service is retried, otherwise every watcher would park as "expired".
+        if (status === 429) throw new RateLimitError('Kimi 登录服务请求过于频繁，请稍后再试', 60000);
+        if (status !== 200 && (!status || status >= 500)) throw new ApiError(status, 0, `Kimi 登录服务暂时不可用（${status}）`);
         if (status !== 200) throw new ApiError(status, 0, '登录已过期，请退出后重新授权');
         await this.acceptTokens(data, tokens.deviceId);
       })().finally(() => { this.refreshing = undefined; });
@@ -234,7 +300,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: '始终询问', yolo: '必要时询问', auto: '完全自动' } as Record<string, string>)[id] || id, ...(kimiPermissionDetail[id] ? { detail: kimiPermissionDetail[id] } : {}) })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: '始终询问', yolo: '必要时询问', auto: '完全自动' } as Record<string, string>)[id] || id, ...(kimiPermissionDetail[id] ? { detail: kimiPermissionDetail[id] } : {}) })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -253,11 +319,8 @@ export class KimiClient {
       if (schemaResult.status === 'rejected') throw schemaResult.reason;
       const schema = schemaResult.value, models = modelResult.status === 'fulfilled' ? modelResult.value : {};
       const paths = schema.paths || {}, actions: SessionAction[] = [];
-      for (const action of ['archive', 'delete', 'fork'] as const) if (paths['/api/v1/sessions/{session_id}:' + action]?.post) actions.push(action);
-      // Kimi Code Server 2.7/2.8 exports only some routes from runSessionAction.
-      // Its bundled API reference and dispatcher both expose :fork, but the
-      // generated OpenAPI omits it. Limit this compatibility rule to that server.
-      if (!actions.includes('fork') && schema.info?.title === 'Kimi Code Server API' && /^2\.(7|8)\./.test(schema.info?.version || '') && paths['/api/v1/sessions/{session_id}:archive']?.post?.operationId === 'runSessionArchiveAction') actions.push('fork');
+      const supported = kimiSessionActions(schema);
+      for (const action of ['archive', 'delete', 'fork'] as const) if (supported.has(action)) actions.push(action);
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
       if (modelResult.status === 'rejected') this.management.delete(device);
       const defaults = await this.hostDefaults(device, schema);
@@ -285,10 +348,67 @@ export class KimiClient {
   async steer(device: string, session: string, text: string, messageId: string) {
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/steer`), { prompt_id: messageId, content: [{ type: 'text', text }] });
   }
+  /**
+   * Removes the last `turns` user turns from the history with `:undo` (files stay
+   * as they are). The host undoes a turn and every turn after it, so this picks
+   * the earliest of the last `turns` turns that opened with user input.
+   */
+  async rollback(device: string, session: string, turns: number) {
+    if (!Number.isInteger(turns) || turns < 1 || turns > 50) throw new Error('回退轮数无效');
+    if (!kimiSessionActions(await this.schema(device)).has('undo')) throw new Error('当前 Kimi 主机没有提供回退');
+    const page = await this.request<{ turns: Turn[] }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/main/turns?page_size=100`));
+    const history = [...(page?.turns || [])].sort((a, b) => a.ordinal - b.ordinal);
+    if (history.some(t => t.status === 'running')) throw new Error('请先停止当前任务');
+    const undoable = history.filter(t => {
+      const opener = t.items?.[0];
+      return t.kind !== 'system' && opener?.type === 'user_message' && opener.placement !== 'steer' && (!opener.origin || ['user', 'skill', 'plugin_command'].includes(opener.origin.kind));
+    });
+    const target = undoable[undoable.length - turns];
+    if (!target) throw new Error('没有可回退的用户轮次');
+    try { return await this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}:undo`), { turn_id: target.turn_id, agent_id: 'main' }); }
+    catch (error) { throw kimiActionError(error); }
+  }
+  /** Starts a manual context compaction; progress arrives as `agent.compacting` and a system turn. */
+  async compact(device: string, session: string, instruction?: string) {
+    if (!kimiSessionActions(await this.schema(device)).has('compact')) throw new Error('当前 Kimi 主机没有提供上下文压缩');
+    try { return await this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}:compact`), instruction?.trim() ? { instruction: instruction.trim() } : {}); }
+    catch (error) { throw kimiActionError(error); }
+  }
+  /**
+   * Uncommitted changes of the session's project against HEAD: `fs:git_status`
+   * lists changed paths, then `fs:diff` reads each file (at most 60, 4 at a time,
+   * so one refresh stays well under the relay's per-minute request budget).
+   */
+  async workspaceDiff(device: string, cwd: string, session?: string) {
+    if (!session) throw new Error('该对话没有可用的 Kimi 会话');
+    if (!kimiFsActions(await this.schema(device))) throw new Error('当前 Kimi 主机没有提供工作区改动');
+    const fs = (action: string, body: unknown) => this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/fs:${action}`), body).catch(error => { throw kimiActionError(error); });
+    const status = await fs('git_status', { root: cwd, include_pull_request: false });
+    const paths = Object.entries((status?.entries || {}) as Record<string, string>).filter(([, state]) => !['clean', 'ignored'].includes(state)).map(([path]) => path).sort().slice(0, 60);
+    const diffs: string[] = new Array(paths.length).fill('');
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, paths.length) }, async () => {
+      while (next < paths.length) {
+        const index = next++;
+        const value = await fs('diff', { root: cwd, path: paths[index] }).catch(() => undefined);
+        diffs[index] = typeof value?.diff === 'string' ? value.diff.replace(/\n?$/, '\n') : '';
+      }
+    }));
+    return { sha: 'HEAD', diff: diffs.join('') };
+  }
+  /** Configured MCP servers with their login state and how many tools this session loaded from each. */
+  async mcpStatus(device: string, session: string) {
+    const [servers, auth, tools] = await Promise.allSettled([this.request(this.path(device, '/api/v1/mcp/servers')), this.request(this.path(device, '/api/v1/mcp/auth-statuses')), this.request(this.path(device, `/api/v1/tools?session_id=${encodeURIComponent(session)}`))]);
+    if (servers.status === 'rejected') throw servers.reason;
+    return kimiMcpRows(servers.value, auth.status === 'fulfilled' ? auth.value : [], tools.status === 'fulfilled' ? tools.value?.tools : undefined);
+  }
   answer(device: string, session: string, interaction: string, body: unknown) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/interactions/${encodeURIComponent(interaction)}`), kimiAnswer(body)); }
   older(device: string, session: string, agent: string, ordinal: number) { return this.request<{ turns: Turn[]; has_more: boolean }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/${encodeURIComponent(agent)}/turns?before_ordinal=${ordinal}&page_size=30`)); }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (state: string) => void) {
-    let stopped = false, socket: Socket | undefined, attempts = 0, timer: ReturnType<typeof setTimeout> | undefined, watchdog: ReturnType<typeof setInterval> | undefined, unpark: (() => void) | undefined;
+    let stopped = false, socket: Socket | undefined, attempts = 0, timer: ReturnType<typeof setTimeout> | undefined, unpark: (() => void) | undefined, teardown: (() => void) | undefined;
+    // Consecutive sockets that closed before opening; a rejected upgrade (for
+    // example a token revoked server-side) otherwise retries the same token forever.
+    let unopened = 0;
     // All watchers of a host share one gate; fatal auth errors stop retries.
     const later = (error?: unknown) => {
       clearTimeout(timer); if (stopped) return;
@@ -298,49 +418,73 @@ export class KimiClient {
     };
     const connect = async () => {
       if (stopped) return;
+      teardown?.(); teardown = undefined;
       const gate = this.gates.check(device);
       if (gate.fatal || gate.wait > 0) { later(); return; }
       onStatus(attempts ? '正在重连' : '正在连接');
       try {
-        const token = await this.token(); if (stopped) return;
+        const refresh = unopened >= 2 && Date.now() - this.handshakeRefreshAt > 300000;
+        if (refresh) this.handshakeRefreshAt = Date.now();
+        const token = await this.token(refresh); if (stopped) return;
+        if (refresh) unopened = 0;
         const ws = socket = this.io.socket(REMOTE.replace('https:', 'wss:') + this.path(device, '/api/v1/ws'), token);
-        let lastFrame = Date.now(); let closed = false;
+        let lastFrame = Date.now(), lastSent = Date.now(), opened = false, closed = false, healthy = false;
+        let subscribeId = '', subscribeRetries = 0, subscribeTimer: ReturnType<typeof setTimeout> | undefined;
+        // The host pings every 10 s and drops clients that send nothing for 20 s;
+        // a client that hears nothing for 25 s should reconnect. Answer pings and
+        // send a pong at least every 10 s ourselves.
+        const watchdog = setInterval(() => {
+          if (Date.now() - lastFrame > 25000) { drop(); return; }
+          if (opened && Date.now() - lastSent >= 10000) transmit('{"type":"pong"}');
+        }, 5000);
+        const cleanup = () => { clearInterval(watchdog); clearTimeout(subscribeTimer); };
+        teardown = () => { if (closed) return; closed = true; cleanup(); try { ws.close(); } catch { /* already closed */ } };
+        // onerror and onclose can both fire for one socket; only the first counts.
         const reconnect = () => {
-          if (closed) return; closed = true; clearInterval(watchdog);
+          if (closed) return; closed = true; cleanup();
+          if (socket === ws) socket = undefined;
+          unopened = opened ? 0 : unopened + 1;
           if (stopped) return;
           onStatus('连接中断，自动重连');
           later(new Error('Kimi 连接中断'));
         };
-        // The host pings every 10 s and drops clients that send nothing for 20 s,
-        // so one delayed ping used to cost the connection. Answer proactively
-        // every 10 s; reconnect after 25 s without any frame (hung handshake or
-        // stale connection), as the protocol recommends.
-        let lastSent = Date.now(), opened = false;
-        watchdog = setInterval(() => {
-          if (Date.now() - lastFrame > 25000) { ws.close(); reconnect(); return; }
-          if (opened && Date.now() - lastSent >= 10000) { lastSent = Date.now(); try { ws.send('{"type":"pong"}'); } catch { ws.close(); reconnect(); } }
-        }, 5000);
+        const drop = () => { if (closed) return; try { ws.close(); } catch { /* reconnect anyway */ } reconnect(); };
+        const transmit = (data: string) => { if (closed) return false; try { ws.send(data); lastSent = Date.now(); return true; } catch { drop(); return false; } };
+        const subscribe = () => { if (!session || closed || stopped) return; subscribeId = this.io.uuid(); transmit(JSON.stringify({ type: 'subscribe', session_id: session, request_id: subscribeId })); };
+        // Proof the connection works, not just that it opened: a subscription
+        // snapshot, or the first ping that arrives ~10 s after connecting.
+        const proven = () => { if (healthy) return; healthy = true; attempts = 0; this.gates.success(device); };
         ws.onopen = () => {
-          if (stopped) { ws.close(); return; }
-          opened = true; lastSent = Date.now();
-          if (session) ws.send(JSON.stringify({ type: 'subscribe', session_id: session, request_id: this.io.uuid() }));
-          else onStatus('已连接');
+          if (stopped || closed) { teardown?.(); return; }
+          opened = true; unopened = 0; lastFrame = lastSent = Date.now();
+          if (session) subscribe(); else onStatus('已连接');
         };
         ws.onmessage = event => {
           if (stopped || closed) return;
-          if (attempts) this.gates.success(device);
-          lastFrame = Date.now(); attempts = 0;
-          try {
-            const frame = JSON.parse(event.data);
-            if (frame.type === 'ping') { lastSent = Date.now(); ws.send('{"type":"pong"}'); return; }
-            if (frame.type === 'response' && frame.code !== 0) { onStatus(frame.msg || '订阅失败'); return; }
-            if (frame.type === 'turns') this.gates.success(device);
-            if (frame.type === 'turns') onStatus('已连接');
-            onFrame(frame);
-          } catch { onStatus('无法解析远程消息'); }
+          lastFrame = Date.now();
+          let frame: Frame;
+          try { frame = JSON.parse(event.data); } catch { return; }
+          if (!frame || typeof frame !== 'object') return;
+          if (frame.type === 'ping') { transmit('{"type":"pong"}'); proven(); return; }
+          if (frame.type === 'pong') return;
+          if (frame.type === 'response') {
+            if (!session || frame.request_id !== subscribeId) return;
+            subscribeId = '';
+            if (frame.code === 0) { subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
+            const message = frame.msg || '订阅失败';
+            // Permanent errors are reported once; others retry on this socket like the official client.
+            if (permanentSubscribeCodes.has(frame.code)) { onStatus(frame.code === 40401 ? '会话不存在或已删除' : message); emit({ type: 'turns.failed', session_id: session, code: frame.code, msg: frame.code === 40401 ? '会话不存在或已删除' : message }); return; }
+            onStatus(message);
+            const delay = subscribeRetries >= 8 ? 30000 : Math.min(4000, 250 * 2 ** subscribeRetries);
+            subscribeRetries++; clearTimeout(subscribeTimer); subscribeTimer = setTimeout(subscribe, delay);
+            return;
+          }
+          if (frame.type === 'turns') { proven(); onStatus('已连接'); }
+          emit(frame);
         };
+        const emit = (frame: Frame) => { try { onFrame(frame); } catch { /* a consumer error must not drop the connection */ } };
         ws.onclose = reconnect;
-        ws.onerror = () => { ws.close(); reconnect(); };
+        ws.onerror = drop;
       } catch (error) {
         if (stopped) return;
         onStatus(error instanceof Error ? error.message : '连接失败');
@@ -348,6 +492,6 @@ export class KimiClient {
       }
     };
     void connect();
-    return () => { stopped = true; clearTimeout(timer); clearInterval(watchdog); unpark?.(); socket?.close(); };
+    return () => { stopped = true; clearTimeout(timer); unpark?.(); teardown?.(); teardown = undefined; socket = undefined; };
   }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ComposerAttachments: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         if !model.composer.attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -18,7 +18,7 @@ struct ComposerAttachments: View {
     }
 }
 struct ComposerSelections: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         if !model.composer.skill.isEmpty || !model.composer.goal.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -39,8 +39,8 @@ struct ComposerSelections: View {
 /// Kimi Code's strip above the composer: quiet capsules for the plan's progress
 /// and the active goal, each opening the full list in a popover.
 struct ComposerStatusPills: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     @State private var showPlan = false
     private var completed: Int { model.planSteps.filter { $0.status == "completed" }.count }
     var body: some View {
@@ -48,7 +48,7 @@ struct ComposerStatusPills: View {
             HStack(spacing: 6) {
                 if !model.planSteps.isEmpty {
                     pill(symbol: "checklist", title: completed == model.planSteps.count ? "计划已完成" : "当前进度", detail: "\(completed)/\(model.planSteps.count)") { showPlan.toggle() }
-                        .popover(isPresented: $showPlan, arrowEdge: .top) { TaskProgressView(alwaysExpanded: true).environmentObject(model).environmentObject(chat).frame(width: 360).padding(6) }
+                        .popover(isPresented: $showPlan, arrowEdge: .top) { TaskProgressView(alwaysExpanded: true).environment(model).environment(chat).frame(width: 360).padding(6) }
                 }
                 if !model.goalSummary.isEmpty { pill(symbol: "scope", title: "目标", detail: nil) { showPlan.toggle() }.help(model.goalSummary) }
             }
@@ -69,8 +69,8 @@ struct ComposerStatusPills: View {
 }
 
 struct TaskProgressView: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     var alwaysExpanded = false
     @State private var userExpanded = false
     private var expanded: Bool { alwaysExpanded || userExpanded }

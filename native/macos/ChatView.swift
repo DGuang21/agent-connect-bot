@@ -23,8 +23,8 @@ extension ChatMessage {
 typealias ChatBlock = TranscriptBlock<ChatMessage>
 
 struct ChatDetail: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject private var chat: ConversationState
+    @Environment(AppModel.self) var model
+    @Environment(ConversationState.self) private var chat
     /// The chat is the leftmost pane while a preview is open, so it sits under the traffic lights.
     var windowControls: Bool { model.artifact != nil && !model.artifactExpanded }
     /// Clears the traffic lights when the chat starts under them (preview open, or only the 56 pt rail beside it).
@@ -41,6 +41,42 @@ struct ChatDetail: View {
     @State private var followPending = false
     @State private var jumpID: String?
     @State private var highlightedID: String?
+    /// Only the newest blocks are laid out. Switching to a long conversation
+    /// used to measure and typeset every block before the first frame.
+    @State private var shownBlocks = ChatDetail.blockPage
+    static let blockPage = 40
+    /// Conversation the window belongs to; blocks that arrive later in it widen
+    /// the window so the rows being read never shift out from under the reader.
+    @State private var windowKey: String?
+    private var windowStart: Int { max(0, model.chatBlocks.count - shownBlocks) }
+    private func jump(to id: String?, _ proxy: ScrollViewProxy) {
+        if id == "bottom" { followsBottom = true; highlightedID = nil; proxy.scrollTo("bottom", anchor: .bottom); jumpID = nil; return }
+        guard let id, let index = model.chatBlocks.firstIndex(where: { $0.items.contains { $0.id == id } }) else { return }
+        let block = model.chatBlocks[index], hidden = index < windowStart
+        followsBottom = false; highlightedID = id
+        if hidden { revealEarlier(through: index) }
+        // A revealed block needs one layout pass before it can be scrolled to.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.05 : 0)) { proxy.scrollTo("block/" + block.id, anchor: .top) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.2 : 0.15)) { if highlightedID == id { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) } } }
+        jumpID = nil
+    }
+    private func showEarlier(_ proxy: ScrollViewProxy) {
+        followsBottom = false
+        let blocks = model.chatBlocks, start = windowStart
+        guard blocks.indices.contains(start) else { return }
+        let anchor = blocks[start].id
+        revealEarlier()
+        DispatchQueue.main.async { proxy.scrollTo("block/" + anchor, anchor: .top) }
+    }
+    private func trackBlocks(_ old: Int, _ new: Int) {
+        if windowKey != model.selectedID { windowKey = model.selectedID; shownBlocks = Self.blockPage }
+        else if new > old { shownBlocks += new - old }
+    }
+    private func revealEarlier(through index: Int? = nil) {
+        let blocks = model.chatBlocks
+        let target = index.map { blocks.count - $0 + 4 } ?? shownBlocks + Self.blockPage
+        shownBlocks = max(shownBlocks, min(blocks.count, target))
+    }
     var body: some View {
         if let id = model.selectedID, model.directAI.chat(id) != nil {
             DirectAIChatView(store: model.directAI, chatID: id, windowControls: windowControls)
@@ -57,7 +93,7 @@ struct ChatDetail: View {
                             Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
                         }
                         Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
-                        Menu { ConversationMenu(item: selected).environmentObject(model) } label: {
+                        Menu { ConversationMenu(item: selected).environment(model) } label: {
                             Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
                         }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
                         if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")) }
@@ -81,7 +117,7 @@ struct ChatDetail: View {
                     HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
                         .keyboardShortcut("f", modifiers: [.command, .shift])
                         .popover(isPresented: $showHistory, arrowEdge: .bottom) {
-                            ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environmentObject(model).environmentObject(model.chat)
+                            ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat)
                         }
                     // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
                     let pending = model.chat.changedFileCount
@@ -97,7 +133,9 @@ struct ChatDetail: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 16) {
-                            if model.hasMoreHistory { HStack { Spacer(); Button { followsBottom = false; model.older() } label: { HStack(spacing: 6) { if model.olderBusy { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold)) }; Text(model.olderBusy ? "正在加载…" : "查看更早的消息") }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 28).background(Color.primary.opacity(0.045), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.06))) }.buttonStyle(.plain).disabled(model.olderBusy); Spacer() }.padding(.top, 4) }
+                            if windowStart > 0 {
+                                EarlierBlocksButton(count: min(windowStart, Self.blockPage)) { showEarlier(proxy) }
+                            } else if model.hasMoreHistory { HStack { Spacer(); Button { followsBottom = false; model.older() } label: { HStack(spacing: 6) { if model.olderBusy { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold)) }; Text(model.olderBusy ? "正在加载…" : "查看更早的消息") }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 28).background(Color.primary.opacity(0.045), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.06))) }.buttonStyle(.plain).disabled(model.olderBusy); Spacer() }.padding(.top, 4) }
                             if model.messages.isEmpty {
                                 if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
                                 VStack(spacing: 10) {
@@ -107,21 +145,24 @@ struct ChatDetail: View {
                                 }.frame(maxWidth: .infinity).padding(.vertical, 90)
                                 }
                             }
-                            ForEach(model.chatBlocks) { block in
+                            // A copied window: rows still being torn down after the
+                            // transcript shrank must never index into the live array.
+                            let window = Array(model.chatBlocks.suffix(shownBlocks)), firstID = window.first?.id, lastID = window.last?.id
+                            ForEach(window) { block in
                                 Group {
                                     if block.isUser, let item = block.items.first {
                                         MessageView(item: item, provider: selected.provider).equatable().id(item.id)
                                             .chatHighlight(highlightedID == item.id)
-                                            .padding(.top, block.id == model.chatBlocks.first?.id ? 0 : 12)
+                                            .padding(.top, block.id == firstID ? 0 : 12)
                                     } else {
-                                        AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == model.chatBlocks.last?.id, revealID: highlightedID,
+                                        AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == lastID, revealID: highlightedID,
                                                           turnDiff: model.turnDiffs[block.items.first?.turnID ?? ""], openChanges: { inspectorTab = .changes; inspectorOpen = true },
                                                           turnTime: model.turnTimes[block.items.first?.turnID ?? ""])
                                     }
                                 }.id("block/" + block.id)
                             }
                             DispatchInlineSummary(source: selected.id)
-                            ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environmentObject(model) }
+                            ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environment(model) }
                             if model.running && model.interactions.isEmpty { ThinkingIndicator(provider: selected.provider) }
                             Color.clear.frame(height: 1).id("bottom")
                         }.padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
@@ -149,25 +190,18 @@ struct ChatDetail: View {
                     // The composer grows while a turn runs and approval cards appear at the end; keep the newest line visible.
                     .onChange(of: model.running) { _, _ in if followsBottom { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
                     .onChange(of: model.interactions.count) { _, _ in if followsBottom { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
-                    .onChange(of: model.selectedID) { _, _ in followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false }
-                    .onChange(of: jumpID) { _, id in
-                        if id == "bottom" { followsBottom = true; highlightedID = nil; proxy.scrollTo("bottom", anchor: .bottom); jumpID = nil; return }
-                        guard let id, let block = model.chatBlocks.first(where: { $0.items.contains { $0.id == id } }) else { return }
-                        followsBottom = false; highlightedID = id
-                        proxy.scrollTo("block/" + block.id, anchor: .top)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { if highlightedID == id { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) } } }
-                        jumpID = nil
-                    }
-                    .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
+                    .modifier(TranscriptWindowTracking(blockCount: model.chatBlocks.count, selectedID: model.selectedID, jumpID: jumpID,
+                                                       blocksChanged: trackBlocks, selectionChanged: { followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false; shownBlocks = Self.blockPage },
+                                                       jump: { jump(to: $0, proxy) }, appear: { proxy.scrollTo("bottom", anchor: .bottom) }))
                 }
-                ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environmentObject(model).environmentObject(model.chat)
+                ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
             }.background(Color.workspaceCanvas)
             // A plain trailing column. SwiftUI's `.inspector` re-entered the split view
             // controller's layout on every frame, which kept an idle chat at ~30% CPU.
             if inspectorOpen {
                 InspectorResizeHandle(width: $inspectorWidth)
                 ConversationInspector(selected: selected, tab: $inspectorTab) { inspectorOpen = false }
-                    .environmentObject(model).environmentObject(model.chat)
+                    .environment(model).environment(model.chat)
                     .frame(width: inspectorWidth)
             }
             }.navigationTitle("")
@@ -186,8 +220,42 @@ struct ChatDetail: View {
         else { followsBottom = false; jumpID = questions[max(0, next)].id }
     }
 }
+/// Selection, jump and window bookkeeping for the transcript, kept out of the
+/// chat body so its modifier chain stays within the type checker's budget.
+struct TranscriptWindowTracking: ViewModifier {
+    let blockCount: Int
+    let selectedID: String?
+    let jumpID: String?
+    let blocksChanged: (Int, Int) -> Void
+    let selectionChanged: () -> Void
+    let jump: (String?) -> Void
+    let appear: () -> Void
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: blockCount) { old, new in blocksChanged(old, new) }
+            .onChange(of: selectedID) { _, _ in selectionChanged() }
+            .onChange(of: jumpID) { _, id in jump(id) }
+            .onAppear(perform: appear)
+    }
+}
+/// Reveals blocks already loaded but outside the rendered window.
+struct EarlierBlocksButton: View {
+    let count: Int
+    let action: () -> Void
+    var body: some View {
+        HStack {
+            Spacer()
+            Button(action: action) {
+                HStack(spacing: 6) { Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold)); Text("显示更早的 \(count) 段") }
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 28)
+                    .background(Color.primary.opacity(0.045), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.06)))
+            }.buttonStyle(.plain)
+            Spacer()
+        }
+    }
+}
 struct MessageView: View, Equatable {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let item: ChatMessage
     let provider: String
     var showHeader = true
@@ -268,7 +336,7 @@ struct MessageView: View, Equatable {
 
 }
 struct MarkdownContent: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let text: String
     var fileCards: [ArtifactReference] = []
     var body: some View {
@@ -310,7 +378,7 @@ struct MarkdownContent: View {
     }
 }
 struct CodeBlock: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let part: String
     let complete: Bool
     @State private var expanded = false
@@ -404,9 +472,11 @@ struct NativeMessageEditor: NSViewRepresentable {
     }
 }
 /// Pending approval or question. Questions use Kimi's question card; approvals share
-/// the same hairline card with 拒绝 · 本会话内批准 · 批准 and an optional rejection note.
+/// the same hairline card with 拒绝 · 本会话内批准 · 允许并记住 · 批准 and an optional rejection note.
+/// Codex requests may set `title`, `session_scope`, `can_approve`, `approve_label`,
+/// `remember_label`/`remember_detail`, `link` and `permissions_text`.
 struct InteractionView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let interaction: AgentInteraction
     var body: some View {
         if interaction.kind == "approval" { ApprovalCard(interaction: interaction) } else { QuestionCard(interaction: interaction) }
@@ -414,15 +484,20 @@ struct InteractionView: View {
 }
 
 struct ApprovalCard: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let interaction: AgentInteraction
     @State private var feedback = ""
     @State private var writing = false
     @FocusState private var feedbackFocused: Bool
     private var tool: String { interaction.request["tool_name"] as? String ?? "" }
     /// Kimi and Codex accept a session-wide approval; Claude only answers once.
-    private var sessionScope: Bool { ["kimi", "codex"].contains(model.selected.map { AppModel.brand($0.provider) } ?? "") }
+    private var sessionScope: Bool { ["kimi", "codex"].contains(model.selected.map { AppModel.brand($0.provider) } ?? "") && interaction.request["session_scope"] as? Bool ?? true }
+    private var canApprove: Bool { interaction.request["can_approve"] as? Bool ?? true }
+    private var remember: String? { (interaction.request["remember_label"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+    private var link: URL? { (interaction.request["link"] as? String).flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil } }
+    private var extraPermissions: [String] { tool == "权限" ? [] : interaction.request["permissions_text"] as? [String] ?? [] }
     private var title: String {
+        if let title = interaction.request["title"] as? String, !title.isEmpty { return title }
         let name = tool.lowercased()
         if name.contains("shell") || name.contains("bash") || name.contains("命令") || name.contains("command") { return "运行命令？" }
         if name.contains("edit") || name.contains("write") || name.contains("patch") || name.contains("文件") || name.contains("diff") { return "应用修改？" }
@@ -442,6 +517,10 @@ struct ApprovalCard: View {
                 Text(action).font(.system(size: 13.5)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             ApprovalPreview(value: interaction.request["tool_input_display"])
+            if !extraPermissions.isEmpty {
+                Label("同时需要：" + extraPermissions.joined(separator: "；"), systemImage: "lock.open").font(DS.Font.caption).foregroundStyle(DS.textMuted).fixedSize(horizontal: false, vertical: true)
+            }
+            if let link { Link(destination: link) { Label("在浏览器中打开", systemImage: "arrow.up.right.square") }.font(DS.Font.caption) }
             if writing {
                 TextField("说明拒绝原因…", text: $feedback, axis: .vertical).textFieldStyle(.plain).font(.system(size: 13.5)).lineLimit(1...4).focused($feedbackFocused)
                     .padding(.horizontal, 10).padding(.vertical, 8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
@@ -456,8 +535,9 @@ struct ApprovalCard: View {
                     Button { writing = true; feedbackFocused = true } label: { Label("反馈", systemImage: "text.bubble") }.buttonStyle(.borderless).foregroundStyle(.secondary)
                     Spacer()
                     Button { send("rejected") } label: { HStack(spacing: 6) { Text("拒绝"); QuestionKeyCap(text: "Esc") } }.keyboardShortcut(.cancelAction)
-                    if sessionScope { Button("本会话内批准") { send("approved", scope: "session") } }
-                    Button("批准") { send("approved") }.buttonStyle(.borderedProminent)
+                    if sessionScope && canApprove { Button("本会话内批准") { send("approved", scope: "session") } }
+                    if let remember, canApprove { Button(remember) { send("approved", scope: "remember") }.help(interaction.request["remember_detail"] as? String ?? remember) }
+                    if canApprove { Button(interaction.request["approve_label"] as? String ?? "批准") { send("approved") }.buttonStyle(.borderedProminent) }
                 }
             }.controlSize(.regular)
         }.padding(12)
@@ -521,7 +601,7 @@ struct AgentQuestion {
 /// Kimi Code's question card: hairline card, one question at a time, full-width
 /// option rows with number keys, an inline "其他" field, and 上一题 / 放弃 / 下一题·提交.
 struct QuestionCard: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let interaction: AgentInteraction
     @State private var index = 0
     @State private var drafts: [String: QuestionDraft] = [:]

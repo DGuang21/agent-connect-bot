@@ -132,7 +132,7 @@ extension AppModel {
 private extension String { var nilIfEmpty: String? { isEmpty ? nil : self } }
 
 struct ConversationMenu: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let item: AgentConversation
     private var actions: [String] { item.provider == "assistant" ? ["rename", "archive", "delete", "fork"] : model.deviceFeatures[item.deviceId]?.actions ?? [] }
     var body: some View {
@@ -151,7 +151,7 @@ struct ConversationMenu: View {
     }
 }
 struct SidebarDeviceGroups: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         ForEach([true, false], id: \.self) { local in
             let groups = model.deviceGroups.filter { $0.local == local }

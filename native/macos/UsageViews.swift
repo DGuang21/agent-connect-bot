@@ -56,7 +56,7 @@ struct ContextIndicator: View {
     }
 }
 struct SidebarQuotaView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var compact = false
     @State private var expanded = false
     var body: some View {
@@ -105,7 +105,7 @@ struct SidebarQuotaView: View {
     }
 }
 struct QuotaSettingsView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -156,7 +156,7 @@ struct QuotaSettingsView: View {
 
 /// One account in the rail's quota popover: mark, device, remaining share and a meter for the tightest window.
 private struct QuotaPopoverRow: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let row: DeviceQuota
     private var tint: Color { (row.lowest?.remainingPercent ?? 100) < 15 ? .orange : .agentAccent }
     private var offline: Bool { !model.devices.contains { $0.id == row.id && $0.online } }

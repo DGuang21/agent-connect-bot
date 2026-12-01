@@ -354,3 +354,28 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 验证：浅色模式下实机打开全局终端并截图检查；132 项 TypeScript 测试、Swift 类型检查和本机 Shell 启动测试都通过。
 
+### 协议引擎移出主线程（2026-12-01）
+
+问题：内嵌的 JavaScriptCore 协议引擎原来跑在主线程上。计时器、每一帧 WebSocket 消息、原生请求的回包，以及事件的 JSON 解析，全都要在主线程上拿 JS 的 VM 锁。JS 做垃圾回收时会一直占着这把锁，内存被换出到磁盘时一次回收要好几秒。实测采样显示，主线程 2216 个样本全部停在 `JSContext.objectForKeyedSubscript` 等锁，这几秒里点击没有任何反应，读一次界面树要 5.7 秒。
+
+改动：
+- 新增 `ProtocolEngine`（`native/macos/ProtocolEngine.swift`）。它有一个专用线程和 RunLoop，`JSContext`、JS 计时器、`URLSession`（`delegateQueue` 为空）、WebSocket 收发、HTTP 回包、钥匙串和磁盘读写都在这个线程或独立的串行队列上完成。主线程从此不碰 JS 锁。
+- JS 发出的事件先在后台串行队列上解析成字典，再按原有顺序投递到主线程。会话列表快照在后台直接解码成 `HubState`，和上一次完全相同时直接丢弃，不再惊动界面（`ProtocolHost.snapshot`）。
+- `ProtocolHost` 只保留主线程上的部分：`call()` 和响应的 continuation，以及必须在主线程上运行的服务，包括本机进程、AI 接入和调度 MCP 服务、浏览器授权、偏好保存。其余原生请求都由引擎线程处理。
+- JS 计时器间隔在 1 秒及以上时允许 10% 的误差，系统可以合并唤醒；短间隔计时器保持精确。
+- 对话缓存读出来的 JSON 直接交给 JS，不再先在 Swift 里解析一遍、再序列化一遍。
+- WebSocket 泄漏：接收失败、ping 失败或对端关闭时，原来只把连接从表里删掉，没有 `cancel`，底层 TCP 一直停在 CLOSE_WAIT。实测运行 3 小时后，同一个代理上积压了 113 条连接，其中 63 条是 CLOSE_WAIT，已经逼近 24 条的并发上限，后续重连会失败并报「连接过多」。现在这三种情况都会立即 `cancel`。向已关闭的连接发送数据时直接返回失败，不再排队。
+- 时间解析：`ChatTimes.date` 先走手写的 ISO 8601 解析，单次 0.08 µs，原来的 `ISO8601DateFormatter` 要 69 µs。每次对话推送都要解析每条消息的两三个时间戳，原来这部分在主线程上能占几十毫秒。不符合格式的输入仍然交给 ICU 解析。
+
+实测（同一台机器，系统交换区已用 21.7 GB）：
+- 改动前：运行 3 小时后 CLOSE_WAIT 连接有 63 条；JS 垃圾回收期间主线程完全停顿；读一次界面树要 5.6–5.7 秒。
+- 改动后：空闲 CPU 为 0–1.4%，CLOSE_WAIT 为 0；读一次界面树要 0.07–0.1 秒；主线程采样里已经没有 JS 锁。
+
+### 按属性刷新与对话窗口化（2026-12-02）
+
+- Observation：`AppModel`、`ConversationState`、`DraftStore`、`TokenStatistics`、`DirectAIStore`、`LocalShellStore`、`LocalShellSession`、`TranscriptSelection` 都从 `ObservableObject` 改成了 `@Observable`。视图里的 `@EnvironmentObject` 相应改为 `@Environment(X.self)`，需要 `$model.x` 绑定的地方在作用域开头加 `@Bindable var model = model`。原来的写法下，76 个 `@Published` 里任意一个变化，都会让 53 处订阅的视图全部重新计算；现在视图只在自己读到的属性变化时才刷新。原来不是 `@Published` 的存储属性，包括 `filterCache`、`listGroupCache` 这些缓存，都标成了 `@ObservationIgnored`，避免在计算 body 时写入它们而引发反复刷新。`TokenRangeSession` 由 SpriteKit 回调驱动，暂时保留 `ObservableObject`。
+- 对话窗口化：对话只渲染最新的 40 段（`ChatDetail.blockPage`），顶部的「显示更早的 N 段」按钮每次再展开 40 段，全部展开之后才会去主机拉取更早的历史。原来切到一个长对话时，所有段落都要先测量、排版，才能画出第一帧，实测要 2–3 秒。同一个对话里有新段落进来时，窗口跟着变大，正在阅读的位置不会被挤掉。用 ⇧⌘F 或问题导航跳转到窗口外的消息时，会先展开到那里，再滚动过去。
+- 崩溃修复：窗口最初用 `model.chatBlocks[windowStart...]` 加下标访问。从长对话切到短对话的那一帧，正在拆除的旧行会用旧下标去取新数组，导致越界崩溃。现在每次渲染都先复制一份窗口数组，行里只比较复制出来的首尾 id。
+- 消息解析：正文里没有 `<attachment` 时，跳过附件的两遍正则；用户消息里没有闭合标签时，也跳过清理 system-reminder 的正则。
+
+实测：切换对话时，点击回执从 0.2–3.3 秒降到 0.09–0.41 秒。

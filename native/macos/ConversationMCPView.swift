@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ConversationMCPView: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     @State private var servers: [[String: Any]] = []
     @State private var loading = true

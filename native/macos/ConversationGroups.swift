@@ -51,7 +51,7 @@ extension AppModel {
 }
 
 struct ConversationLayoutMenu: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @State private var managing = false
     var body: some View {
         Menu {
@@ -71,11 +71,12 @@ struct ConversationLayoutMenu: View {
 }
 
 struct ConversationGroupManager: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     @Environment(\.dismiss) private var dismiss
     var conversation: String? = nil
     @State private var name = ""
     var body: some View {
+        @Bindable var model = model
         VStack(alignment: .leading, spacing: 18) {
             HStack { Text("对话分组").font(.title3.weight(.semibold)); Spacer(); QuietIconButton(symbol: "xmark", title: "关闭") { dismiss() } }
             HStack { TextField("新分组名称", text: $name).textFieldStyle(.roundedBorder).onSubmit(create); Button("创建", action: create).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
@@ -92,7 +93,7 @@ struct ConversationGroupManager: View {
 }
 
 struct ConversationGroupMembership: View {
-    @EnvironmentObject var model: AppModel
+    @Environment(AppModel.self) var model
     let item: AgentConversation
     var body: some View {
         Menu("加入分组") {

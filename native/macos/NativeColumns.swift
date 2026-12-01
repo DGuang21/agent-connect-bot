@@ -44,9 +44,32 @@ struct NativeColumns: NSViewControllerRepresentable {
             appearanceName = name
             splitView.effectiveAppearance.performAsCurrentDrawingAppearance { splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor }
         }
+        /// Items sliding shut; they leave the split view when the animation ends.
+        private var collapsing: Set<ObjectIdentifier> = []
+        /// The one pane added or removed when everything else stays in order.
+        private func singleChange(to next: [String]) -> (id: String, inserted: Bool)? {
+            guard !paneIDs.isEmpty, abs(next.count - paneIDs.count) == 1 else { return nil }
+            let (long, short, inserted) = next.count > paneIDs.count ? (next, paneIDs, true) : (paneIDs, next, false)
+            guard let extra = long.first(where: { !short.contains($0) }), long.filter({ $0 != extra }) == short, extra != long.last else { return nil }
+            return (extra, inserted)
+        }
+        /// Dual-column mode hides the list by trading the rail-and-list pane for
+        /// the bare rail. Both hosts are retained, so the new layout is drawn in
+        /// the same transaction and a crossfade never passes through a blank frame.
+        private func swapsNavigation(to next: [String]) -> Bool {
+            guard next.count == paneIDs.count else { return false }
+            let differing = zip(paneIDs, next).filter { $0 != $1 }
+            return differing.count == 1 && Set([differing[0].0, differing[0].1]) == ["navigation", "sidebar"]
+        }
         func update(layout: String, panes: [NativePane]) {
             _ = view
             if paneIDs != panes.map(\.id) || layoutID != layout {
+                let animated = view.window?.isVisible == true && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+                let change = animated ? singleChange(to: panes.map(\.id)) : nil
+                if animated && swapsNavigation(to: panes.map(\.id)) {
+                    let fade = CATransition(); fade.type = .fade; fade.duration = 0.2; fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    splitView.layer?.add(fade, forKey: "navigation")
+                }
                 let width = max(splitView.bounds.width, 1280), height = max(splitView.bounds.height, 650)
                 var items: [NSSplitViewItem] = [], nextHosts: [NSHostingView<AnyView>] = []
                 for (index, pane) in panes.enumerated() {
@@ -63,17 +86,52 @@ struct NativeColumns: NSViewControllerRepresentable {
                     }
                     entry.item.minimumThickness = pane.minimum
                     entry.item.maximumThickness = pane.maximum < .greatestFiniteMagnitude ? pane.maximum : NSSplitViewItem.unspecifiedDimension
-                    entry.item.canCollapse = false
+                    entry.item.canCollapse = change?.id == pane.id
                     entry.item.holdingPriority = NSLayoutConstraint.Priority(index == panes.count - 1 ? 200 : 260)
                     entry.item.preferredThicknessFraction = index < panes.count - 1 ? pane.ideal / width : NSSplitViewItem.unspecifiedDimension
                     items.append(entry.item); nextHosts.append(entry.host)
                 }
-                // Swap the items in one pass; panes that stay keep their view and state.
-                for item in splitViewItems where !items.contains(where: { $0 === item }) { removeSplitViewItem(item) }
+                // A column that only opens or closes slides; everything else swaps
+                // in one pass, and panes that stay keep their view and state.
+                if let change, !change.inserted, let leaving = retained[change.id]?.item, splitViewItems.contains(where: { $0 === leaving }) {
+                    leaving.canCollapse = true; collapsing.insert(ObjectIdentifier(leaving))
+                    NSAnimationContext.runAnimationGroup({ context in
+                        context.duration = 0.22; context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut); context.allowsImplicitAnimation = true
+                        leaving.animator().isCollapsed = true
+                    }, completionHandler: { [weak self] in
+                        guard let self else { return }
+                        self.collapsing.remove(ObjectIdentifier(leaving))
+                        if !self.paneIDs.contains(change.id) { self.removeSplitViewItem(leaving); leaving.isCollapsed = false; leaving.canCollapse = false }
+                    })
+                }
+                for item in splitViewItems where !items.contains(where: { $0 === item }) && !collapsing.contains(ObjectIdentifier(item)) { removeSplitViewItem(item) }
+                // A column still sliding shut keeps its slot until its animation
+                // ends, so target positions count only the panes in `items`.
+                func slot(_ index: Int) -> Int {
+                    guard index > 0 else { return 0 }
+                    let previous = items[index - 1]
+                    return (splitViewItems.firstIndex { $0 === previous } ?? splitViewItems.count - 1) + 1
+                }
                 for (index, item) in items.enumerated() {
-                    if let current = splitViewItems.firstIndex(where: { $0 === item }) {
-                        if current != index { removeSplitViewItem(item); insertSplitViewItem(item, at: min(index, splitViewItems.count)) }
-                    } else { insertSplitViewItem(item, at: min(index, splitViewItems.count)) }
+                    let placed = splitViewItems.filter { candidate in items.contains { $0 === candidate } }
+                    if let current = placed.firstIndex(where: { $0 === item }) {
+                        if current != index { removeSplitViewItem(item); insertSplitViewItem(item, at: min(slot(index), splitViewItems.count)) }
+                    } else {
+                        let opening = change?.inserted == true && change?.id == panes[index].id
+                        if opening { item.canCollapse = true; item.isCollapsed = true }
+                        insertSplitViewItem(item, at: min(slot(index), splitViewItems.count))
+                        if opening {
+                            NSAnimationContext.runAnimationGroup({ context in
+                                context.duration = 0.22; context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut); context.allowsImplicitAnimation = true
+                                item.animator().isCollapsed = false
+                            }, completionHandler: { item.canCollapse = false })
+                        }
+                    }
+                    if collapsing.contains(ObjectIdentifier(item)) {
+                        // Reopened while still sliding shut: reverse in place.
+                        collapsing.remove(ObjectIdentifier(item))
+                        NSAnimationContext.runAnimationGroup({ context in context.duration = 0.18; context.allowsImplicitAnimation = true; item.animator().isCollapsed = false }, completionHandler: { item.canCollapse = false })
+                    }
                 }
                 // Navigation panes stay alive while a preview or statistics covers them, so
                 // returning shows them immediately; heavier content panes are released.

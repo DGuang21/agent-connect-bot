@@ -4,7 +4,7 @@ import SwiftTerm
 
 /// Hosts a session's long-lived terminal view inside SwiftUI.
 struct TerminalHost: NSViewRepresentable {
-    @ObservedObject var session: LocalShellSession
+    var session: LocalShellSession
     @Environment(\.colorScheme) private var colorScheme
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -24,7 +24,7 @@ struct TerminalHost: NSViewRepresentable {
 }
 
 struct ShellExitBanner: View {
-    @ObservedObject var session: LocalShellSession
+    var session: LocalShellSession
     var body: some View {
         if case .some(let code) = session.exitCode {
             HStack(spacing: 8) {
@@ -40,7 +40,7 @@ struct ShellExitBanner: View {
 
 /// Global terminal: independent tabs, starting in the home directory.
 struct LocalShellPanel: View {
-    @ObservedObject var store: LocalShellStore
+    var store: LocalShellStore
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -67,7 +67,7 @@ struct LocalShellPanel: View {
 }
 
 private struct ShellTab: View {
-    @ObservedObject var session: LocalShellSession
+    var session: LocalShellSession
     let selected: Bool
     let select: () -> Void
     let close: () -> Void
@@ -89,7 +89,7 @@ private struct ShellTab: View {
 
 /// Shell bound to one local conversation, opened in its project directory.
 struct ConversationShellView: View {
-    @ObservedObject var store: LocalShellStore
+    var store: LocalShellStore
     let key: String
     let cwd: String
     let title: String
