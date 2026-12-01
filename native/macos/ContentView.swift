@@ -429,7 +429,7 @@ struct ConversationRow: View {
     }
     @ViewBuilder private var trailing: some View {
         if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 12)).help("需要处理") }
-        // A static ring: one spinner per running row kept the whole window redrawing every frame.
+        // Spins on the window server (Core Animation), so many running rows cost no SwiftUI redraws.
         else if item.isRunning { RunningRing().help("进行中") }
         else if unread { Circle().fill(Color.agentAccent).frame(width: 7, height: 7).help("未读回复") }
         else {
@@ -441,14 +441,9 @@ struct ConversationRow: View {
     }
 }
 
-/// Static "in progress" ring like Kimi Code's list: a partial arc, no animation.
+/// Kimi Code's list marker for a running conversation: a spinning accent arc.
 struct RunningRing: View {
     var size: CGFloat = 12
-    var body: some View {
-        ZStack {
-            Circle().stroke(Color.agentAccent.opacity(0.18), lineWidth: 1.6)
-            Circle().trim(from: 0, to: 0.7).stroke(Color.agentAccent, style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).rotationEffect(.degrees(-90))
-        }.frame(width: size, height: size)
-    }
+    var body: some View { SpinningRing(size: size, lineWidth: 1.6).frame(width: size, height: size).accessibilityLabel("进行中") }
 }
 

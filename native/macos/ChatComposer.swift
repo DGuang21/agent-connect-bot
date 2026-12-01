@@ -34,20 +34,35 @@ struct ComposerView: View {
     private var filter: String { palette == nil ? slash ?? "" : query }
     private var commandRowsHeight: CGFloat { min(264, CGFloat(max(1, rows.count)) * 50 + 12) }
     private var commandPanelHeight: CGFloat { commandRowsHeight + 37 + (palette == nil ? 0 : 30) }
-    private var activeModelID: String { model.composer.model.isEmpty ? model.conversationModel : model.composer.model }
+    /// The host's own defaults for this device, shown when the conversation has not reported its settings yet.
+    private var hostDefaults: DeviceDefaults? { model.selected.flatMap { model.deviceFeatures[$0.deviceId]?.defaults } }
+    /// What the conversation runs with right now: the host-reported model, else the host default.
+    private var currentModelID: String { model.conversationModel.isEmpty ? hostDefaults?.model ?? "" : model.conversationModel }
+    private var activeModelID: String { model.composer.model.isEmpty ? currentModelID : model.composer.model }
     private var activeModel: AgentOption? { model.availableModels.first { $0.id == activeModelID } }
-    private var modelLabel: String { activeModel?.name ?? (activeModelID.isEmpty ? "会话默认" : activeModelID) }
+    private var modelLabel: String { activeModel?.name ?? (activeModelID.isEmpty ? "选择模型" : activeModelID) }
+    private func modelName(_ id: String) -> String { model.availableModels.first { $0.id == id }?.name ?? id }
     /// Levels the active model advertises; Kimi Code also offers switching thinking off for toggleable models.
     private var effortChoices: [String] {
         guard let current = activeModel, let efforts = current.efforts, !efforts.isEmpty else { return [] }
         return current.thinking == "toggle" && model.selected.map({ AppModel.brand($0.provider) }) == "kimi" ? ["off"] + efforts : efforts
     }
+    /// The level in effect when nothing is picked: the session's own level while its model is kept,
+    /// the host default, else the model's advertised default.
+    private var currentEffort: String {
+        let reported = model.conversationEffort.isEmpty ? hostDefaults?.effort ?? "" : model.conversationEffort
+        if model.composer.model.isEmpty || model.composer.model == currentModelID, effortChoices.contains(reported) { return reported }
+        return activeModel?.defaultEffort ?? ""
+    }
     private var effortLabelText: String? {
         guard !effortChoices.isEmpty else { return nil }
-        let effort = model.composer.effort.isEmpty ? activeModel?.defaultEffort ?? "" : model.composer.effort
+        let effort = model.composer.effort.isEmpty ? currentEffort : model.composer.effort
         return effort.isEmpty ? nil : effortLabel(effort)
     }
-    private var permissionLabel: String { permissions.first { $0.id == model.composer.permission }?.name ?? model.capabilities.modes.first { $0.id == model.composer.mode }?.name ?? (permissions.isEmpty ? "默认模式" : "默认权限") }
+    /// Permission in effect: the conversation's reported mode, else the host default.
+    private var currentPermission: String { model.conversationPermission.isEmpty ? hostDefaults?.permission ?? "" : model.conversationPermission }
+    private var activePermission: String { model.composer.permission.isEmpty ? currentPermission : model.composer.permission }
+    private var permissionLabel: String { permissions.first { $0.id == activePermission }?.name ?? model.capabilities.modes.first { $0.id == model.composer.mode }?.name ?? (activePermission.isEmpty ? "权限" : activePermission) }
     private var commands: [ComposerCommand] {
         var rows = [ComposerCommand(id: "history", title: "我的提问", detail: "查找、跳转或再次编辑之前的消息", icon: "clock.arrow.circlepath")]
         if !model.availableModels.isEmpty { rows.append(.init(id: "model", title: "切换模型", detail: "选择这个 Agent 提供的模型", icon: "cpu")) }
@@ -65,10 +80,10 @@ struct ComposerView: View {
     private var rows: [ComposerCommand] {
         let all: [ComposerCommand]
         switch panel {
-        case "models": all = [.init(id: "model:", title: "沿用会话模型", detail: "", icon: "cpu")] + model.availableModels.map { .init(id: "model:" + $0.id, title: $0.name, detail: $0.id, icon: "cpu") }
+        case "models": all = model.availableModels.map { .init(id: "model:" + $0.id, title: $0.name + ($0.id == currentModelID ? " · 当前" : ""), detail: $0.group.map(modelGroupTitle) ?? $0.id, icon: "cpu") }
         case "skills": all = model.capabilities.skills.map { .init(id: "skill:" + $0.id, title: $0.name, detail: $0.description, icon: "wand.and.stars") }
         case "permissions":
-            all = [.init(id: "permission:", title: "沿用 Agent 权限", detail: "保持当前会话的权限设置", icon: "shield")] + permissions.map { .init(id: "permission:" + $0.id, title: $0.name, detail: "从下一条消息生效", icon: "shield.lefthalf.filled") } + model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }.map { .init(id: "mode:" + $0.id, title: $0.name, detail: "Agent 运行模式", icon: "slider.horizontal.3") }
+            all = permissions.map { .init(id: "permission:" + $0.id, title: $0.name + ($0.id == currentPermission ? " · 当前" : ""), detail: $0.detail ?? "从下一条消息生效", icon: "shield.lefthalf.filled") } + model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }.map { .init(id: "mode:" + $0.id, title: $0.name, detail: "Agent 运行模式", icon: "slider.horizontal.3") }
         default: all = commands
         }
         return all.filter { filter.isEmpty || ($0.title + " " + $0.detail + " " + $0.id).localizedCaseInsensitiveContains(filter) }
@@ -89,7 +104,7 @@ struct ComposerView: View {
                     permissionChip
                     modeChips
                     Spacer(minLength: 8)
-                    ContextIndicator(usage: model.contextUsage).fixedSize()
+                    ContextIndicator(usage: model.contextUsage, working: model.running).fixedSize()
                     modelControls
                     sendButton
                 }
@@ -114,11 +129,17 @@ struct ComposerView: View {
     /// The current permission, red when it lets the Agent act without asking.
     @ViewBuilder private var permissionChip: some View {
         if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
-            let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access"].contains(model.composer.permission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
+            let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access"].contains(activePermission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
             Menu {
                 if !permissions.isEmpty {
-                    FlatMenuChoice(title: "沿用 Agent 权限", value: "", selection: $model.composer.permission)
-                    ForEach(permissions) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.permission) }
+                    Section("执行权限") {
+                        ForEach(permissions) { option in
+                            Toggle(isOn: Binding(get: { activePermission == option.id }, set: { _ in model.composer.permission = option.id == currentPermission ? "" : option.id })) {
+                                Text(option.name + (option.id == currentPermission ? " · 当前" : ""))
+                                if let detail = option.detail { Text(detail) }
+                            }
+                        }
+                    }
                 }
                 let modes = model.capabilities.modes.filter { $0.id != "plan" && $0.id != "default" }
                 if !modes.isEmpty { Divider(); ForEach(modes) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $model.composer.mode) } }
@@ -168,12 +189,13 @@ struct ComposerView: View {
         Group {
             if !model.availableModels.isEmpty {
                 Menu {
-                    FlatMenuChoice(title: "沿用会话模型", value: "", selection: $model.composer.model)
-                    ModelMenuSections(models: model.availableModels, selection: $model.composer.model)
+                    // Real values only: the current model is checked in the list, no abstract "keep" entry.
+                    ModelMenuSections(models: model.availableModels, selection: Binding(get: { activeModelID }, set: { model.composer.model = $0 == currentModelID ? "" : $0 }), current: currentModelID)
                     if !effortChoices.isEmpty {
                         Section("推理强度") {
-                            FlatMenuChoice(title: "默认" + (activeModel?.defaultEffort.map { "（\(effortLabel($0))）" } ?? ""), value: "", selection: $model.composer.effort)
-                            ForEach(effortChoices, id: \.self) { FlatMenuChoice(title: effortLabel($0), value: $0, selection: $model.composer.effort) }
+                            ForEach(effortChoices, id: \.self) { effort in
+                                MenuCheck(effortLabel(effort) + (effort == currentEffort ? " · 当前" : ""), on: (model.composer.effort.isEmpty ? currentEffort : model.composer.effort) == effort) { model.composer.effort = effort == currentEffort ? "" : effort }
+                            }
                         }
                     }
                 } label: {
@@ -255,8 +277,8 @@ struct ComposerView: View {
         if !["model", "permissions", "skills", "history"].contains(command.id) { focusToken += 1 }
         let id = command.id
         if id.hasPrefix("skill:") { model.composer.skill = String(id.dropFirst(6)); return }
-        if id.hasPrefix("model:") { model.composer.model = String(id.dropFirst(6)); return }
-        if id.hasPrefix("permission:") { model.composer.permission = String(id.dropFirst(11)); return }
+        if id.hasPrefix("model:") { let value = String(id.dropFirst(6)); model.composer.model = value == currentModelID ? "" : value; return }
+        if id.hasPrefix("permission:") { let value = String(id.dropFirst(11)); model.composer.permission = value == currentPermission ? "" : value; return }
         if id.hasPrefix("mode:") { model.composer.mode = String(id.dropFirst(5)); return }
         switch id {
         case "model": open("models")

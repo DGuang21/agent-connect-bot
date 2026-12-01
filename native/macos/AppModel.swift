@@ -69,6 +69,9 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     private(set) var changedFileCount = 0
     private func recountChanges() { changedFileCount = Set(messages.flatMap(\.fileDiffs).map(\.path) + turnDiffs.values.flatMap { DiffFile.parse($0).map(\.path) }).count }
     @Published var conversationModel: String = ""
+    /// Reasoning level and permission the host reports as in effect for this conversation.
+    @Published var conversationEffort: String = ""
+    @Published var conversationPermission: String = ""
     @Published var turnDiffs: [String: String] = [:] { didSet { recountChanges() } }
     @Published var planSteps: [PlanStep] = []
     @Published var goalSummary: String = ""
@@ -131,6 +134,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var messages: [ChatMessage] { get { chat.messages } set { chat.messages = newValue } }
     var chatBlocks: [ChatBlock] { chat.chatBlocks }
     var conversationModel: String { get { chat.conversationModel } set { chat.conversationModel = newValue } }
+    var conversationEffort: String { get { chat.conversationEffort } set { chat.conversationEffort = newValue } }
+    var conversationPermission: String { get { chat.conversationPermission } set { chat.conversationPermission = newValue } }
     var turnDiffs: [String: String] { get { chat.turnDiffs } set { chat.turnDiffs = newValue } }
     var planSteps: [PlanStep] { get { chat.planSteps } set { chat.planSteps = newValue } }
     var goalSummary: String { get { chat.goalSummary } set { chat.goalSummary = newValue } }
@@ -272,6 +277,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
             if let data = try? JSONSerialization.data(withJSONObject: value["capabilities"] ?? [:]), let caps = try? JSONDecoder().decode(AgentCapabilities.self, from: data) { assign(\.capabilities, caps) }
             let chat = value["conversation"] as? [String: Any] ?? [:], turns = chat["turns"] as? [[String: Any]] ?? []
             assign(\.conversationModel, chat["model"] as? String ?? "")
+            assign(\.conversationEffort, chat["effort"] as? String ?? "")
+            assign(\.conversationPermission, chat["permission"] as? String ?? "")
             let diffs = chat["diffs"] as? [String: String] ?? [:]; if diffs != turnDiffs { turnDiffs = diffs }
             assign(\.contextUsage, (try? JSONSerialization.data(withJSONObject: chat["context"] ?? [:])).flatMap { try? JSONDecoder().decode(ContextUsage.self, from: $0) })
             let plan = chat["plan"] as? [[String: Any]] ?? []
@@ -320,7 +327,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if let item = conversations.first(where: { $0.id == id }) { markRead(item) }
         guard selectedID != id else { return }
         artifact = nil; artifactExpanded = false
-        contextUsage = nil; conversationModel = ""; turnDiffs = [:]
+        contextUsage = nil; conversationModel = ""; conversationEffort = ""; conversationPermission = ""; turnDiffs = [:]
         if let old = selectedID {
             drafts[old] = draft; composerDrafts[old] = composer
             recentChatMessages[old] = messages; recentChatOrder.removeAll { $0 == old }; recentChatOrder.append(old)

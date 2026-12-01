@@ -48,6 +48,10 @@ export class CodexClient {
   private freshThreads = new Map<string, AppStream>();
   private historyCursors = new Map<string, string>();
   private threadModels = new Map<string, string>();
+  /** Settings `thread/start` reported, shown until the thread has a rollout to resume. */
+  /** Open watchers by thread, so overrides that took effect with `turn/start` show up (Codex sends no notification for them). */
+  private settingsWatchers = new Map<string, (settings: { model?: string; effort?: string; permission?: string }) => void>();
+  private startedSettings = new Map<string, { model?: string; effort?: string; permission?: string }>();
   private activeTurns = new Map<string, string>();
   private approvals = new Map<string, { stream: AppStream; id: string | number; method: string; params: any }>();
   private generation = 0;
@@ -331,7 +335,8 @@ export class CodexClient {
   private dispatchConfig(servers?: MCPServer[]) { return servers?.length ? { mcp_servers: Object.fromEntries(servers.map(s => [s.name, { url: s.url, http_headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) }])) } : undefined; }
   async deviceOptions(device: string): Promise<DeviceOptions> {
     const result = await (await this.stream(device)).rpc('model/list', {});
-    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), workspace: true, dispatch: !!this.local };
+    const fallback = (result.data || []).find((m: any) => m.isDefault && !m.hidden);
+    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), ...(fallback ? { defaults: { model: fallback.model, ...(fallback.defaultReasoningEffort ? { effort: fallback.defaultReasoningEffort } : {}) } } : {}), workspace: true, dispatch: !!this.local };
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
   async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
@@ -350,7 +355,9 @@ export class CodexClient {
     if (options?.mcpServers?.length && !this.local) throw new Error('远程 Codex 无法访问本机调度 MCP，请选择本机主 Agent');
     const config = this.dispatchConfig(options?.mcpServers);
     const result = await stream.rpc('thread/start', { cwd, ...(options?.model ? { model: options.model } : {}), ...(config ? { config, developerInstructions: dispatchInstructions } : {}) });
-    if (options?.mcpServers) this.configureDispatch(result.thread.id, options.mcpServers); this.freshThreads.set(result.thread.id, stream); if (result.thread.model) this.threadModels.set(result.thread.id, result.thread.model); return codexSession(result.thread);
+    if (options?.mcpServers) this.configureDispatch(result.thread.id, options.mcpServers); this.freshThreads.set(result.thread.id, stream); if (result.model || result.thread.model) this.threadModels.set(result.thread.id, result.model || result.thread.model);
+    this.startedSettings.set(result.thread.id, { model: result.model || result.thread.model, effort: result.reasoningEffort ?? undefined, permission: typeof result.approvalPolicy === 'string' ? result.approvalPolicy : undefined });
+    return codexSession(result.thread);
   }
   async send(device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
     const stream = await this.stream(device), input: any[] = [{ type: 'text', text: text + textAttachments(options), text_elements: [] }];
@@ -367,7 +374,9 @@ export class CodexClient {
       const listed = models.data?.find((m: any) => m.model === model);
       extra.collaborationMode = { mode: options?.plan || options?.mode === 'plan' ? 'plan' : 'default', settings: { model, reasoning_effort: options?.effort || listed?.defaultReasoningEffort || 'medium', developer_instructions: null } };
     }
-    const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(threadId); if (options?.model) this.threadModels.set(threadId, options.model); return result;
+    const result = await stream.rpc('turn/start', { threadId, clientUserMessageId: messageId, input, ...extra }); this.freshThreads.delete(threadId); if (options?.model) this.threadModels.set(threadId, options.model);
+    if (options?.model || options?.effort || options?.permission) this.settingsWatchers.get(threadId)?.({ model: options.model, effort: options.effort, permission: options.permission });
+    return result;
   }
   async quota(device: string) { return codexQuota(await (await this.stream(device)).rpc('account/rateLimits/read', { excludeResetCreditDetails: true })); }
   async usageSummary(device: string) {
@@ -440,7 +449,7 @@ export class CodexClient {
   async capabilities(device: string, session: string, cwd: string): Promise<AgentCapabilities> {
     const stream = await this.stream(device);
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), stream.rpc('model/list', {}), stream.rpc('thread/goal/get', { threadId: session })]);
-    return { permissions: [{ id: "untrusted", name: "谨慎确认" }, { id: "on-request", name: "按需确认" }, { id: "never", name: "不请求审批" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
+    return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
@@ -496,6 +505,8 @@ export class CodexClient {
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
     let stopped = false, connecting = false, unclose: (() => void) | undefined, unsubscribe: (() => void) | undefined, timer: ReturnType<typeof setTimeout>, attempts = 0, ordinal = 0; const ordinals = new Map<string, number>();
     let unpark: (() => void) | undefined;
+    const reportSettings = (settings: { model?: string; effort?: string; permission?: string }) => { if (!stopped && session) onFrame({ session_id: session, agent_id: 'main', type: 'model', ...settings }); };
+    if (session) this.settingsWatchers.set(session, reportSettings);
     // Watchers of one host share a gate: a fatal error parks every watcher until
     // an explicit user action; retryable errors share one jittered backoff.
     const schedule = (error?: unknown) => {
@@ -551,10 +562,11 @@ export class CodexClient {
         if (session) {
           // thread/start already subscribes this connection. Before the first
           // turn there is no persisted rollout for thread/resume to load.
-          const fresh = this.freshThreads.get(session) === stream;
+          const fresh = this.freshThreads.get(session) === stream, started = this.startedSettings.get(session);
+          if (fresh && started?.model) onFrame({ session_id: session, agent_id: 'main', type: 'model', model: started.model, ...(started.effort ? { effort: started.effort } : {}), ...(started.permission ? { permission: started.permission } : {}) });
           if (!fresh) {
             const resumed = await stream.rpc('thread/resume', { threadId: session, excludeTurns: true, ...(this.dispatchConfigs.has(session) ? { config: this.dispatchConfig(this.dispatchConfigs.get(session)) } : {}) });
-            if (typeof resumed.model === 'string') onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model });
+            if (typeof resumed.model === 'string') onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model, ...(typeof resumed.reasoningEffort === 'string' ? { effort: resumed.reasoningEffort } : {}), ...(typeof resumed.approvalPolicy === 'string' ? { permission: resumed.approvalPolicy } : {}) });
             if (resumed.model || resumed.thread?.model) this.threadModels.set(session, resumed.model || resumed.thread.model);
           }
           // Recent turns can contain large image/tool payloads. Keep bootstrap
@@ -576,6 +588,6 @@ export class CodexClient {
       finally { connecting = false; }
     };
     void connect();
-    return () => { stopped = true; clearTimeout(timer); unpark?.(); unsubscribe?.(); unclose?.(); };
+    return () => { stopped = true; if (session && this.settingsWatchers.get(session) === reportSettings) this.settingsWatchers.delete(session); clearTimeout(timer); unpark?.(); unsubscribe?.(); unclose?.(); };
   }
 }

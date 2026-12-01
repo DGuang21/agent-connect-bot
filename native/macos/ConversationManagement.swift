@@ -1,9 +1,12 @@
 import SwiftUI
 import AppKit
 
+struct DeviceDefaults: Codable { var model: String?; var effort: String?; var permission: String? }
 struct DeviceFeatures: Codable {
     var actions: [String] = []
     var models: [AgentOption] = []
+    /// What a new conversation on this host starts with (Kimi `/api/v1/config`, Codex's default model).
+    var defaults: DeviceDefaults?
     var workspace = false
     var dispatch = false
     var note: String?
@@ -22,18 +25,20 @@ struct FlatMenuChoice: View {
 struct ModelMenuSections: View {
     let models: [AgentOption]
     @Binding var selection: String
+    /// The model the conversation (or host) currently uses, marked "· 当前".
+    var current = ""
     var body: some View {
         let groups = models.byGroup
         if groups.count <= 1 {
-            Divider()
-            ForEach(models) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $selection) }
+            Section("模型") { ForEach(models) { row($0) } }
         } else {
             ForEach(groups, id: \.group) { section in
-                Section(section.group.isEmpty ? "其他" : modelGroupTitle(section.group)) {
-                    ForEach(section.models) { FlatMenuChoice(title: $0.name, value: $0.id, selection: $selection) }
-                }
+                Section(section.group.isEmpty ? "其他" : modelGroupTitle(section.group)) { ForEach(section.models) { row($0) } }
             }
         }
+    }
+    private func row(_ option: AgentOption) -> some View {
+        MenuCheck(option.name + (option.id == current ? " · 当前" : ""), on: selection == option.id) { selection = option.id }
     }
 }
 struct MenuCheck: View {

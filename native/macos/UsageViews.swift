@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct QuotaWindow: Decodable, Identifiable { let id: String; let label: String; let remainingPercent: Double; let resetsAt: String? }
 struct QuotaBalance: Decodable { let label: String; let amount: String; let currency: String?; let unit: String?
@@ -25,14 +26,24 @@ struct UsageRing: View {
         }.frame(width: size, height: size)
     }
 }
+/// Kimi Code's context ring beside the model picker: 16 pt, 2.5 pt stroke, the share of the
+/// window in use. While the Agent works the arc turns (Core Animation, no SwiftUI redraws);
+/// the percentage lives in the tooltip and popover, not beside the ring.
 struct ContextIndicator: View {
     let usage: ContextUsage?
+    var working = false
     @State private var details = false
+    @State private var hovering = false
     var body: some View {
         Button { details.toggle() } label: {
-            HStack(spacing: 6) { UsageRing(fraction: usage?.fraction, size: 18, color: (usage?.fraction ?? 0) > 0.85 ? .orange : .agentAccent); Text(usage?.percent ?? "—").monospacedDigit().font(.system(size: 10)).foregroundStyle(.secondary) }
-        }.buttonStyle(.plain).accessibilityLabel("上下文占用 " + (usage?.percent ?? "未知"))
-            .help("当前对话的上下文占用").popover(isPresented: $details, arrowEdge: .top) {
+            SpinningRing(size: 16, lineWidth: 2.5, fraction: working ? nil : usage?.fraction ?? 0, spinning: working, color: NSColor((usage?.fraction ?? 0) > 0.85 ? Color.orange : Color.agentAccent))
+                .frame(width: 16, height: 16).padding(5)
+                .background(details ? Color.agentAccent.opacity(0.12) : hovering ? Color.primary.opacity(0.06) : .clear, in: Circle())
+                .contentShape(Circle())
+        }.buttonStyle(.plain).onHover { hovering = $0 }
+            .accessibilityLabel("上下文占用 " + (usage?.percent ?? "未知"))
+            .help(usage.map { "上下文 \(Int($0.used).formatted()) / \(Int($0.total).formatted()) tokens（\($0.percent)）" } ?? "上下文占用尚未返回")
+            .popover(isPresented: $details, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("对话上下文").font(.headline)
                     if let usage {

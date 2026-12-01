@@ -284,3 +284,9 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 验证：125 项 TypeScript 测试（新增两项，分别覆盖 Kimi 和 Codex 的模型解析，以及等级传给 `thinking` 和 `effort` 的路由），lint 和 typecheck 通过；实机打开 Kimi 对话和 Codex 对话的模型菜单截图确认。
 
+### 显示真实设置与旋转圆环（2026-12-01）
+
+- 去掉「沿用会话模型」「沿用 Agent 权限」「默认权限」这类占位选项，菜单里只列真实值，并在当前生效的那一项后面标「· 当前」。数据来源：Kimi 的 `agent` 帧提供 `model`、`thinking` 和 `permission_mode`；Codex 的 `thread/resume` 和 `thread/start` 返回 `model`、`reasoningEffort` 和 `approvalPolicy`。`turn/start` 带有覆盖参数时，会通知该 thread 的监听方更新。会话还没上报这些值时，Kimi 使用主机 `/api/v1/config` 中的 `default_model`、`thinking.effort` 和 `default_permission_mode`，Codex 使用 `model/list` 里的默认模型。用户选中的值和当前值相同时，视为没有覆盖，不额外发送参数。
+- 权限名称和说明改用 Kimi Code 自己的文案：始终询问、必要时询问、完全自动。Codex 的三档权限也按这套名称对应。
+- 旋转圆环（`SpinningRing`）用 Core Animation 的图层动画实现：主题色圆弧配浅色底轨，1.2 秒转一圈，由 window server 合成，不会让 SwiftUI 每帧重绘。开启「减少动态效果」时停止旋转。侧栏里运行中的会话显示这个圆环，和 Kimi Code 一样一直转。输入框旁的上下文圆环为 16 pt、线宽 2.5 pt：Agent 工作时旋转，空闲时显示真实占用比例；具体百分比放在悬停提示和弹窗里。实测：运行中的长对话页面 CPU 为 16–33%，与改动前在同一范围；空闲对话为 1–12%。
+

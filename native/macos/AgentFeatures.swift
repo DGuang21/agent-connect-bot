@@ -7,6 +7,8 @@ struct AgentOption: Codable, Identifiable, Equatable {
     let id: String; let name: String
     /// Models only: the provider they come from and the reasoning levels the host advertises.
     var group: String? = nil; var efforts: [String]? = nil; var defaultEffort: String? = nil; var thinking: String? = nil
+    /// Permissions only: the host's one-line explanation.
+    var detail: String? = nil
     init(id: String, name: String) { self.id = id; self.name = name }
 }
 extension Array where Element == AgentOption {

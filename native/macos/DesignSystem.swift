@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Shared spacing, radius, type and surface tokens for the desktop UI.
 enum DS {
@@ -91,10 +92,11 @@ struct ThinkingIndicator: View {
         HStack(spacing: 10) {
             AgentMark(provider: provider, size: 20)
             Text("工作中…").font(.system(size: 13)).foregroundStyle(DS.textMuted).opacity(lit ? 1 : 0.55)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.9), value: lit)
         }
         .task {
             guard !reduceMotion else { lit = true; return }
-            while !Task.isCancelled { withAnimation(.easeInOut(duration: 0.9)) { lit.toggle() }; try? await Task.sleep(for: .seconds(1.2)) }
+            while !Task.isCancelled { lit.toggle(); try? await Task.sleep(for: .seconds(1.2)) }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel("\(agentDisplayName(provider)) 正在处理")
     }
@@ -121,3 +123,72 @@ extension View {
         else { self }
     }
 }
+
+/// Kimi Code's spinning ring: an accent arc over a faint track, turning continuously.
+/// The rotation is a Core Animation layer animation, so it is composited by the
+/// window server and never asks SwiftUI to redraw (a SwiftUI-driven spinner per row
+/// kept the whole window re-laying out every frame). `fraction` draws a determinate
+/// arc (context usage); nil draws the indeterminate quarter arc.
+struct SpinningRing: NSViewRepresentable {
+    var size: CGFloat = 12
+    var lineWidth: CGFloat = 1.6
+    var fraction: Double? = nil
+    var spinning = true
+    var color: NSColor = NSColor(Color.agentAccent)
+    var period: CFTimeInterval = 1.2
+    func makeNSView(context: Context) -> RingView { RingView() }
+    func updateNSView(_ view: RingView, context: Context) {
+        view.configure(size: size, lineWidth: lineWidth, fraction: fraction, spinning: spinning, color: color, period: period)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: RingView, context: Context) -> CGSize? { CGSize(width: size, height: size) }
+
+    final class RingView: NSView {
+        private let track = CAShapeLayer(), arc = CAShapeLayer()
+        private var color: NSColor = .controlAccentColor
+        private var spinning = false, period: CFTimeInterval = 1.2
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.addSublayer(track); layer?.addSublayer(arc)
+            for shape in [track, arc] { shape.fillColor = nil; shape.lineCap = .round }
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+        override var isFlipped: Bool { true }
+        func configure(size: CGFloat, lineWidth: CGFloat, fraction: Double?, spinning: Bool, color: NSColor, period: CFTimeInterval) {
+            self.color = color; self.period = period
+            let rect = CGRect(x: 0, y: 0, width: size, height: size), inset = lineWidth / 2
+            let path = CGPath(ellipseIn: rect.insetBy(dx: inset, dy: inset), transform: nil)
+            for shape in [track, arc] { shape.frame = rect; shape.path = path; shape.lineWidth = lineWidth }
+            // The path starts at 3 o'clock; turn it so a determinate arc grows from 12 o'clock.
+            arc.setAffineTransform(CGAffineTransform(rotationAngle: -.pi / 2))
+            CATransaction.begin(); CATransaction.setDisableActions(fraction == nil)
+            arc.strokeStart = 0; arc.strokeEnd = fraction.map { CGFloat(min(1, max(0.02, $0))) } ?? 0.28
+            CATransaction.commit()
+            applyColors()
+            let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            let shouldSpin = spinning && !reduce
+            if shouldSpin != self.spinning || (shouldSpin && arc.animation(forKey: "spin") == nil) {
+                self.spinning = shouldSpin
+                if shouldSpin {
+                    let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                    spin.fromValue = -Double.pi / 2; spin.toValue = 1.5 * Double.pi
+                    spin.duration = period; spin.repeatCount = .infinity; spin.isRemovedOnCompletion = false
+                    arc.add(spin, forKey: "spin")
+                } else { arc.removeAnimation(forKey: "spin") }
+            }
+        }
+        override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); applyColors() }
+        /// The window drops layer animations when a view leaves it; restart on return.
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil, spinning, arc.animation(forKey: "spin") == nil { spinning = false; configure(size: bounds.width > 0 ? bounds.width : 12, lineWidth: arc.lineWidth, fraction: arc.strokeEnd == 0.28 ? nil : Double(arc.strokeEnd), spinning: true, color: color, period: period) }
+        }
+        private func applyColors() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                track.strokeColor = NSColor.labelColor.withAlphaComponent(0.13).cgColor
+                arc.strokeColor = color.cgColor
+            }
+        }
+    }
+}
+

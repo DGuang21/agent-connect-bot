@@ -10,7 +10,9 @@ export type Session = { id: string; title: string; cwd?: string; metadata?: { cw
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
-export type Conversation = { model?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage };
+/** What the host reports as in effect for the conversation, so menus show real values instead of "default". */
+export type ActiveSettings = { model?: string; effort?: string; permission?: string };
+export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage };
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
@@ -27,6 +29,8 @@ export function kimiModels(items: any[]): ModelOption[] {
     return { id: m.model, name: m.display_name || m.model, ...(m.provider ? { group: String(m.provider) } : {}), ...(efforts.length ? { efforts, defaultEffort: efforts.includes(m.default_effort) ? m.default_effort : efforts[Math.floor(efforts.length / 2)] } : {}), thinking };
   });
 }
+/** Kimi Code's own wording for its permission modes. */
+const kimiPermissionDetail: Record<string, string> = { manual: '仅自动读取，其余操作逐一向你确认', yolo: '自动完成常规修改和命令；高危操作、提问和计划仍会问你', auto: '所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅' };
 export class ApiError extends Error { constructor(public status: number, public code: number, message: string) { super(message); } }
 const AUTH = 'https://auth.kimi.com';
 const REMOTE = 'https://code-rc.kimi.com';
@@ -35,7 +39,13 @@ export const emptyConversation = (): Conversation => ({ turns: [], interactions:
 
 // Snapshots and final items replace prior state; deltas only append between them.
 export function reduceFrame(state: Conversation, frame: Frame): Conversation {
-  if ((frame.type === 'model' || frame.type === 'agent' && frame.agent_id === 'main') && typeof frame.model === 'string' && frame.model.trim()) return { ...state, model: frame.model };
+  if (frame.type === 'model' || frame.type === 'agent' && frame.agent_id === 'main') {
+    // Kimi `agent` frames carry the session's model, thinking level and permission mode; Codex
+    // reports the same through `model` frames built from thread/resume.
+    const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
+    const model = text(frame.model), effort = text(frame.thinking ?? frame.effort), permission = text(frame.permission_mode ?? frame.permission);
+    if (model || effort || permission) return { ...state, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
+  }
   if (frame.type === 'todo') return { ...state, plan: (frame.items || []).map((i: any) => ({ step: i.title, status: i.status === 'done' ? 'completed' : i.status })) };
   if (frame.type === 'context') return { ...state, context: contextUsage(frame.context_tokens, frame.max_context_tokens, frame.estimated), usage: { ...state.usage, contextTokens: frame.context_tokens, maxContextTokens: frame.max_context_tokens } };
   if (frame.type === 'plan') return { ...state, plan: frame.entries };
@@ -206,7 +216,16 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: "逐次确认", yolo: "按需确认", auto: "自动执行" } as Record<string, string>)[id] || id })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: '始终询问', yolo: '必要时询问', auto: '完全自动' } as Record<string, string>)[id] || id, ...(kimiPermissionDetail[id] ? { detail: kimiPermissionDetail[id] } : {}) })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+  }
+  /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
+  private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
+    if (!schema?.paths?.['/api/v1/config']?.get) return {};
+    try {
+      const config = await this.request(this.path(device, '/api/v1/config'));
+      const thinking = config?.thinking, effort = thinking?.enabled === false ? 'off' : typeof thinking?.effort === 'string' ? thinking.effort : undefined;
+      return { ...(typeof config?.default_model === 'string' ? { model: config.default_model } : {}), ...(effort ? { effort } : {}), ...(typeof config?.default_permission_mode === 'string' ? { permission: config.default_permission_mode } : {}) };
+    } catch { return {}; }
   }
   private management = new Map<string, Promise<DeviceOptions>>();
   deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
@@ -223,7 +242,8 @@ export class KimiClient {
       if (!actions.includes('fork') && schema.info?.title === 'Kimi Code Server API' && /^2\.(7|8)\./.test(schema.info?.version || '') && paths['/api/v1/sessions/{session_id}:archive']?.post?.operationId === 'runSessionArchiveAction') actions.push('fork');
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
       if (modelResult.status === 'rejected') this.management.delete(device);
-      return { actions, models: kimiModels(models.items), workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
+      const defaults = await this.hostDefaults(device, schema);
+      return { actions, models: kimiModels(models.items), defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
     })().catch(error => { this.management.delete(device); throw error; }));
     return this.management.get(device)!;
   }

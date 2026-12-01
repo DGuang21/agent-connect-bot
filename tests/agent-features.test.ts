@@ -73,6 +73,15 @@ test('Model lists keep every provider and the reasoning levels each host adverti
   assert.deepEqual(codex, [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: ['low', 'ultra'], defaultEffort: 'low', thinking: 'always' }]);
 });
 
+test('Conversation reports its real model, reasoning level and permission', () => {
+  let c = reduceFrame(emptyConversation(), { type: 'agent', agent_id: 'main', model: 'slax/claude-opus-5.5', thinking: 'high', permission_mode: 'auto' });
+  assert.deepEqual([c.model, c.effort, c.permission], ['slax/claude-opus-5.5', 'high', 'auto']);
+  c = reduceFrame(c, { type: 'agent', agent_id: 'worker', model: 'other', thinking: 'low' });
+  assert.equal(c.model, 'slax/claude-opus-5.5'); assert.equal(c.effort, 'high');
+  c = reduceFrame(c, { type: 'model', model: 'gpt-6.2-sol', effort: 'xhigh', permission: 'on-request' });
+  assert.deepEqual([c.model, c.effort, c.permission], ['gpt-6.2-sol', 'xhigh', 'on-request']);
+});
+
 test('Chosen reasoning level reaches Kimi as thinking and Codex as effort', async () => {
   const bodies: any[] = [];
   const kimi = new KimiClient({ uuid: () => 'id', load: async () => ({ accessToken: 't', refreshToken: 'r', deviceId: 'd', expiresAt: Date.now() + 900000 }), save: async () => {}, socket: () => { throw new Error('unused'); }, request: async (url, options) => { if (url.includes('/prompts')) bodies.push(JSON.parse(String(options?.body))); return { status: 200, text: '{}' }; } });
