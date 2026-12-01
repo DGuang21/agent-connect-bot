@@ -202,8 +202,17 @@ struct ContentView: View {
         .sheet(isPresented: $model.connectionsPresented) { ConnectionsView().environmentObject(model) }
         .sheet(isPresented: $model.showingTerminal) {
             VStack(spacing: 0) {
-                HStack { Label("本机终端", systemImage: "terminal").font(.headline); Spacer(); Button("完成") { model.showingTerminal = false }.keyboardShortcut(.cancelAction) }.padding(.horizontal, 16).frame(height: 44)
-                Divider()
+                HStack(spacing: 10) {
+                    Image(systemName: "apple.terminal").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                        .frame(width: 28, height: 28).background(Color.primary.opacity(0.82).gradient, in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("本机终端").font(.system(size: 14, weight: .semibold))
+                        Text("在这台 Mac 上运行命令 · ⌘T 新建标签").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    HeaderIconButton(symbol: "xmark", title: "关闭终端") { model.showingTerminal = false }.keyboardShortcut(.cancelAction)
+                }.padding(.horizontal, 16).frame(height: 54)
+                Rectangle().fill(DS.hairline).frame(height: 1)
                 LocalShellPanel(store: model.shells)
             }.frame(minWidth: 760, idealWidth: 900, minHeight: 460, idealHeight: 560)
         }

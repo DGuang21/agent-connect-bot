@@ -28,11 +28,12 @@ struct ShellExitBanner: View {
     var body: some View {
         if case .some(let code) = session.exitCode {
             HStack(spacing: 8) {
-                Image(systemName: "stop.circle").foregroundStyle(.secondary)
-                Text(code.map { "Shell 已退出（\($0)）" } ?? "Shell 已结束").font(.caption)
+                Image(systemName: code == 0 || code == nil ? "checkmark.circle" : "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(code == 0 || code == nil ? Color.secondary : Color.orange)
+                Text(code.map { "Shell 已退出 · 退出码 \($0)" } ?? "Shell 已结束").font(.system(size: 12))
                 Spacer()
-                Button("重新启动") { session.restart() }.controlSize(.small)
-            }.padding(.horizontal, 12).padding(.vertical, 7).background(.quaternary.opacity(0.4))
+                Button { session.restart() } label: { Label("重新启动", systemImage: "arrow.clockwise") }.controlSize(.small)
+            }.padding(.horizontal, 12).frame(height: 34).background(Color.primary.opacity(0.04))
+                .overlay(alignment: .bottom) { Rectangle().fill(DS.hairline).frame(height: 1) }
         }
     }
 }
@@ -42,24 +43,22 @@ struct LocalShellPanel: View {
     @ObservedObject var store: LocalShellStore
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         ForEach(store.globals) { session in ShellTab(session: session, selected: store.selectedGlobal == session.id, select: { store.selectedGlobal = session.id }, close: { store.close(session.id) }) }
-                    }
+                    }.padding(3).background(Color.primary.opacity(store.globals.isEmpty ? 0 : 0.045), in: RoundedRectangle(cornerRadius: 9))
                 }
-                Button { store.newGlobal() } label: { Image(systemName: "plus").frame(width: 24, height: 24) }.buttonStyle(.borderless).help("新建终端标签 ⌘T").keyboardShortcut("t", modifiers: .command)
-            }.padding(.horizontal, 10).frame(height: 36)
-            Divider()
-            if let error = store.error { Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).padding(8) }
+                HeaderIconButton(symbol: "plus", title: "新建终端标签 ⌘T") { store.newGlobal() }.keyboardShortcut("t", modifiers: .command)
+            }.padding(.horizontal, 12).frame(height: 42)
+            Rectangle().fill(DS.hairline).frame(height: 1)
+            if let error = store.error { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.orange).padding(.horizontal, 12).padding(.vertical, 8) }
             if let session = store.globals.first(where: { $0.id == store.selectedGlobal }) ?? store.globals.last {
                 ShellExitBanner(session: session)
                 TerminalHost(session: session).id(session.id)
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "terminal").font(.system(size: 28, weight: .light)).foregroundStyle(.tertiary)
-                    Text("本机终端").font(.headline)
-                    Text("在这台 Mac 上运行命令，默认位于主目录。").font(.callout).foregroundStyle(.secondary)
+                VStack(spacing: 14) {
+                    PanelEmptyState(symbol: "apple.terminal", title: "本机终端", detail: "在这台 Mac 上运行命令，默认位于主目录。").fixedSize(horizontal: false, vertical: true)
                     Button("打开终端") { store.newGlobal() }.buttonStyle(.borderedProminent)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -72,12 +71,19 @@ private struct ShellTab: View {
     let selected: Bool
     let select: () -> Void
     let close: () -> Void
+    @State private var hovering = false
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(session.running ? Color.green.opacity(0.7) : Color.secondary.opacity(0.4)).frame(width: 5, height: 5)
-            Text(session.title).font(.system(size: 11)).lineLimit(1).frame(maxWidth: 140)
-            Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }.buttonStyle(.borderless).help("关闭终端")
-        }.padding(.horizontal, 9).frame(height: 26).background(selected ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle()).onTapGesture(perform: select).help(session.directory)
+            Circle().fill(session.running ? DiffColors.added : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
+            Text(session.title).font(.system(size: 11.5, weight: selected ? .medium : .regular)).foregroundStyle(selected ? Color.primary : Color.secondary).lineLimit(1).frame(maxWidth: 150)
+            Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 16, height: 16) }
+                .buttonStyle(QuietButtonStyle()).opacity(selected || hovering ? 1 : 0).help("关闭终端")
+        }.padding(.leading, 9).padding(.trailing, 4).frame(height: 26)
+            .background {
+                if selected { RoundedRectangle(cornerRadius: 7).fill(DS.segmentThumb).shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5) }
+                else if hovering { RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.04)) }
+            }
+            .contentShape(Rectangle()).onTapGesture(perform: select).onHover { hovering = $0 }.help(session.directory)
     }
 }
 
@@ -91,20 +97,21 @@ struct ConversationShellView: View {
         VStack(spacing: 0) {
             if let session = store.conversation(key) {
                 HStack(spacing: 8) {
-                    Image(systemName: "terminal").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(session.directory).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                    Circle().fill(session.running ? DiffColors.added : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
+                    Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text((session.directory as NSString).abbreviatingWithTildeInPath).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     Spacer()
-                    Button("结束") { store.closeConversation(key) }.controlSize(.small).help("结束此对话的终端进程")
-                }.padding(.horizontal, 12).frame(height: 32)
-                Divider()
+                    Button { store.closeConversation(key) } label: { Label("结束", systemImage: "stop.fill") }.controlSize(.small).help("结束此对话的终端进程")
+                }.padding(.horizontal, 12).frame(height: 36)
+                Rectangle().fill(DS.hairline).frame(height: 1)
                 ShellExitBanner(session: session)
                 TerminalHost(session: session).id(session.id)
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "terminal").font(.system(size: 26, weight: .light)).foregroundStyle(.tertiary)
-                    Text("对话终端").font(.headline)
-                    Text(cwd).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                    if let error = store.error { Text(error).font(.caption).foregroundStyle(.orange) }
+                VStack(spacing: 14) {
+                    PanelEmptyState(symbol: "apple.terminal", title: "对话终端", detail: "在这个对话的项目目录里打开一个 Shell，和 Agent 共用同一份代码。").fixedSize(horizontal: false, vertical: true)
+                    Text((cwd as NSString).abbreviatingWithTildeInPath).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+                        .padding(.horizontal, 10).padding(.vertical, 6).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 7))
+                    if let error = store.error { Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 12)).foregroundStyle(.orange) }
                     Button("在项目目录打开") { _ = store.shell(forConversation: key, directory: cwd, title: title) }.buttonStyle(.borderedProminent)
                 }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
