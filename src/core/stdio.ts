@@ -6,7 +6,7 @@ export interface AppStream {
   close(): void;
   readonly isClosed: boolean;
 }
-export type ProcessTransport = { write(value: any): Promise<void>; close(): void; onMessage?: (value: any) => void; onClose?: (message: string) => void };
+export type ProcessTransport = { write(value: any): Promise<void>; close(): void; onMessage?: (value: any) => void; onText?: (line: string) => void; onClose?: (message: string) => void };
 export class StdioRPC implements AppStream {
   private next = 0; private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private listeners = new Set<(message: any) => void>(); private closedListeners = new Set<(error: Error) => void>();

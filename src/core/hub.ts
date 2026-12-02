@@ -6,6 +6,7 @@ export const providers = [
   { id: 'kimi', name: 'Kimi', available: true },
   { id: 'codex-local', name: 'Codex', available: true },
   { id: 'claude', name: 'Claude Code', available: true },
+  { id: 'qoder', name: 'Qoder', available: true },
   { id: 'deepseek', name: 'DeepSeek Harness', available: true },
 ] as const;
 export type ProviderID = typeof providers[number]['id'];

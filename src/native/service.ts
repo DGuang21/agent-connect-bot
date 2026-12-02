@@ -12,6 +12,7 @@ import { noCapabilities, type ChatAgent, type SendOptions, type CreateOptions, t
 import { DispatchJournal } from '../core/dispatch-journal';
 import { agentTools, TaskDeduplicator } from '../core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
+import type { ProcessTransport } from '../core/stdio';
 import { native, emit, socket } from './platform';
 import { CodexClient, type CodexIO } from '../core/codex';
 import { KimiClient, emptyConversation, type Runtime } from '../core/kimi';
@@ -52,6 +53,8 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   } }),
   deepseek: dsh,
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => native('claudeSessions'), history: id => native('claudeHistory', { session: id }), manage: (session, action) => native('claudeManage', { session, action }), uuid: base.uuid }),
+  // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
+  qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => native('qoderSessions'), history: id => native('qoderHistory', { session: id }), manage: (session, action) => native('qoderManage', { session, action }), uuid: base.uuid }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
@@ -190,7 +193,7 @@ async function select(key: string, force = false) {
 async function settings() { relayWorkspace.broadcast('workspace', mobileWorkspace()); emit('settings', { preferences, localAgents: await native('localCatalog'), aiAccess: await native('aiStatus'), dshRemote: dsh.publicConfig }); }
 async function saveSettings(p: any) {
   const restart = p.localAgent?.id as ProviderID | undefined;
-  if (restart && !['codex-local', 'claude'].includes(restart)) throw new Error('未知本机 Agent');
+  if (restart && !['codex-local', 'claude', 'qoder'].includes(restart)) throw new Error('未知本机 Agent');
   if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: { enabled: !!p.localAgent.enabled, path: p.localAgent.path || '' } }; }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
@@ -205,8 +208,25 @@ function rearm(provider?: string, device?: string) {
   if (provider === 'codex' || provider === 'kimi') hub.unblock(provider); else if (!provider) hub.unblock();
 }
 const loginFlows = new Map<string, any>(); let loginGeneration = 0;
-async function login(provider: 'kimi' | 'codex') {
-  const generation = ++loginGeneration, client = remote[provider], flow = await client.beginLogin(); loginFlows.set(provider, flow);
+/// `qodercli login` prints a device-authorization URL and waits for the browser;
+/// there is no polling API, so the prompt is driven by the process's output.
+let qoderLoginProcess: ProcessTransport | undefined;
+async function qoderLogin(generation: number) {
+  qoderLoginProcess?.close();
+  const transport = qoderLoginProcess = await processTransport('qoder', undefined, ['login']);
+  transport.onText = line => { const url = line.match(/https:\/\/qoder\.com\/device\/[^\s]+/); if (url && generation === loginGeneration) emit('login', { provider: 'qoder', code: '', url: url[0] }); };
+  transport.onClose = message => {
+    if (qoderLoginProcess === transport) qoderLoginProcess = undefined;
+    if (generation !== loginGeneration) return;
+    if (/退出（0）/.test(message)) { emit('login', { provider: 'qoder', complete: true }); void hub.refresh(); }
+    else emit('login', { provider: 'qoder', error: 'Qoder 登录未完成：' + message });
+  };
+  return null;
+}
+async function login(provider: 'kimi' | 'codex' | 'qoder') {
+  const generation = ++loginGeneration;
+  if (provider === 'qoder') return qoderLogin(generation);
+  const client = remote[provider], flow = await client.beginLogin(); loginFlows.set(provider, flow);
   emit('login', { provider, code: flow.user_code, url: flow.verification_uri_complete || flow.verification_uri });
   let interval = Math.max(5, Number(flow.interval) || 5) * 1000;
   const poll = async () => { if (generation !== loginGeneration) return; try {
@@ -597,8 +617,8 @@ async function command(method: string, p: any) {
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);
       e.conversation = { ...e.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...e.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) }; cacheConversation(e); publishChat(); return null;
     }
-    case 'login': return login(provider);
-    case 'cancelLogin': loginGeneration++; loginFlows.clear(); await native('cancelAuthorization'); return null;
+    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : 'codex');
+    case 'cancelLogin': loginGeneration++; loginFlows.clear(); qoderLoginProcess?.close(); qoderLoginProcess = undefined; await native('cancelAuthorization'); return null;
     case 'desktopLogin': await remote.codex.useDesktopLogin(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
     case 'verify': await remote.codex.authorizeDevice(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
     case 'pair': try { return await remote.codex.pair(p.code, p.environmentId || undefined); } finally { rearm('codex'); await hub.refresh(true); }

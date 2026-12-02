@@ -17,7 +17,7 @@ enum ClientPreferences {
     private final class Child { let process = Process(); let input = Pipe(); let output = Pipe(); let errors = Pipe(); let writes = DispatchQueue(label: "agent-connect.stdin"); var bytes = Data() }
     private var children: [String: Child] = [:]
     var event: ((String, [String: Any]) -> Void)?
-    static let agents = ["codex-local", "claude", "deepseek"]
+    static let agents = ["codex-local", "claude", "qoder", "deepseek"]
     static var searchPaths: [String] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return [home + "/.local/devtools/node/current/bin", home + "/.local/bin", home + "/.kimi-code/bin", home + "/Library/pnpm/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
@@ -29,7 +29,7 @@ enum ClientPreferences {
             let bundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
             if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
         }
-        let binary = ["codex-local": "codex", "claude": "claude", "deepseek": "dsh"][agent] ?? ""
+        let binary = ["codex-local": "codex", "claude": "claude", "qoder": "qodercli", "deepseek": "dsh"][agent] ?? ""
         return searchPaths.map { $0 + "/" + binary }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
     static func catalog() -> [[String: Any]] {
@@ -49,7 +49,7 @@ enum ClientPreferences {
         } else {
             guard agent != "deepseek", let program = Self.executable(agent) else { throw appError("DSH 请通过已运行的远程服务接入") }
             child.process.executableURL = URL(fileURLWithPath: program)
-            let prefix = ["codex-local": ["app-server"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]][agent]!
+            let prefix = ["codex-local": ["app-server"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"], "qoder": ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--session-mirror", "--permission-prompt-tool", "stdio", "--include-partial-messages"]][agent]!
             child.process.arguments = prefix + (p["args"] as? [String] ?? [])
         }
         child.process.currentDirectoryURL = URL(fileURLWithPath: cwd)
@@ -73,6 +73,8 @@ enum ClientPreferences {
         while let end = child.bytes.firstIndex(of: 10) {
             let line = child.bytes.prefix(upTo: end); child.bytes.removeSubrange(...end)
             if let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { event?(id, ["message": object]) }
+            // Plain output such as the sign-in URL of `qodercli login`.
+            else if let text = String(data: line, encoding: .utf8), !text.trimmingCharacters(in: .whitespaces).isEmpty { event?(id, ["text": text]) }
         }
     }
     func write(_ id: String, _ value: Any, completion: @escaping (Error?) -> Void) throws {

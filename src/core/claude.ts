@@ -3,22 +3,23 @@ import { claudeContext } from './context';
 import { dispatchInstructions, noCapabilities, textAttachments, type AgentCapabilities, type SendOptions, type ChatAgent, type CreateOptions, type DeviceOptions, type MCPServer, type SessionAction } from './agent';
 import type { ProcessTransport } from './stdio';
 import { claudeChanges } from './diff';
-type ClaudeIO = { available(): Promise<boolean>; process(cwd: string, args: string[]): Promise<ProcessTransport>; sessions(): Promise<Session[]>; history(id: string): Promise<any[]>; manage?(id: string, action: 'archive' | 'delete'): Promise<void>; uuid(): string };
+type ClaudeIO = { label?: string; alias?: string; sessionArgs?: (fresh: boolean, id: string) => string[]; available(): Promise<boolean>; process(cwd: string, args: string[]): Promise<ProcessTransport>; sessions(): Promise<Session[]>; history(id: string): Promise<any[]>; manage?(id: string, action: 'archive' | 'delete'): Promise<void>; uuid(): string };
 type State = { session: Session; turns: Turn[]; running: boolean; process?: ProcessTransport; start?: Promise<void>; listeners: Set<(f: Frame) => void>; status: Set<(s: string) => void>; caps: AgentCapabilities; requests: Map<string, any>; controls: Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>; fresh: boolean; mcpServers: MCPServer[]; snapshotTimer?: ReturnType<typeof setTimeout> };
 export class ClaudeClient implements ChatAgent {
   private states = new Map<string, State>();
   private managing = new Set<string>();
   private lastUsage = new Map<string, { usage: any; model: string; total?: number }>();
   constructor(private io: ClaudeIO) {}
+  private get name() { return this.io.label || 'Claude Code'; }
   get authorized() { return true; }
   restore() { return this.io.available(); }
-  async devices() { return { devices: [{ device_id: 'localhost', alias: '本机 · Claude Code', status: await this.io.available() ? 'online' : 'offline' }] }; }
-  private state(id: string) { const s = this.states.get(id); if (!s) throw new Error('Claude 会话不存在，请刷新'); return s; }
+  async devices() { return { devices: [{ device_id: 'localhost', alias: '本机 · ' + (this.io.alias || 'Claude Code'), status: await this.io.available() ? 'online' : 'offline' }] }; }
+  private state(id: string) { const s = this.states.get(id); if (!s) throw new Error(this.name + ' 会话不存在，请刷新'); return s; }
   private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: [{ id: "default", name: "默认权限" }, { id: "acceptEdits", name: "允许文件编辑" }], images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
   async sessions(_device: string, cursor?: string) { const rows = await this.io.sessions(); for (const row of rows) this.add(row); const at = Number(cursor) || 0; return { items: rows.slice(at, at + 50), has_more: rows.length > at + 50, next_page_token: rows.length > at + 50 ? String(at + 50) : undefined }; }
   async deviceOptions(): Promise<DeviceOptions> { return { actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, dispatch: true }; }
   async sessionAction(_device: string, id: string, action: SessionAction) {
-    if (!this.io.manage || (action !== 'archive' && action !== 'delete')) throw new Error('Claude 未提供此会话操作');
+    if (!this.io.manage || (action !== 'archive' && action !== 'delete')) throw new Error(this.name + ' 未提供此会话操作');
     const s = this.state(id);
     if (s.running || this.managing.has(id)) throw new Error('请先停止当前任务，再管理此会话');
     this.managing.add(id);
@@ -30,17 +31,17 @@ export class ClaudeClient implements ChatAgent {
       this.states.delete(id); this.lastUsage.delete(id);
     } finally { this.managing.delete(id); }
   }
-  configureDispatch(session: string, servers: MCPServer[]) { const s = this.states.get(session) || this.add({ id: session, title: 'Claude 对话', updated_at: '' }); s.mcpServers = servers; }
+  configureDispatch(session: string, servers: MCPServer[]) { const s = this.states.get(session) || this.add({ id: session, title: this.name + ' 对话', updated_at: '' }); s.mcpServers = servers; }
   async createSession(_device: string, cwd: string, options?: CreateOptions) { const s = this.add({ id: this.io.uuid(), cwd, title: '新对话', updated_at: new Date().toISOString() }, true); s.mcpServers = options?.mcpServers || []; return s.session; }
   private emit(s: State, frame: Frame) { for (const f of s.listeners) f({ session_id: s.session.id, agent_id: 'main', ...frame }); }
   private snapshot(s: State) { this.emit(s, { type: 'turns', turns: [...s.turns, ...(s.running ? [{ turn_id: 'run:' + s.session.id, ordinal: s.turns.length, status: 'running', items: [] }] : [])], has_more: false }); }
-  private control(s: State, request: any): Promise<any> { const id = this.io.uuid(); return new Promise((resolve, reject) => { const timer = setTimeout(() => { s.controls.delete(id); reject(new Error('Claude 控制请求超时')); }, 60000); s.controls.set(id, { resolve, reject, timer }); void s.process!.write({ type: 'control_request', request_id: id, request }).catch(reject); }); }
+  private control(s: State, request: any): Promise<any> { const id = this.io.uuid(); return new Promise((resolve, reject) => { const timer = setTimeout(() => { s.controls.delete(id); reject(new Error(this.name + ' 控制请求超时')); }, 60000); s.controls.set(id, { resolve, reject, timer }); void s.process!.write({ type: 'control_request', request_id: id, request }).catch(reject); }); }
   private async connect(s: State) {
     if (this.managing.has(s.session.id)) throw new Error('正在管理此会话，请稍后重试');
     if (s.start) return s.start; if (s.process) return;
     s.start = (async () => {
       if (!s.turns.length && !s.fresh) for (const row of await this.io.history(s.session.id)) this.appendMessage(s, row);
-      const process = await this.io.process(s.session.cwd || '/', [s.fresh ? '--session-id' : '--resume', s.session.id, ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
+      const process = await this.io.process(s.session.cwd || '/', [...(this.io.sessionArgs ? this.io.sessionArgs(s.fresh, s.session.id) : [s.fresh ? '--session-id' : '--resume', s.session.id]), ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
       process.onMessage = m => this.message(s, m);
       process.onClose = message => { s.process = undefined; s.running = false; for (const p of s.controls.values()) { clearTimeout(p.timer); p.reject(new Error(message)); }; s.controls.clear(); for (const f of s.status) f(message); };
       const result = await this.control(s, { subtype: 'initialize', hooks: null });
@@ -81,18 +82,25 @@ export class ClaudeClient implements ChatAgent {
       let turn = s.turns.find(t => t.turn_id === 'stream'); if (!turn) { turn = { turn_id: 'stream', ordinal: s.turns.length, items: [{ item_id: 'stream:answer', type: 'assistant_message', text: '' }] }; s.turns.push(turn); }
       turn.items[0].text += m.event.delta?.text || ''; if (!s.snapshotTimer) s.snapshotTimer = setTimeout(() => { s.snapshotTimer = undefined; this.snapshot(s); }, 100);
     }
-    if (m.type === 'result') { clearTimeout(s.snapshotTimer); s.snapshotTimer = undefined; this.snapshot(s); s.fresh = false; s.running = false; this.emit(s, { type: 'usage', usage: { costUSD: m.total_cost_usd, durationMs: m.duration_ms, ...m.usage } }); this.emit(s, { type: 'turn.ended', turn: { turn_id: 'run:' + s.session.id, ordinal: s.turns.length, status: 'ended', items: [] } }); if (m.is_error) this.emit(s, { type: 'turns.failed', msg: (m.errors || []).join('\n') || m.result || 'Claude 执行失败' }); }
+    if (m.type === 'result') { clearTimeout(s.snapshotTimer); s.snapshotTimer = undefined; this.snapshot(s); s.fresh = false; s.running = false; this.emit(s, { type: 'usage', usage: { costUSD: m.total_cost_usd, durationMs: m.duration_ms, ...m.usage } }); this.emit(s, { type: 'turn.ended', turn: { turn_id: 'run:' + s.session.id, ordinal: s.turns.length, status: 'ended', items: [] } }); if (m.is_error) this.emit(s, { type: 'turns.failed', msg: (m.errors || []).join('\n') || m.result || this.name + ' 执行失败' }); }
     if (m.type === 'system' && m.subtype === 'api_retry' && [401, 403].includes(m.error_status)) { this.emit(s, { type: 'turns.failed', msg: 'Claude Code 登录或模型配置失效（' + m.error_status + '），请在官方 CLI 重新登录后重试' }); void this.control(s, { subtype: 'interrupt' }).catch(() => {}); }
-    if (m.type === 'system' && m.subtype === 'init') { s.caps.skills = (m.slash_commands || []).map((name: string) => ({ name, description: '' })); this.emit(s, { type: 'capabilities', capabilities: s.caps }); }
+    if (m.type === 'assistant' && m.error === 'authentication_failed') { this.emit(s, { type: 'turns.failed', msg: this.name + ' CLI 未登录，请在设置里登录后重试' }); void this.control(s, { subtype: 'interrupt' }).catch(() => {}); return; }
+    if (m.type === 'system' && m.subtype === 'init') {
+      // Qoder lists slash commands as names and skills as names or objects.
+      const named = (v: any) => typeof v === 'string' ? { name: v, description: '' } : { name: String(v?.name ?? ''), description: String(v?.description ?? '') };
+      const skills = [...(m.slash_commands || []), ...(Array.isArray(m.skills) ? m.skills : [])].map(named).filter((k: any) => k.name);
+      s.caps.skills = skills.filter((k: any, i: number) => skills.findIndex((o: any) => o.name === k.name) === i);
+      if (!s.caps.models.length && typeof m.model === 'string' && m.model) s.caps.models = [{ id: m.model, name: m.model }];
+      this.emit(s, { type: 'capabilities', capabilities: s.caps }); }
   }
   async mcpStatus(_device: string, id: string) {
     const s = this.state(id); await this.connect(s);
-    const result = await this.control(s, { subtype: 'mcp_status' });
+    const result = await this.control(s, { subtype: 'mcp_status' }).catch(() => ({ mcpServers: [] }));
     return (result.mcpServers || []).map((v: any) => ({ name: v.name, status: v.status || '已配置', tools: v.tools?.length || 0 }));
   }
   async capabilities(_device: string, id: string) { const s = this.state(id); await this.connect(s); return s.caps; }
   async send(_device: string, id: string, text: string, messageId: string, options?: SendOptions) {
-    const s = this.state(id); await this.connect(s); if (s.running) throw new Error('Claude 正在处理任务');
+    const s = this.state(id); await this.connect(s); if (s.running) throw new Error(this.name + ' 正在处理任务');
     if (this.managing.has(id)) throw new Error('正在管理此会话，请稍后重试');
     if (options?.plan != null || options?.permission) await this.control(s, { subtype: 'set_permission_mode', mode: options.plan ? 'plan' : options.permission || 'default' });
     if (options?.model) await this.control(s, { subtype: 'set_model', model: options.model });

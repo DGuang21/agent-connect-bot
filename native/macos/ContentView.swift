@@ -10,7 +10,7 @@ extension Color {
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
-    private static let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico"]
+    private static let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico", "qoder": "qoder.png"]
     private static func load(_ name: String) -> NSImage? { Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) } }
     static let images: [String: NSImage] = assets.compactMapValues { name in load(name).map { trimmed($0) ?? $0 } }
     /// Dark-appearance variants of the marks that ship on a white app-icon plate

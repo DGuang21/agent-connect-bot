@@ -199,7 +199,7 @@ struct DiffBar: View {
 }
 
 @MainActor func agentDisplayName(_ provider: String) -> String {
-    ["assistant": "Agent Connect", "codex": "Codex", "kimi": "Kimi", "claude": "Claude", "hermes": "Hermes", "deepseek": "DeepSeek", "openclaw": "OpenClaw"][AppModel.brand(provider)] ?? "Agent"
+    ["assistant": "Agent Connect", "codex": "Codex", "kimi": "Kimi", "claude": "Claude", "qoder": "Qoder", "hermes": "Hermes", "deepseek": "DeepSeek", "openclaw": "OpenClaw"][AppModel.brand(provider)] ?? "Agent"
 }
 
 enum ActivityKind: Int, CaseIterable {

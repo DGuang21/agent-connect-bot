@@ -379,3 +379,13 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 - 消息解析：正文里没有 `<attachment` 时，跳过附件的两遍正则；用户消息里没有闭合标签时，也跳过清理 system-reminder 的正则。
 
 实测：切换对话时，点击回执从 0.2–3.3 秒降到 0.09–0.41 秒。
+
+### 接入 Qoder（2026-12-02）
+
+Qoder 以"本机 Agent"接入，走官方 Agent SDK 协议（本机 `qodercli` 的 JSON 行消息加控制请求），和 Claude Code 同一族协议，所以直接复用 `ClaudeClient`，只把名称、设备别名和启动参数做成可配置。手机端和网页端的远程控制（`qoder.com/m/sessions`）是私有协议，没有接入。详见 `docs/qoder-capabilities.md`。
+
+- `LocalRuntime` 新增 `qoder`，可执行文件 `qodercli`，前缀参数取自官方 SDK 的实际组合；标准输出里非 JSON 的行（例如登录链接）也转发给协议层。
+- 新增 `QoderSessions.swift`：从 `~/.qoder/projects/` 读取会话列表和历史，删除是移到废纸篓。原生请求新增 `qoderSessions`、`qoderHistory`、`qoderManage`。
+- 设置里 Qoder 一行有"登录 Qoder…"按钮：运行 `qodercli login`，抓出它打印的授权链接显示在 App 里，授权完成后自动同步。
+- 品牌图标取自 qoder.com 官方站点。各处名称映射、运行中的 Agent 识别都加了 `qoder`。
+

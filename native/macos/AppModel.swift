@@ -262,7 +262,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         }
     }
     func deviceName(_ id: String) -> String { id == "assistant" ? "AI 调度" : devices.first { $0.id == id }?.name ?? "远程设备" }
-    func agentName(_ id: String) -> String { ["assistant": "AI 调度", "codex": "Codex", "kimi": "Kimi Code", "claude": "Claude Code", "hermes": "Hermes", "openclaw": "OpenClaw", "deepseek": "DeepSeek Harness"][Self.brand(id)] ?? id }
+    func agentName(_ id: String) -> String { ["assistant": "AI 调度", "codex": "Codex", "kimi": "Kimi Code", "claude": "Claude Code", "qoder": "Qoder", "hermes": "Hermes", "openclaw": "OpenClaw", "deepseek": "DeepSeek Harness"][Self.brand(id)] ?? id }
     func start() async {
         guard !started else { return }; started = true
         statistics.start()

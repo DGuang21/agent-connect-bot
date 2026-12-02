@@ -85,8 +85,9 @@ struct DevicesSettingsView: View {
             }
             if let login = model.loginPrompt, login.provider == provider {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("在官方页面输入验证码").font(.callout)
-                    HStack { Text(login.code).font(.system(size: 23, weight: .semibold, design: .monospaced)).textSelection(.enabled); Spacer(); Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(login.code, forType: .string) } }
+                    Text(login.code.isEmpty ? "在浏览器里完成授权" : "在官方页面输入验证码").font(.callout)
+                    // Qoder signs in through a link only; there is no code to copy.
+                    if !login.code.isEmpty { HStack { Text(login.code).font(.system(size: 23, weight: .semibold, design: .monospaced)).textSelection(.enabled); Spacer(); Button("复制") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(login.code, forType: .string) } } }
                     HStack { Button("打开授权页面") { if let url = URL(string: login.url) { NSWorkspace.shared.open(url) } }.buttonStyle(.borderedProminent); Button("取消") { model.action("cancelLogin"); model.loginPrompt = nil; model.accountBusy = nil } }
                     Text("完成授权后会自动同步，无需重新打开窗口。").font(.caption).foregroundStyle(.secondary)
                 }.padding(14).background(Color.agentAccent.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))

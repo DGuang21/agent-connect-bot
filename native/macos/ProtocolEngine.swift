@@ -171,6 +171,13 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
             case "claudeManage":
                 let session = string("session"), action = string("action")
                 DispatchQueue.global(qos: .utility).async { do { try ClaudeSessions.manage(session, action: action); self.complete(id) } catch { self.complete(id, NSNull(), error) } }
+            case "qoderSessions": DispatchQueue.global(qos: .utility).async { self.complete(id, QoderSessions.list()) }
+            case "qoderHistory":
+                let session = string("session")
+                DispatchQueue.global(qos: .utility).async { do { self.complete(id, try QoderSessions.read(session)) } catch { self.complete(id, NSNull(), error) } }
+            case "qoderManage":
+                let session = string("session"), action = string("action")
+                DispatchQueue.global(qos: .utility).async { do { try QoderSessions.manage(session, action: action); self.complete(id) } catch { self.complete(id, NSNull(), error) } }
             case "claudeHistory":
                 let session = string("session")
                 DispatchQueue.global(qos: .utility).async { do { self.complete(id, try ClaudeSessions.read(session)) } catch { self.complete(id, NSNull(), error) } }

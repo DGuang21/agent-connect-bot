@@ -43,7 +43,7 @@ extension AppModel {
     func saveAI(enabled: Bool, tasks: Bool) { action("saveSettings", ["aiAccess": ["enabled": enabled, "allowTasks": tasks]]) }
     var aiEnabled: Bool { aiAccess["enabled"] as? Bool ?? false }
     var aiTasks: Bool { aiAccess["allowTasks"] as? Bool ?? false }
-    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
+    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "qoder", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
     nonisolated static func brand(_ provider: String) -> String { provider.replacingOccurrences(of: "-local", with: "") }
     func addAttachments() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false; panel.prompt = "添加附件"

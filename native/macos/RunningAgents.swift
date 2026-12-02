@@ -9,7 +9,7 @@ enum RunningAgents {
     static let bundles = ["com.openai.codex": "codex-local", "com.kimi.code.desktop": "kimi-local", "com.deepseek.dsh": "deepseek"]
     static func identify(_ entry: Entry) -> String? {
         let name = URL(fileURLWithPath: entry.executable).lastPathComponent.lowercased()
-        let binaries = ["codex": "codex-local", "kimi": "kimi-local", "kimi-code": "kimi-local", "claude": "claude", "hermes": "hermes", "hermes-acp": "hermes", "openclaw": "openclaw", "openclaw-gateway": "openclaw", "opencode": "opencode", "dsh": "deepseek"]
+        let binaries = ["codex": "codex-local", "kimi": "kimi-local", "kimi-code": "kimi-local", "claude": "claude", "hermes": "hermes", "hermes-acp": "hermes", "openclaw": "openclaw", "openclaw-gateway": "openclaw", "opencode": "opencode", "dsh": "deepseek", "qoder": "qoder", "qodercli": "qoder"]
         if let id = binaries[name] { return id }
         guard name.hasPrefix("python") || ["node", "bun", "deno"].contains(name) else { return nil }
         // Only the interpreter's launch target, never later prompt arguments.

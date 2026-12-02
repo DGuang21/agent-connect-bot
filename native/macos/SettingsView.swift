@@ -212,6 +212,20 @@ struct LocalAgentRow: View {
                 if let error = device.error { Text(error).font(.caption).foregroundStyle(.orange) }
                 DeviceDescriptionEditor(device: device).environment(model)
             }
+                if agent.id == "qoder" {
+                    // `qodercli login` prints a device-authorization link and waits for the browser.
+                    if let login = model.loginPrompt, login.provider == "qoder" {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("在浏览器里完成 Qoder 授权，完成后自动同步").font(.caption)
+                            HStack {
+                                Button("打开授权页面") { if let url = URL(string: login.url) { NSWorkspace.shared.open(url) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                                Button("取消") { model.action("cancelLogin"); model.loginPrompt = nil }.controlSize(.small)
+                            }
+                        }
+                    } else {
+                        HStack { Spacer(); Button("登录 Qoder…") { model.accountBusy = "qoder"; model.action("login", ["provider": "qoder"]) }.controlSize(.small).disabled(!agent.installed) }
+                    }
+                }
             DisclosureGroup("可执行文件", isExpanded: $advanced) {
                 HStack { TextField("自动发现，或填写绝对路径", text: $path).textFieldStyle(.roundedBorder); Button("保存") { model.saveLocal(agent.id, enabled: agent.enabled, path: path) } }.padding(.top, 8)
             }.font(.caption).foregroundStyle(.secondary)

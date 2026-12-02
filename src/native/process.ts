@@ -4,6 +4,7 @@ const processes = new Map<string, ProcessTransport>();
 Object.assign(globalThis, { __nativeProcess: (id: string, raw: string) => {
   const value = JSON.parse(raw), process = processes.get(id); if (!process) return;
   if (value.message) process.onMessage?.(value.message);
+  if (typeof value.text === 'string') process.onText?.(value.text);
   if (value.closed) { processes.delete(id); process.onClose?.(value.closed); }
 } });
 export async function processTransport(agent: string, cwd?: string, args?: string[]): Promise<ProcessTransport> {
