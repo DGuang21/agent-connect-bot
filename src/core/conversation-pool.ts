@@ -30,12 +30,13 @@ export class ConversationPool {
     this.entries.set(key, entry); const current = entry;
     current.stop = client.watch(device, session, frame => {
       if (this.entries.get(key) !== current) return;
-      if (frame.type === 'capabilities') current.capabilities = frame.capabilities;
+      if (frame.type === 'capabilities') current.capabilities = { ...frame.capabilities, ...(current.capabilities.readOnly && !frame.capabilities.readOnly ? { readOnly: current.capabilities.readOnly } : {}) };
+      else if (frame.type === 'read_only') { const { readOnly: _, ...rest } = current.capabilities; current.capabilities = frame.reason ? { ...rest, readOnly: frame.reason } : rest; }
       else current.conversation = reduceFrame(current.conversation, frame);
       if (frame.type === 'turns') current.loaded = true;
       this.changed(current, frame); this.notify(key);
     }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
-    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = caps; this.changed(current); } }).catch(() => {});
+    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); } }).catch(() => {});
     this.trim(key); return current;
   }
   private trim(selected: string) {

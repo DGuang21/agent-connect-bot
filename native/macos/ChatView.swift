@@ -89,18 +89,21 @@ struct ChatDetail: View {
         GeometryReader { area in
             let parent = model.selected
             let thread = parent.flatMap { model.sideParent == $0.id ? model.sideThreads[$0.id] : nil }
+            let child = thread == nil ? model.childPanel : nil
+            let panel = thread != nil || child != nil
             let wide = area.size.width >= 800
             let width = wide ? min(440, max(310, area.size.width * 0.36)) : min(area.size.width, 400)
             ZStack(alignment: .trailing) {
-                mainConversation.padding(.trailing, wide && thread != nil ? width : 0)
-                    .accessibilityHidden(!wide && thread != nil)
-                if let thread, let parent {
+                mainConversation.padding(.trailing, wide && panel ? width : 0)
+                    .accessibilityHidden(!wide && panel)
+                if panel, let parent {
                     if !wide {
-                        Color.black.opacity(0.12).onTapGesture { model.closeSideChat() }.accessibilityHidden(true)
+                        Color.black.opacity(0.12).onTapGesture { model.closeSideChat(); model.childPanel = nil }.accessibilityHidden(true)
                     }
-                    SideChatPane(parent: parent, thread: thread).frame(width: width).id(parent.id)
+                    if let thread { SideChatPane(parent: parent, thread: thread).frame(width: width).id(parent.id) }
+                    else if let child { SubagentPane(key: child, parent: parent.id).frame(width: width).id(child) }
                 }
-            }
+            }.animation(.easeOut(duration: 0.18), value: panel)
         }
     }
     @ViewBuilder private var mainConversation: some View {
@@ -108,14 +111,14 @@ struct ChatDetail: View {
             DirectAIChatView(store: model.directAI, chatID: id, windowControls: windowControls)
         } else if let selected = model.selected {
             GeometryReader { area in
-                let minimumChat: CGFloat = 520, minimumInspector = InspectorResizeHandle.minimum
+                let minimumChat: CGFloat = 560, minimumInspector = InspectorResizeHandle.minimum
                 let maximumInspector = area.size.width - minimumChat - 1
                 let sideBySide = maximumInspector >= minimumInspector
                 HStack(spacing: 0) {
-                    if !model.inspectorOpen || model.sideParent != nil || sideBySide { transcript(selected).historyNavigation(parent: selected.id, leading: headerLeading) }
-                    if model.inspectorOpen && model.sideParent == nil {
+                    if !model.inspectorOpen || model.sideParent != nil || model.childPanel != nil || sideBySide { transcript(selected).historyNavigation(parent: selected.id, leading: headerLeading) }
+                    if model.inspectorOpen && model.sideParent == nil && model.childPanel == nil {
                         if sideBySide { InspectorResizeHandle(width: $inspectorWidth, maximum: maximumInspector) }
-                        ConversationInspector(selected: selected, tab: $inspectorTab, leadingInset: !sideBySide && windowControls ? DS.trafficLightInset : 12) { model.inspectorOpen = false }
+                        ConversationInspector(selected: selected, tab: $inspectorTab, leadingInset: !sideBySide && windowControls ? DS.trafficLightInset - Floating.inset : 8) { model.inspectorOpen = false }
                             .environment(model).environment(model.chat)
                             .frame(width: sideBySide ? min(maximumInspector, max(minimumInspector, inspectorWidth)) : area.size.width)
                     }
@@ -126,58 +129,62 @@ struct ChatDetail: View {
             NewConversationView()
         }
     }
+    /// Floating title and action capsules over the transcript, which scrolls underneath (Telegram-style).
+    private func header(_ selected: AgentConversation) -> some View {
+        HStack(spacing: 6) {
+            // The collapse button lives in the sidebar's own title row; once the list is hidden it moves here.
+            if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
+            // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
+            HStack(spacing: 6) {
+                if !selected.project.isEmpty {
+                    Text(selected.project).font(.system(size: 14)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .leading).fixedSize(horizontal: true, vertical: false).layoutPriority(-1)
+                    Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
+                }
+                Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
+                Menu { ConversationMenu(item: selected).environment(model) } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
+                if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")).lineLimit(1) }
+            }.padding(.leading, 14).padding(.trailing, 4).frame(height: 36).glassCapsule().layoutPriority(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 2) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    AgentMark(provider: selected.provider, size: 14)
+                    Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")).lineLimit(1).fixedSize()
+                }.font(.system(size: 12)).foregroundStyle(DS.textMuted).padding(.horizontal, 8).frame(height: 26).background(Color.primary.opacity(0.04), in: Capsule())
+                AgentMark(provider: selected.provider, size: 16).frame(width: 26, height: 26)
+            }.help(model.agentName(selected.provider) + " · " + model.deviceName(selected.deviceId)).layoutPriority(-1)
+            if let issue = model.readSyncIssues[selected.id] {
+                HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
+            }
+            if model.connection != "已连接" {
+                HeaderIconButton(symbol: "arrow.clockwise", title: "重新连接当前对话") { model.action("select", ["key": selected.id, "force": true]) }
+            } else {
+                HeaderIconButton(symbol: "arrow.clockwise", title: "刷新会话状态") { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } }
+            }
+            SideChatButton()
+            HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                    ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat)
+                }
+            // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
+            if !model.inspectorOpen {
+                let pending = model.chat.changedFileCount
+                Button { withAnimation(.easeOut(duration: 0.18)) { model.inspectorOpen = true } } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sidebar.right").font(.system(size: 13))
+                        if pending > 0 { Text("\(pending)").font(.system(size: 11, weight: .medium)).monospacedDigit() }
+                    }.foregroundStyle(.secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
+                }.buttonStyle(QuietButtonStyle()).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
+                    .accessibilityLabel("打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
+            }
+            }.padding(.horizontal, 5).frame(height: 36).glassCapsule()
+        }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
+    }
     private func transcript(_ selected: AgentConversation) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                // The collapse button lives in the sidebar's own title row; once the list is hidden it moves here.
-                if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
-                // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
-                HStack(spacing: 6) {
-                    if !selected.project.isEmpty {
-                        Text(selected.project).font(.system(size: 14)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .leading).fixedSize(horizontal: true, vertical: false).layoutPriority(-1)
-                        Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
-                    }
-                    Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
-                    Menu { ConversationMenu(item: selected).environment(model) } label: {
-                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
-                    }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
-                    if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")).lineLimit(1) }
-                }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped().padding(.leading, windowControls ? 0 : 4)
-                Spacer(minLength: 8)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) {
-                        AgentMark(provider: selected.provider, size: 14)
-                        Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")).lineLimit(1).fixedSize()
-                    }.font(.system(size: 12)).foregroundStyle(DS.textMuted).padding(.horizontal, 8).frame(height: 26).background(Color.primary.opacity(0.04), in: Capsule())
-                    AgentMark(provider: selected.provider, size: 16).frame(width: 26, height: 26)
-                }.help(model.agentName(selected.provider) + " · " + model.deviceName(selected.deviceId)).layoutPriority(-1)
-                if let issue = model.readSyncIssues[selected.id] {
-                    HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
-                }
-                if model.connection != "已连接" {
-                    HeaderIconButton(symbol: "arrow.clockwise", title: "重新连接当前对话") { model.action("select", ["key": selected.id, "force": true]) }
-                } else {
-                    HeaderIconButton(symbol: "arrow.clockwise", title: "刷新会话状态") { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } }
-                }
-                SideChatButton()
-                HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .popover(isPresented: $showHistory, arrowEdge: .bottom) {
-                        ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat)
-                    }
-                // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
-                if !model.inspectorOpen {
-                    let pending = model.chat.changedFileCount
-                    Button { withAnimation(.easeOut(duration: 0.18)) { model.inspectorOpen = true } } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sidebar.right").font(.system(size: 13))
-                            if pending > 0 { Text("\(pending)").font(.system(size: 11, weight: .medium)).monospacedDigit() }
-                        }.foregroundStyle(.secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
-                    }.buttonStyle(QuietButtonStyle()).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
-                        .accessibilityLabel("打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
-                }
-            }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
-            Rectangle().fill(DS.hairline).frame(height: 0.5)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -213,13 +220,15 @@ struct ChatDetail: View {
                         ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environment(model) }
                         if model.running && model.interactions.isEmpty { ThinkingIndicator(provider: selected.provider) }
                         Color.clear.frame(height: 1).id("bottom")
-                    }.padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
+                    }.padding(.horizontal, 32).padding(.top, DS.headerHeight + 20).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
                         .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
                 }
                 // A fresh scroll view per conversation: reusing one kept the previous
                 // transcript's offset, which can land past the end of a shorter one (blank chat).
                 .id(selected.id)
                 .scrollIndicators(.hidden)
+                // Selected text highlights in the web's light blue, not the purple accent.
+                .tint(DS.textSelection)
                 .transcriptSelection(conversation: selected.id) { active in
                     if selectingText != active { selectingText = active }
                 }
@@ -229,7 +238,18 @@ struct ChatDetail: View {
                 // transcript oscillates while scrolled to the bottom. New output is followed
                 // explicitly below, at most once per frame.
                 .initialBottomAnchor()
-                .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 30).background(DS.panel, in: Circle()).overlay(Circle().strokeBorder(DS.hairline)).shadow(color: .black.opacity(0.10), radius: 6, y: 2) }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
+                .overlay(alignment: .top) {
+                    header(selected)
+                        .background(alignment: .top) { LinearGradient(colors: [Color.workspaceCanvas, Color.workspaceCanvas.opacity(0.85), Color.workspaceCanvas.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: DS.headerHeight + 16).allowsHitTesting(false) }
+                }
+                .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "chevron.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).frame(width: 38, height: 38).contentShape(Circle()).glassCapsule() }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
+                // Opening or closing a side panel rewraps every paragraph and changes the content height;
+                // a reader at the latest message stays there instead of drifting into older text.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { _ in
+                    guard followsBottom else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
+                }
                 .onChange(of: model.messages.last?.text) { _, _ in scheduleFollow(selected.id, proxy) }
                 .onChange(of: model.messages.count) { _, _ in scheduleFollow(selected.id, proxy) }
                 .onChange(of: model.running) { _, _ in scheduleFollow(selected.id, proxy) }
@@ -239,8 +259,22 @@ struct ChatDetail: View {
                                                    blocksChanged: trackBlocks, selectionChanged: { followTask?.cancel(); followTask = nil; selectingText = false; followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false; shownBlocks = Self.blockPage },
                                                    jump: { jump(to: $0, proxy) }, appear: { scheduleFollow(selected.id, proxy) }))
             }
-            ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
-        }.frame(maxWidth: .infinity).background(Color.workspaceCanvas)
+            // Text fades out into the composer instead of being cut at its edge.
+            LinearGradient(colors: [Color.workspaceCanvas.opacity(0), Color.workspaceCanvas], startPoint: .top, endPoint: .bottom)
+                .frame(height: 28).padding(.top, -28).allowsHitTesting(false)
+            if let reason = model.capabilities.readOnly {
+                Label(reason, systemImage: "eye").font(.system(size: 13)).foregroundStyle(DS.textMuted)
+                    .padding(.horizontal, 16).frame(height: 40).background(.regularMaterial, in: Capsule()).overlay(Capsule().strokeBorder(DS.hairline))
+                    .padding(.bottom, 18).padding(.top, 4)
+            } else {
+                ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
+            }
+        }.frame(maxWidth: .infinity)
+            // The transcript is a sheet of paper on the coloured backdrop: rounded, lifted, white.
+            .background(Color.workspaceCanvas, in: Floating.shape)
+            .clipShape(Floating.shape)
+            .shadow(color: .black.opacity(0.04), radius: 18, y: 6)
+            .padding(.vertical, Floating.inset).padding(.horizontal, 4)
     }
     private func scheduleFollow(_ key: String, _ proxy: ScrollViewProxy) {
         guard followsBottom, !selectingText, model.sideParent == nil, followTask == nil else { return }
@@ -367,16 +401,13 @@ struct MessageView: View, Equatable {
     }
     private var collapsible: Bool { item.text.prefix(601).count > 600 || item.text.filter { $0 == "\n" }.count > 9 }
     private func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string); copied = true }
-    /// Under a prompt, right-aligned: copy and edit, revealed on hover like Kimi Code.
-    /// Under a prompt, right-aligned like Kimi Code: copy and edit on hover, the send time always.
+    /// Under a prompt, right-aligned: edit, copy and the send time, revealed on hover.
     private func messageActions(user: Bool) -> some View {
         HStack(spacing: 0) {
-            Group {
-                actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) }
-                actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
-            }.opacity(hovering || copied ? 1 : 0)
+            actionButton("pencil", "再次编辑") { model.reuseMessage(item.text) }
+            actionButton(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制", action: copy)
             if let sent = item.startedAt { Text(ChatFormatting.stamp(sent)).font(.system(size: 12)).monospacedDigit().padding(.leading, 4).padding(.trailing, 5).help(sent.formatted(date: .complete, time: .standard)) }
-        }.foregroundStyle(DS.textFaint).padding(.trailing, -5)
+        }.foregroundStyle(DS.textFaint).padding(.trailing, -5).opacity(hovering || copied ? 1 : 0).animation(.easeOut(duration: 0.12), value: hovering)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
     private func actionButton(_ icon: String, _ title: String, action: @escaping () -> Void) -> some View {
@@ -415,7 +446,7 @@ struct MarkdownContent: View {
         var body: some View {
             switch part {
             case let .code(language, text, complete): CodeBlock(part: language + "\n" + text, complete: complete)
-            case let .prose(text): MarkdownProse(text: prose(text)).equatable()
+            case let .prose(text): SelectableProse(text: prose(text)).equatable()
             }
         }
         private func prose(_ part: String) -> String {
@@ -878,8 +909,8 @@ struct InspectorResizeHandle: View {
     let maximum: CGFloat
     @State private var start: CGFloat?
     var body: some View {
-        Rectangle().fill(DS.hairline).frame(width: 1)
-            .overlay { Color.clear.frame(width: 7).contentShape(Rectangle()).onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+        Color.clear.frame(width: 1)
+            .overlay { Color.clear.frame(width: 9).contentShape(Rectangle()).onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in let origin = start ?? min(width, maximum); start = origin; width = min(760, maximum, max(Self.minimum, origin - value.translation.width)) }
                     .onEnded { _ in start = nil }) }

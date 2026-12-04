@@ -33,7 +33,7 @@ const base = {
   uuid: () => nativeUUID(), request: (url: string, options: any) => { requestMeter.record(url); return native('http', { url, options }); },
   load: (provider: string) => native('load', { provider }), save: (provider: string, value: any) => native('save', { provider, value }),
 };
-const kimiIO: Runtime = { ...base, binary: (url, headers) => native('binaryHTTP', { url, headers }), load: () => base.load('kimi'), save: value => base.save('kimi', value), socket: (url, token) => socket(url, { Authorization: `Bearer ${token}` }) };
+const kimiIO: Runtime = { ...base, trace: (event, data) => { if (event === 'connection') { connectionDiagnostics.push({ ...data, at: Date.now() }); if (connectionDiagnostics.length > 80) connectionDiagnostics.shift(); } }, binary: (url, headers) => native('binaryHTTP', { url, headers }), load: () => base.load('kimi'), save: value => base.save('kimi', value), socket: (url, token) => socket(url, { Authorization: `Bearer ${token}` }) };
 const connectionDiagnostics: any[] = [];
 const codexIO: CodexIO = {
   ...base, load: () => base.load('codex'), save: value => base.save('codex', value), socket,
@@ -188,8 +188,11 @@ function publishChat() {
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');
-  if (d.status !== 'online') throw new Error('设备离线，请确认 Agent 正在运行');
+  if (d.status !== 'online' && !offlineReadable(s.provider)) throw new Error('设备离线，请确认 Agent 正在运行');
   return pool.open(key, clients[s.provider], d.remoteId, s.remoteId, s.cwd, force);
+}
+/** Claude Code and Qoder keep transcripts on this Mac, so they open read-only while the agent is off. */
+function offlineReadable(provider: ProviderID) { return provider === 'claude' || provider === 'qoder';
 }
 async function select(key: string, force = false) {
   chatProjection.reset();
@@ -205,7 +208,7 @@ async function select(key: string, force = false) {
         pool.hydrate(key, selectedCache.value); publishChat();
       }
     } else void native('conversationCacheTouch', { keys: [key] }).catch(() => {});
-    if (d.access === 'ready' && d.status === 'online') open(key, force);
+    if (d.access === 'ready' && (d.status === 'online' || offlineReadable(hub.session(key).provider))) open(key, force);
     if (selectedCache?.key === key) pool.hydrate(key, selectedCache.value);
     preferences.recentConversations = [key, ...(preferences.recentConversations || []).filter((id: string) => id !== key)].slice(0, 12);
     clearTimeout(recentTimer); recentTimer = setTimeout(() => { void native('preferencesSave', preferences).catch(() => {}); }, 1000);
@@ -503,6 +506,7 @@ async function command(method: string, p: any) {
       await native('preferencesSave', preferences); await settings(); return { path, deviceId: d.id };
     }
     case 'requestStats': return { perMinute: requestMeter.snapshot() };
+    case 'connectionDiagnostics': { const rows = connectionDiagnostics.slice(); if (p.clear) connectionDiagnostics.length = 0; return rows; }
     case 'connectionCheck': {
       const deadline = Date.now() + 25000;
       let snapshot = hub.snapshot(), d = snapshot.devices.find(d => d.provider === 'codex' && d.name === 'm1' && d.access === 'ready');

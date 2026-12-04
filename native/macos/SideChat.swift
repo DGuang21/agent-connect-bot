@@ -96,6 +96,7 @@ extension AppModel {
         }
         sideThreads[parent] = thread
         let opening = sideParent != parent
+        childPanel = nil
         sideParent = parent
         thread.focus += 1
         if opening { syncSideWatch() }
@@ -234,8 +235,7 @@ struct SideChatPane: View {
                     HeaderIconButton(symbol: "arrow.up.right.square", title: "打开完整侧边对话") { model.select(key) }
                 }
                 HeaderIconButton(symbol: "xmark", title: "关闭侧边聊天") { model.closeSideChat() }
-            }.padding(.horizontal, 14).frame(height: DS.headerHeight)
-            Divider()
+            }.padding(.leading, 16).padding(.trailing, 10).frame(height: 52)
             let items = rows
             ScrollViewReader { proxy in
                 ScrollView {
@@ -247,12 +247,13 @@ struct SideChatPane: View {
                             }.padding(.top, 8)
                         }
                         ForEach(items) { row in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(row.role == "user" ? "你" : model.agentName(sideProvider)).font(DS.Font.captionStrong).foregroundStyle(.secondary)
-                                if row.role == "user" { PromptText(text: row.text) }
-                                else {
+                            if row.role == "user" {
+                                HStack { Spacer(minLength: 36); PromptText(text: row.text).padding(.horizontal, 12).padding(.vertical, 9).background(DS.userBubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous)) }
+                            } else {
+                                VStack(alignment: .leading, spacing: 8) {
                                     MarkdownContent(text: row.text)
-                                    Button("引用到主对话", systemImage: "quote.bubble") { model.addExcerpt(row.text); model.closeSideChat() }.buttonStyle(.link).font(.caption)
+                                    Button { model.addExcerpt(row.text); model.closeSideChat() } label: { Label("引用到主对话", systemImage: "text.quote").font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 26) }
+                                        .buttonStyle(CapsuleHoverStyle()).foregroundStyle(DS.textMuted).background(Color.primary.opacity(0.04), in: Capsule())
                                 }
                             }
                         }
@@ -269,7 +270,6 @@ struct SideChatPane: View {
                         .background(ChatScrollSensor { follows = $0 })
                 }.initialBottomAnchor().onChange(of: items.last) { _, _ in if follows { proxy.scrollTo("side-bottom", anchor: .bottom) } }
             }
-            Divider()
             VStack(spacing: 8) {
                 ExcerptTray(excerpts: thread.excerpts) { item in thread.excerpts.removeAll { $0.id == item.id } }
                 TextField("在侧边追问…", text: $thread.draft, axis: .vertical).textFieldStyle(.plain).lineLimit(2...6).focused($focused)
@@ -281,9 +281,10 @@ struct SideChatPane: View {
                         .buttonStyle(.plain).foregroundStyle(Color.agentAccent).disabled(busy || thread.pending || thread.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil).accessibilityLabel("发送侧边消息")
                 }
-            }.padding(12).background(DS.composer, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(focused ? Color.agentAccent.opacity(0.4) : DS.hairline)).padding(12)
-        }.background(DS.panel).overlay(alignment: .leading) { Divider() }
+            }.padding(12).background(DS.composer, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(focused ? Color.agentAccent.opacity(0.35) : DS.strongLine, lineWidth: focused ? 1 : 0.5))
+                .shadow(color: .black.opacity(0.05), radius: 6, y: 2).padding(10)
+        }.floatingPanel()
             .onAppear { focused = true }.onChange(of: thread.focus) { _, _ in focused = true }
     }
 }

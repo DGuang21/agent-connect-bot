@@ -27,10 +27,9 @@ struct ConversationInspector: View {
                               symbol: { ["changes": "plusminus.circle", "terminal": "apple.terminal", "artifacts": "doc.richtext", "dispatch": "point.3.connected.trianglepath.dotted"][$0.rawValue]! },
                               badge: { $0 == .terminal ? 0 : badge($0) }, live: { $0 == .terminal && badge($0) > 0 })
                 Spacer(minLength: 0)
-                HeaderIconButton(symbol: "sidebar.trailing", title: "关闭检查器", action: close).fixedSize()
+                HeaderIconButton(symbol: "xmark", title: "关闭检查器 ⌥⌘I", action: close).fixedSize()
                     .keyboardShortcut("i", modifiers: [.command, .option])
-            }.padding(.leading, leadingInset).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
-            Divider().opacity(0.6)
+            }.padding(.leading, leadingInset).padding(.trailing, 8).frame(height: DS.headerHeight - Floating.inset * 2 + 8).windowDragArea()
             Group {
                 switch tab {
                 case .changes: ChangesPanel()
@@ -40,7 +39,7 @@ struct ConversationInspector: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(DS.panel)
+        .floatingPanel()
         .onChange(of: tabs) { _, value in if !value.contains(tab) { tab = .changes } }
     }
     private var artifacts: some View {
@@ -108,10 +107,16 @@ private struct HistoryNavigation: ViewModifier {
     }
 }
 
-private extension ChatMessage {
+extension ChatMessage {
     var childType: String { name.isEmpty || name == "子 Agent" || name == "Agent" ? "子 Agent" : "子 Agent · " + name }
-    var childTitle: String { agentDescription.isEmpty ? childType : agentDescription }
-    var childDetail: String { agentDescription.isEmpty ? activitySummary : childType }
+    /// Hosts that send the task as JSON (`{"description", "prompt", "model"}`) carry the title in it.
+    private var childArguments: [String: Any] { (input.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:] }
+    var childDescription: String { agentDescription.isEmpty ? (childArguments["description"] as? String ?? "") : agentDescription }
+    /// The task the main Agent gave, as text.
+    var childPrompt: String { childArguments["prompt"] as? String ?? (childArguments.isEmpty ? input : "") }
+    var childModel: String { childArguments["model"] as? String ?? "" }
+    var childTitle: String { childDescription.isEmpty ? childType : childDescription }
+    var childDetail: String { childDescription.isEmpty ? activitySummary : childType }
     var childStatus: String {
         switch agentStatus {
         case "running": "运行中"
@@ -124,12 +129,122 @@ private extension ChatMessage {
     }
 }
 
+/// A sub-agent in the transcript: one line like a tool step, opening the sub-agent panel.
 struct SubagentRecord: View {
-    @Environment(\.openHistory) private var open
+    @Environment(AppModel.self) private var model
+    let item: ChatMessage
+    @State private var hovering = false
+    var body: some View {
+        Button { model.openChild(item.historyKey) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "person.2").font(.system(size: 12)).foregroundStyle(DS.textFaint).frame(width: 18)
+                Text(item.childLine).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.tail)
+                SubagentStatus(item: item)
+                Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(DS.textFaint)
+                Spacer(minLength: 0)
+            }.font(.system(size: 13)).padding(.vertical, 3).contentShape(Rectangle())
+                .opacity(hovering ? 1 : 0.92)
+        }.buttonStyle(.plain).onHover { hovering = $0 }.help("在右侧查看子 Agent 的进度")
+            .accessibilityIdentifier("history-child-row")
+    }
+}
+
+/// 运行中 with a spinner, otherwise the final state in quiet text.
+struct SubagentStatus: View {
     let item: ChatMessage
     var body: some View {
-        HistoryRow(title: item.childTitle, detail: item.childDetail, symbol: "person.2", status: item.childStatus) { open(item.historyKey) }
-            .accessibilityIdentifier("history-child-row")
+        if item.running || item.agentStatus == "running" {
+            HStack(spacing: 4) { RunningRing(size: 10); Text("运行中") }.font(.system(size: 12)).foregroundStyle(Color.agentAccent).fixedSize()
+        } else if !item.childStatus.isEmpty {
+            Text(item.childStatus).font(.system(size: 12)).foregroundStyle(["失败", "已停止"].contains(item.childStatus) ? Color.orange : DS.textFaint).fixedSize()
+        }
+    }
+}
+
+extension AppModel {
+    /// Opens a sub-agent beside the conversation; the side chat gives way, the transcript stays.
+    func openChild(_ key: String) { if sideParent != nil { closeSideChat() }; childPanel = key }
+}
+
+/// The sub-agent panel on the right: who it is and how it is doing, a one-line summary,
+/// then its steps and result. Refreshes while the sub-agent runs.
+struct SubagentPane: View {
+    @Environment(AppModel.self) private var model
+    let key: String
+    let parent: String
+    var body: some View {
+        let item = model.childHistoryItems.first { $0.historyKey == key }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill").font(.system(size: 12)).foregroundStyle(Color.agentAccent)
+                    .frame(width: 26, height: 26).background(Color.agentAccent.opacity(0.1), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item?.childTitle ?? "子 Agent").font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(item.map { $0.childModel.isEmpty ? $0.childType : $0.childModel } ?? "子 Agent").font(.system(size: 11.5)).foregroundStyle(DS.textFaint).lineLimit(1)
+                        if let item { SubagentStatus(item: item) }
+                    }
+                }
+                Spacer(minLength: 4)
+                HeaderIconButton(symbol: "xmark", title: "关闭子 Agent") { model.childPanel = nil }
+            }.padding(.leading, 14).padding(.trailing, 10).frame(height: 56)
+            if let item, case let summary = item.childSummary, !summary.isEmpty {
+                Text(summary).font(.system(size: 12.5)).foregroundStyle(DS.textMuted).lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14).padding(.bottom, 6).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ChildHistoryDetail(key: key, parent: parent, leading: 12, embedded: true) { model.childPanel = nil }
+        }.floatingPanel()
+    }
+}
+
+/// Every sub-agent of the conversation, from the 子 Agent pill above the composer.
+struct SubagentList: View {
+    @Environment(AppModel.self) private var model
+    let dismiss: () -> Void
+    var body: some View {
+        let children = model.childHistoryItems
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("子 Agent").font(.system(size: 13, weight: .semibold))
+                Text("\(children.count)").font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint)
+                Spacer()
+            }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(children, id: \.historyKey) { item in
+                        Button { dismiss(); model.openChild(item.historyKey) } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.childTitle).font(.system(size: 13, weight: .medium)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    SubagentStatus(item: item)
+                                }
+                                if !item.childSummary.isEmpty { Text(item.childSummary).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(2) }
+                            }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }.buttonStyle(QuietButtonStyle())
+                    }
+                }.padding(.horizontal, 4).padding(.bottom, 6)
+            }.frame(maxHeight: 360)
+        }.frame(width: 340)
+    }
+}
+
+extension ChatMessage {
+    /// 子 Agent · description, or the type alone when the host gave no description.
+    var childLine: String { childDescription.isEmpty ? childType : "子 Agent · " + childDescription }
+    /// The sub-agent's result without the host's bookkeeping header (Kimi prefixes
+    /// `agent_id:`, `actual_subagent_type:`, `status:`, `stop_reason:` lines and a `[summary]` tag).
+    var childResult: String {
+        var lines = output.components(separatedBy: "\n")
+        while let first = lines.first, first.trimmingCharacters(in: .whitespaces).isEmpty || first.range(of: "^\\s*([a-z_]+:\\s*\\S.*|\\[[a-z_ ]+\\])\\s*$", options: .regularExpression) != nil { lines.removeFirst() }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// One line on what the sub-agent is doing or produced: its latest step, else its result.
+    var childSummary: String {
+        let source = output.isEmpty ? (agentSteps.last.map { $0.text.isEmpty ? $0.title : $0.text } ?? agentActivity) : childResult
+        // Skip host bookkeeping lines such as "agent_id: agent-39".
+        let line = source.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && $0.range(of: "^[a-z_]+:\\s*\\S+$", options: .regularExpression) == nil }
+        return String(line?.trimmingCharacters(in: CharacterSet(charactersIn: "#*- ")).prefix(160) ?? "")
     }
 }
 
@@ -184,6 +299,8 @@ private struct ChildHistoryDetail: View {
     let key: String
     let parent: String
     let leading: CGFloat
+    /// Inside the sub-agent panel the panel owns the title row.
+    var embedded = false
     let back: () -> Void
     @State private var fileLines: [HistoryLine] = []
     @State private var reading = false
@@ -194,21 +311,23 @@ private struct ChildHistoryDetail: View {
     var body: some View {
         let item = child
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                HeaderIconButton(symbol: "chevron.left", title: "返回聊天记录", action: back)
-                    .accessibilityIdentifier("history-back")
-                Text(item?.childTitle ?? "子 Agent").font(.headline).lineLimit(1)
-                Spacer(minLength: 4)
-            }.padding(.leading, leading).padding(.trailing, 12).frame(height: DS.headerHeight)
-            Divider()
+            if !embedded {
+                HStack(spacing: 8) {
+                    HeaderIconButton(symbol: "chevron.left", title: "返回聊天记录", action: back)
+                        .accessibilityIdentifier("history-back")
+                    Text(item?.childTitle ?? "子 Agent").font(.headline).lineLimit(1)
+                    Spacer(minLength: 4)
+                }.padding(.leading, leading).padding(.trailing, 12).frame(height: DS.headerHeight)
+                Divider()
+            }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     if !fileLines.isEmpty {
                         ForEach(fileLines) { HistoryLineView(line: $0) }
                     } else if let item {
-                        if !item.input.isEmpty { HistoryLineView(line: .init(id: "prompt", role: "user", title: "主 Agent", text: item.input)) }
+                        if !item.childPrompt.isEmpty { HistoryLineView(line: .init(id: "prompt", role: "user", title: "主 Agent", text: item.childPrompt)) }
                         ForEach(item.agentSteps) { HistoryLineView(line: $0) }
-                        if !item.output.isEmpty { HistoryLineView(line: .init(id: "result", role: "result", title: "调用结果", text: item.output)) }
+                        if !item.childResult.isEmpty { HistoryLineView(line: .init(id: "result", role: "result", title: "调用结果", text: item.childResult)) }
                         if !reading && item.agentSteps.isEmpty && item.output.isEmpty { Text("当前会话尚未收到子 Agent 的消息").font(.callout).foregroundStyle(.secondary) }
                     } else if !reading { Text("没有找到这条子对话的记录").foregroundStyle(.secondary) }
                     if reading { ProgressView().controlSize(.small) }
@@ -216,7 +335,7 @@ private struct ChildHistoryDetail: View {
                 }.padding(16).frame(maxWidth: DS.readingWidth, alignment: .leading).frame(maxWidth: .infinity)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DS.panel).accessibilityIdentifier("history-child-detail")
+        .background(embedded ? Color.clear : DS.panel).accessibilityIdentifier("history-child-detail")
         .task(id: key) { await readChild() }
     }
     private func readChild() async {
@@ -247,23 +366,41 @@ private struct ChildHistoryDetail: View {
 
 private struct HistoryLineView: View {
     let line: HistoryLine
+    @State private var open = false
     var body: some View {
         if line.role == "tool" {
-            DisclosureGroup(line.title) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !line.input.isEmpty { Text(line.input).font(.system(.caption, design: .monospaced)).textSelection(.enabled) }
-                    if !line.text.isEmpty { Text(line.text).textSelection(.enabled) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.callout).accessibilityIdentifier("history-tool")
-        } else {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(line.role == "user" ? (line.title == "主 Agent" ? "主 Agent" : "提问") : line.role == "result" ? "调用结果" : "子 Agent")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                if line.role == "user" { Text(InlineMarkdownCache.render(line.text, markdown: false)).textSelection(.enabled) }
-                else { MarkdownContent(text: line.text) }
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(line.role == "user" ? DS.userBubble : .clear, in: RoundedRectangle(cornerRadius: 10))
+            // A tool step reads like the main transcript: one quiet line that opens into its detail.
+            VStack(alignment: .leading, spacing: 4) {
+                Button { withAnimation(.easeOut(duration: 0.14)) { open.toggle() } } label: {
+                    HStack(spacing: 6) {
+                        Text(line.title).lineLimit(1)
+                        if !line.input.isEmpty && !open { Text(line.input.split(separator: "\n").first.map(String.init) ?? "").foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.tail) }
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0))
+                        Spacer(minLength: 0)
+                    }.font(.system(size: 12.5)).foregroundStyle(DS.textMuted).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if open {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !line.input.isEmpty { Text(line.input).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled) }
+                        if !line.text.isEmpty { Text(line.text).font(.system(size: 12)).foregroundStyle(DS.textMuted).lineLimit(30).textSelection(.enabled) }
+                    }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(DS.hairline))
+                }
+            }.accessibilityIdentifier("history-tool")
+        } else if line.role == "user" {
+            // The task the main Agent gave: a quoted block, folded to a few lines.
+            VStack(alignment: .leading, spacing: 6) {
+                Text(line.title == "主 Agent" ? "任务" : "提问").font(.system(size: 11.5, weight: .medium)).foregroundStyle(DS.textFaint)
+                Text(InlineMarkdownCache.render(line.text, markdown: false)).font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.78))
+                    .lineLimit(open ? nil : 5).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if line.text.count > 280 { Button(open ? "收起" : "展开全部") { withAnimation(.easeOut(duration: 0.14)) { open.toggle() } }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Color.agentAccent) }
+            }.padding(.leading, 10).overlay(alignment: .leading) { Capsule().fill(Color.primary.opacity(0.12)).frame(width: 2.5) }
                 .accessibilityIdentifier("history-message")
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                if line.role == "result" { Text("结果").font(.system(size: 11.5, weight: .medium)).foregroundStyle(DS.textFaint) }
+                MarkdownContent(text: line.text)
+            }.frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("history-message")
         }
     }
 }

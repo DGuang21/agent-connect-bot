@@ -14,27 +14,37 @@ extension DispatchRequestView {
     }
 }
 
-/// The requests an Agent wrote at the end of a reply, in place of the raw JSON block.
+/// The requests an Agent wrote at the end of a reply, in place of the raw JSON block:
+/// one quiet line like a tool summary ("请求 Agent Connect · 查看项目 ›"), opening into the list.
 struct DispatchRequestsRow: View {
     let requests: [DispatchRequestView]
+    @State private var expanded = false
+    @State private var hovering = false
+    private var summary: String {
+        let titles = requests.map(\.title).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return "请求 Agent Connect · " + titles.prefix(3).joined(separator: "、") + (requests.count > 1 ? " · \(requests.count) 项" : "")
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.agentAccent)
-                Text("请求 Agent Connect").font(.system(size: 12, weight: .medium)).foregroundStyle(DS.textMuted)
-            }.padding(.horizontal, 12).frame(height: 30)
-            Rectangle().fill(DS.hairline).frame(height: 0.5)
-            ForEach(Array(requests.enumerated()), id: \.offset) { _, request in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Image(systemName: request.symbol).font(.system(size: 12)).foregroundStyle(DS.textFaint).frame(width: 16)
-                    Text(request.title).font(.system(size: 13)).foregroundStyle(Color.primary.opacity(0.85)).fixedSize()
-                    if !request.detail.isEmpty { Text(request.detail).font(.system(size: 12.5)).foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.tail) }
+        VStack(alignment: .leading, spacing: 2) {
+            Button { withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text(summary).lineLimit(1).truncationMode(.tail)
+                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).rotationEffect(.degrees(expanded ? 90 : 0))
                     Spacer(minLength: 0)
-                }.padding(.horizontal, 12).padding(.vertical, 8)
+                }.font(.system(size: 13)).foregroundStyle(hovering ? Color.primary.opacity(0.8) : DS.textMuted).padding(.vertical, 3).contentShape(Rectangle())
+            }.buttonStyle(.plain).onHover { hovering = $0 }.accessibilityLabel((expanded ? "收起" : "展开") + "调度请求")
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(requests.enumerated()), id: \.offset) { _, request in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: request.symbol).font(.system(size: 11)).foregroundStyle(DS.textFaint).frame(width: 14)
+                            Text(request.title).font(.system(size: 12.5)).foregroundStyle(Color.primary.opacity(0.8)).fixedSize()
+                            if !request.detail.isEmpty { Text(request.detail).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.tail) }
+                        }
+                    }
+                }.padding(.leading, 2).padding(.vertical, 4).transition(.opacity)
             }
-        }
-        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(DS.strongLine, lineWidth: 0.5))
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -42,21 +52,20 @@ struct DispatchRequestsRow: View {
 struct DispatchResultRow: View {
     let result: DispatchResultView
     @State private var expanded = false
+    @State private var hovering = false
     private var summary: String {
         if result.count == 0 { return "Agent Connect 已回复" }
         return result.failed == 0 ? "Agent Connect 返回了 \(result.count) 项结果" : "Agent Connect 返回了 \(result.count) 项结果，\(result.failed) 项未完成"
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Button { withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: result.failed == 0 ? "arrow.turn.down.left" : "exclamationmark.circle").font(.system(size: 12.5))
-                        .foregroundStyle(result.failed == 0 ? DS.textFaint : Color.orange).frame(width: 20, height: 20)
-                    Text(summary).lineLimit(1).foregroundStyle(DS.textMuted)
+                HStack(spacing: 6) {
+                    Text(summary).lineLimit(1).foregroundStyle(result.failed == 0 ? (hovering ? Color.primary.opacity(0.8) : DS.textMuted) : Color.orange)
                     if !result.notes.isEmpty { Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(DS.textFaint).rotationEffect(.degrees(expanded ? 90 : 0)) }
                     Spacer(minLength: 0)
-                }.font(.system(size: 13)).contentShape(Rectangle())
-            }.buttonStyle(.plain).disabled(result.notes.isEmpty)
+                }.font(.system(size: 13)).padding(.vertical, 3).contentShape(Rectangle())
+            }.buttonStyle(.plain).onHover { hovering = $0 }.disabled(result.notes.isEmpty)
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(result.notes.enumerated()), id: \.offset) { _, note in
@@ -66,7 +75,7 @@ struct DispatchResultRow: View {
                             if !note.error.isEmpty { Text(note.error).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(2) }
                         }
                     }
-                }.padding(.leading, 28).padding(.bottom, 4).transition(.opacity)
+                }.padding(.leading, 2).padding(.vertical, 4).transition(.opacity)
             }
         }
     }

@@ -27,7 +27,7 @@ func modelGroupTitle(_ group: String) -> String {
     return ["kimi-code": "Kimi Code", "openai": "OpenAI", "anthropic": "Anthropic"][id] ?? id
 }
 struct AgentCapabilities: Codable, Equatable {
-    var permissions: [AgentOption]?; var images = false; var files = false; var skills: [AgentSkill] = []; var modes: [AgentOption] = []; var models: [AgentOption] = []; var goal = false; var plan = false; var review: Bool?; var steer: Bool?; var rollback: Bool?; var workspaceDiff: Bool?; var note: String?
+    var permissions: [AgentOption]?; var images = false; var files = false; var skills: [AgentSkill] = []; var modes: [AgentOption] = []; var models: [AgentOption] = []; var goal = false; var plan = false; var review: Bool?; var steer: Bool?; var rollback: Bool?; var workspaceDiff: Bool?; var note: String?; var readOnly: String?
 }
 struct LocalAgent: Codable, Identifiable {
     let id: String; let path: String; let installed: Bool; let enabled: Bool

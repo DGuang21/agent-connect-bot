@@ -30,7 +30,7 @@ struct ComposerView: View {
     @State private var focusToken = 0
     @FocusState private var paletteFocused: Bool
     private var permissions: [AgentOption] { model.capabilities.permissions ?? [] }
-    private var canSend: Bool { !model.running && !model.sending && (!model.currentExcerpts.isEmpty || !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && model.connection == "已连接" }
+    private var canSend: Bool { !model.running && !model.sending && (!model.currentExcerpts.isEmpty || !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && model.connection == "已连接" && model.capabilities.readOnly == nil }
     private var slash: String? { dismissedSlash == model.draft ? nil : SlashInput.query(model.draft) }
     private var panel: String? { palette ?? (slash != nil && editorFocused ? "commands" : nil) }
     private var filter: String { palette == nil ? slash ?? "" : query }
@@ -102,15 +102,11 @@ struct ComposerView: View {
                     NativeMessageEditor(text: $draftStore.text, height: $editorHeight, focused: $editorFocused, onSend: submit, onKey: key, focusToken: focusToken)
                         .frame(height: editorHeight).accessibilityLabel("消息")
                 }.padding(.horizontal, 4)
-                HStack(spacing: 6) {
-                    addMenu
-                    if let conversation = model.selected, conversation.provider != "assistant" { ComposerAgentButton(conversation: conversation) }
-                    permissionChip
-                    modeChips
-                    Spacer(minLength: 8)
-                    ContextIndicator(usage: model.contextUsage, working: model.running).fixedSize()
-                    modelControls
-                    sendButton
+                // A narrow composer (inspector or side panel open) drops the Agent and permission
+                // labels to their icons instead of pushing the columns past the window.
+                ViewThatFits(in: .horizontal) {
+                    controls(compact: false)
+                    controls(compact: true)
                 }
             }.padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 10)
                 // Kimi Code composer: white card, hairline border that darkens on focus, soft drop shadow.
@@ -130,8 +126,20 @@ struct ComposerView: View {
             .onChange(of: query) { _, _ in selection = 0 }
             .onChange(of: model.selectedID) { _, _ in palette = nil; dismissedSlash = nil; recall.reset() }
     }
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            addMenu
+            if let conversation = model.selected, conversation.provider != "assistant" { ComposerAgentButton(conversation: conversation, compact: compact) }
+            permissionChip(compact: compact)
+            modeChips
+            Spacer(minLength: 8)
+            ContextIndicator(usage: model.contextUsage, working: model.running).fixedSize()
+            modelControls
+            sendButton
+        }
+    }
     /// The current permission, red when it lets the Agent act without asking.
-    @ViewBuilder private var permissionChip: some View {
+    @ViewBuilder private func permissionChip(compact: Bool) -> some View {
         @Bindable var model = model
         if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
             let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access", "full-access"].contains(activePermission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
@@ -151,7 +159,7 @@ struct ComposerView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: risky ? "exclamationmark.shield" : "shield").font(.system(size: 12))
-                    Text(permissionLabel).font(.system(size: 12.5, weight: risky ? .medium : .regular)).lineLimit(1)
+                    if !compact { Text(permissionLabel).font(.system(size: 12.5, weight: risky ? .medium : .regular)).lineLimit(1) }
                 }.foregroundStyle(risky ? Color(red: 0.84, green: 0.18, blue: 0.16) : DS.textMuted).padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("执行权限 · 从下一条消息生效").accessibilityLabel("执行权限")
         }

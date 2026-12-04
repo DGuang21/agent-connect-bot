@@ -51,6 +51,38 @@ test('Claude stream snapshots preserve running state and never auto-approve tool
   assert.equal(entry.conversation.turns.some(t => t.status === 'running'), false); pool.closeAll(); client.suspend();
 });
 
+test('A local Claude or Qoder conversation opens read-only from its transcript while the CLI is turned off', async () => {
+  const { ClaudeClient } = await import('../src/core/claude'); let starts = 0;
+  const history = [{ type: 'user', uuid: 'u', message: { content: 'hello' } }, { type: 'assistant', uuid: 'a', message: { content: [{ type: 'text', text: 'hi' }] } }];
+  const client = new ClaudeClient({ label: 'Qoder', available: async () => false, uuid: () => 'x', sessions: async () => [{ id: 's', title: 't', updated_at: '' }], history: async () => history, process: async () => { starts++; throw new Error('unreachable'); } });
+  await client.sessions('localhost');
+  const pool = new ConversationPool(() => {}), entry = pool.open('s', client, 'localhost', 's', '/tmp');
+  await pool.ready(entry);
+  assert.equal(starts, 0);
+  assert.equal(entry.conversation.turns.length, 2);
+  assert.match(entry.capabilities.readOnly || '', /已在设置中关闭/);
+  pool.closeAll();
+});
+
+test('A Codex thread another window is writing still shows its history, read-only, without host backoff', async () => {
+  const { CodexClient } = await import('../src/core/codex');
+  const stream: any = { isClosed: false, close() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string) => {
+    if (method === 'thread/resume') throw new Error('thread t already has an active writer');
+    if (method === 'thread/turns/list') return { data: [{ id: 'turn', status: 'completed', items: [{ type: 'agentMessage', id: 'm', text: 'earlier reply' }] }], nextCursor: null };
+    if (method === 'model/list') return { data: [] };
+    return {};
+  } };
+  const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  const pool = new ConversationPool(() => {}), entry = pool.open('t', client, 'localhost', 't', '/tmp');
+  await pool.ready(entry, 5000);
+  assert.equal(entry.status, '已连接');
+  assert.equal(entry.conversation.turns.length, 1);
+  assert.match(entry.capabilities.readOnly || '', /另一个 Codex 窗口/);
+  const second = pool.open('u', client, 'localhost', 'u', '/tmp');
+  await pool.ready(second, 5000);
+  pool.closeAll(); client.suspend();
+});
+
 test('Codex routes images, skills, goal and plan through their native protocol fields', async () => {
   const { CodexClient } = await import('../src/core/codex'); const calls: any[] = [];
   const stream: any = { isClosed: false, close() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string, params: any) => { calls.push({ method, params }); if (method === 'model/list') return { data: [{ model: 'test-model', isDefault: true }] }; return {}; } };

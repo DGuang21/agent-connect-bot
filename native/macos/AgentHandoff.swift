@@ -64,6 +64,8 @@ extension AppModel {
 struct ComposerAgentButton: View {
     @Environment(AppModel.self) private var model
     let conversation: AgentConversation
+    /// Mark only, for a narrow composer.
+    var compact = false
     @State private var hovering = false
     var body: some View {
         let blocked = model.handoffBlocked(conversation)
@@ -71,7 +73,7 @@ struct ComposerAgentButton: View {
             HStack(spacing: 6) {
                 if model.handoffBusy { ProgressView().controlSize(.mini).frame(width: 15, height: 15) }
                 else { AgentMark(provider: conversation.provider, size: 15) }
-                Text(model.agentName(conversation.provider)).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                if !compact { Text(model.agentName(conversation.provider)).font(.system(size: 12.5, weight: .medium)).lineLimit(1).fixedSize() }
                 Image(systemName: "arrow.left.arrow.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(DS.textFaint)
                     .opacity(hovering && blocked == nil ? 1 : 0.0).frame(width: hovering && blocked == nil ? nil : 0)
             }.foregroundStyle(Color.primary.opacity(blocked == nil ? 0.82 : 0.45)).padding(.horizontal, 9).frame(height: 28)

@@ -13,6 +13,12 @@ struct NativePane {
     }
 }
 
+/// A split view whose dividers stay draggable but are not drawn.
+final class HairlessSplitView: NSSplitView {
+    override var dividerColor: NSColor { .clear }
+    override func drawDivider(in rect: NSRect) {}
+}
+
 // Own the pane hosting views so titlebar space is reserved only by the sidebar,
 // not added again to every SwiftUI HSplitView column. One controller serves
 // every layout, so switching layouts never flashes an empty window.
@@ -29,11 +35,14 @@ struct NativeColumns: NSViewControllerRepresentable {
         /// chat, list and sidebar that stay on screen.
         private var retained: [String: (host: NSHostingView<AnyView>, item: NSSplitViewItem)] = [:]
         override func loadView() {
+            // With the floating glass sidebar the gap between panes is the separation;
+            // the split view keeps its draggable dividers but draws no line.
+            if Color.liquidGlass { splitView = HairlessSplitView() }
             super.loadView()
             splitView.isVertical = true
             splitView.dividerStyle = .thin
             splitView.wantsLayer = true
-            splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor
+            splitView.layer?.backgroundColor = Color.liquidGlass ? NSColor.clear.cgColor : NSColor(Color.workspaceCanvas).cgColor
         }
         private var appearanceName: NSAppearance.Name?
         override func viewDidLayout() {
@@ -42,7 +51,7 @@ struct NativeColumns: NSViewControllerRepresentable {
             let name = splitView.effectiveAppearance.name
             guard name != appearanceName else { return }
             appearanceName = name
-            splitView.effectiveAppearance.performAsCurrentDrawingAppearance { splitView.layer?.backgroundColor = NSColor(Color.workspaceCanvas).cgColor }
+            splitView.effectiveAppearance.performAsCurrentDrawingAppearance { splitView.layer?.backgroundColor = Color.liquidGlass ? NSColor.clear.cgColor : NSColor(Color.workspaceCanvas).cgColor }
         }
         /// Items sliding shut; they leave the split view when the animation ends.
         private var collapsing: Set<ObjectIdentifier> = []

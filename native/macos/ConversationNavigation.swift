@@ -64,15 +64,16 @@ struct SidebarSearchButton: View {
             if compact {
                 RailGlyph(symbol: "magnifyingglass", selected: !model.search.isEmpty, badge: model.search.isEmpty ? nil : Color.agentAccent)
             } else {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 14)).frame(width: 18)
-                    Text(model.search.isEmpty ? "搜索" : model.search).font(.system(size: 13.5)).lineLimit(1)
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13))
+                    Text(model.search.isEmpty ? "搜索对话" : model.search).font(.system(size: 13)).lineLimit(1)
                     Spacer(minLength: 0)
                     Text("⌘F").font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.3))
-                }.foregroundStyle(model.search.isEmpty ? Color.primary.opacity(0.85) : Color.agentAccent)
-                    .padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
+                }.foregroundStyle(model.search.isEmpty ? DS.textMuted : Color.agentAccent)
+                    .padding(.horizontal, 13).frame(height: 34)
+                    .contentShape(Capsule()).glassCapsule()
             }
-        }.buttonStyle(QuietButtonStyle(selected: !compact && !model.search.isEmpty))
+        }.buttonStyle(QuietButtonStyle(bare: !compact))
             .help(model.search.isEmpty ? "搜索对话 ⌘F" : "搜索：" + model.search).accessibilityLabel("搜索对话 ⌘F")
             .popover(isPresented: $presented, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 12) {

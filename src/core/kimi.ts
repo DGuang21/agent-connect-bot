@@ -19,6 +19,7 @@ export type Runtime = {
   request(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; text: string; retryAfter?: string }>;
   socket(url: string, token: string): Socket;
   load(): Promise<Tokens | null>; save(tokens: Tokens | null): Promise<void>; uuid(): string;
+  trace?(event: string, data: Record<string, string | number | boolean>): void;
 };
 /** Kimi Code Server `/api/v1/models` items, keeping the provider and reasoning levels the host advertises. */
 export function kimiModels(items: any[]): ModelOption[] {
@@ -431,13 +432,13 @@ export class KimiClient {
         const token = await this.token(refresh); if (stopped) return;
         if (refresh) unopened = 0;
         const ws = socket = this.io.socket(REMOTE.replace('https:', 'wss:') + this.path(device, '/api/v1/ws'), token);
-        let lastFrame = Date.now(), lastSent = Date.now(), opened = false, closed = false, healthy = false;
+        let lastFrame = Date.now(), lastSent = Date.now(), opened = false, closed = false, healthy = false; const born = Date.now();
         let subscribeId = '', subscribeRetries = 0, subscribeTimer: ReturnType<typeof setTimeout> | undefined;
         // The host pings every 10 s and drops clients that send nothing for 20 s;
         // a client that hears nothing for 25 s should reconnect. Answer pings and
         // send a pong at least every 10 s ourselves.
         const watchdog = setInterval(() => {
-          if (Date.now() - lastFrame > 25000) { drop(); return; }
+          if (Date.now() - lastFrame > 25000) { this.io.trace?.('connection', { provider: 'kimi', device, phase: 'watchdog', silent: Date.now() - lastFrame }); drop(); return; }
           if (opened && Date.now() - lastSent >= 10000) transmit('{"type":"pong"}');
         }, 5000);
         const cleanup = () => { clearInterval(watchdog); clearTimeout(subscribeTimer); };
@@ -447,6 +448,7 @@ export class KimiClient {
           if (closed) return; closed = true; cleanup();
           if (socket === ws) socket = undefined;
           unopened = opened ? 0 : unopened + 1;
+          this.io.trace?.('connection', { provider: 'kimi', device, phase: opened ? 'closed' : 'refused', lived: Date.now() - born, silent: Date.now() - lastFrame, healthy });
           if (stopped) return;
           onStatus('连接中断，自动重连');
           later(new Error('Kimi 连接中断'));

@@ -42,10 +42,26 @@ struct ComposerStatusPills: View {
     @Environment(AppModel.self) var model
     @Environment(ConversationState.self) private var chat
     @State private var showPlan = false
+    @State private var showChildren = false
     private var completed: Int { model.planSteps.filter { $0.status == "completed" }.count }
     var body: some View {
-        if !model.planSteps.isEmpty || !model.goalSummary.isEmpty {
+        let children = model.childHistoryItems
+        if !model.planSteps.isEmpty || !model.goalSummary.isEmpty || !children.isEmpty {
             HStack(spacing: 6) {
+                if !children.isEmpty {
+                    let running = children.filter { $0.running || $0.agentStatus == "running" }.count
+                    Button { if children.count == 1 { model.openChild(children[0].historyKey) } else { showChildren.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            if running > 0 { RunningRing(size: 11) } else { Image(systemName: "person.2").font(.system(size: 12)) }
+                            Text("子 Agent").font(.system(size: 12.5))
+                            Text(running > 0 ? "\(running)/\(children.count)" : "\(children.count)").font(.system(size: 12.5)).monospacedDigit().foregroundStyle(DS.textFaint)
+                        }.foregroundStyle(Color.primary.opacity(0.75)).padding(.horizontal, 10).frame(height: 28)
+                            .background(DS.composer, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.hairline))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(running > 0 ? "\(running) 个子 Agent 正在运行" : "查看子 Agent")
+                        .popover(isPresented: $showChildren, arrowEdge: .top) { SubagentList { showChildren = false }.environment(model) }
+                }
                 if !model.planSteps.isEmpty {
                     pill(symbol: "checklist", title: completed == model.planSteps.count ? "计划已完成" : "当前进度", detail: "\(completed)/\(model.planSteps.count)") { showPlan.toggle() }
                         .popover(isPresented: $showPlan, arrowEdge: .top) { TaskProgressView(alwaysExpanded: true).environment(model).environment(chat).frame(width: 360).padding(6) }

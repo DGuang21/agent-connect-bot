@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // A fixed navigation rail leaves the two resizable panes to conversations and
 // content. Every control shares one square so brand marks and symbols align.
@@ -48,28 +49,96 @@ struct NavigationColumn: View {
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("侧栏操作")
                 HeaderIconButton(symbol: "sidebar.left", title: "收起对话列表 ⌘\\") { model.compactConversationList = true }
-            }.padding(.leading, DS.trafficLightInset).padding(.trailing, 10).frame(height: DS.headerHeight).windowDragArea()
-            Rectangle().fill(DS.hairline).frame(height: 0.5)
-            VStack(spacing: 2) {
-                SidebarActionRow(symbol: "plus.bubble", title: "新建对话", shortcut: "⌘N", selected: model.showingNewConversation, action: model.newConversation)
-                SidebarSearchButton()
-            }.padding(.horizontal, 8).padding(.top, 8)
-            HStack(spacing: 4) {
-                ConversationScopeTitle()
-                Text(model.filtered.count.formatted()).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                ConversationLayoutMenu()
-            }.padding(.leading, 17).padding(.trailing, 10).padding(.top, 8)
-            ConversationList(embedded: true).frame(maxHeight: .infinity)
-            Divider()
-            HStack(spacing: 2) {
-                Button { model.artifact = nil; model.showingStatistics = true } label: { SidebarUtilityLabel(title: "用量", symbol: "chart.xyaxis.line") }
-                    .buttonStyle(QuietButtonStyle(selected: model.showingStatistics)).help("查看 Token 用量")
-                SidebarQuotaView(inFooter: true)
-                Button { model.connectionsPresented = true } label: { SidebarUtilityLabel(title: "设置", symbol: "gearshape") }
-                    .buttonStyle(QuietButtonStyle()).help("设置 ⌘,")
-            }.padding(.horizontal, 8).padding(.vertical, 7)
-        }.background(Color.workspaceSidebar)
+            }.padding(.leading, DS.trafficLightInset - (Color.liquidGlass ? 8 : 0)).padding(.trailing, 10).frame(height: DS.headerHeight - (Color.liquidGlass ? 16 : 0)).windowDragArea()
+            if !Color.liquidGlass { Rectangle().fill(DS.hairline).frame(height: 0.5) }
+            // The list scrolls under both floating bars, so their glass has content to refract.
+            ConversationList(embedded: true, topInset: 80, bottomInset: 64).frame(maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            SidebarSearchButton()
+                            Button(action: model.newConversation) { Image(systemName: "square.and.pencil").font(.system(size: 13, weight: .medium)).foregroundStyle(model.showingNewConversation ? Color.agentAccent : DS.textMuted).frame(width: 34, height: 34).contentShape(Circle()) }
+                                .buttonStyle(CapsuleHoverStyle()).glassCapsule().help("新建对话 ⌘N").accessibilityLabel("新建对话")
+                        }
+                        HStack(spacing: 4) {
+                            ConversationScopeTitle()
+                            Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(DS.textFaint)
+                            Spacer(minLength: 4)
+                            ConversationLayoutMenu()
+                        }.padding(.leading, 6).padding(.trailing, -2)
+                    }.padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 14)
+                        // Like Telegram's header: search and scope sit on the canvas and rows fade out
+                        // beneath them; the glass tab bar at the bottom is where the list shows through.
+                        .background {
+                            Rectangle().fill(.ultraThinMaterial)
+                                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+                                .allowsHitTesting(false)
+                        }
+                }
+                .overlay(alignment: .bottom) {
+                    HStack(spacing: 2) {
+                        Button { model.artifact = nil; model.showingStatistics = true } label: { SidebarUtilityLabel(title: "用量", symbol: "chart.xyaxis.line") }
+                            .buttonStyle(CapsuleHoverStyle()).background(model.showingStatistics ? Color.agentAccent.opacity(0.12) : .clear, in: Capsule()).help("查看 Token 用量")
+                        SidebarQuotaView(inFooter: true)
+                        Button { model.connectionsPresented = true } label: { SidebarUtilityLabel(title: "设置", symbol: "gearshape") }
+                            .buttonStyle(CapsuleHoverStyle()).help("设置 ⌘,")
+                    }.padding(4).glassCapsule().padding(.horizontal, 12).padding(.bottom, 12)
+                }
+        }.liquidSidebar()
+    }
+}
+
+/// The colour behind every pane: a soft diagonal wash with two blurred colour pools, so the
+/// glass panels have something to refract and the window is not a flat white sheet.
+struct WindowBackdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+            GeometryReader { area in
+                Circle().fill(Color.agentAccent.opacity(0.07)).frame(width: 520, height: 520).blur(radius: 140)
+                    .position(x: 140, y: 120)
+                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.05)).frame(width: 620, height: 620).blur(radius: 160)
+                    .position(x: area.size.width - 80, y: area.size.height - 60)
+            }
+        }.ignoresSafeArea().allowsHitTesting(false)
+    }
+}
+
+/// Floating-panel geometry shared by the glass sidebar, the side chat and the inspector, so every
+/// raised surface has the same corner, inset and edge.
+enum Floating {
+    static let radius: CGFloat = 18
+    static let inset: CGFloat = 8
+    static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
+}
+
+extension View {
+    /// A raised panel inside the canvas: solid surface, rounded, hairline edge and a soft shadow.
+    func floatingPanel(_ fill: Color = DS.panel) -> some View {
+        self.background(fill.opacity(Color.liquidGlass ? 0.86 : 1), in: Floating.shape)
+            .background(.ultraThinMaterial, in: Floating.shape).clipShape(Floating.shape)
+            .shadow(color: .black.opacity(0.05), radius: 18, y: 6)
+            .padding(Floating.inset)
+    }
+    /// Glass capsule for floating controls (selection bar, header pills), Liquid Glass on macOS 26.
+    @ViewBuilder func glassCapsule() -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(.regular.interactive(), in: Capsule())
+                .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
+        }
+        else { self.background(.regularMaterial, in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)).shadow(color: .black.opacity(0.12), radius: 8, y: 3) }
+    }
+    /// On macOS 26 and later the column is a floating panel of clear Liquid Glass over the same
+    /// canvas as the chat: no tint of its own, only the glass rim and a soft lift. Regular glass
+    /// over a white canvas read as a grey slab. Earlier systems keep the solid sidebar.
+    @ViewBuilder func liquidSidebar() -> some View {
+        if #available(macOS 26, *) {
+            self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
+                .shadow(color: .black.opacity(0.05), radius: 18, y: 6)
+                .padding(.leading, Floating.inset).padding(.vertical, Floating.inset).padding(.trailing, 4)
+        } else {
+            self.background(Color.workspaceSidebar)
+        }
     }
 }
 
@@ -77,8 +146,15 @@ struct SidebarUtilityLabel: View {
     let title: String, symbol: String
     var body: some View {
         Label(title, systemImage: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 32).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 34).contentShape(Capsule())
     }
+}
+
+/// Type-erased button style, for picking a style by context.
+struct AnyButtonStyle: ButtonStyle {
+    private let make: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 /// Kimi Code's labelled sidebar action: icon, title, faint shortcut on the right.

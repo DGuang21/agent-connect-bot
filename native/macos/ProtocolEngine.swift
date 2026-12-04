@@ -24,6 +24,7 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
     /// protocol layer's backoff reconnects instead of waiting on a watchdog.
     private var keepAlive: Timer?
     private var network: URLSession!
+    private var socketNetwork: URLSession!
     private let inbound = DispatchQueue(label: "Agent Connect protocol events", qos: .userInitiated)
     private let disk = DispatchQueue(label: "Agent Connect protocol storage", qos: .utility)
     private let conversationCache = ConversationCache()
@@ -43,6 +44,12 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30; configuration.timeoutIntervalForResource = 90
         network = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        // WebSocket tasks inherit `timeoutIntervalForResource` as a hard lifetime: every socket
+        // was torn down 90 s after it opened (Kimi showed 连接中断 every ~90 s). Sockets get
+        // their own session with no lifetime cap; liveness is the 20 s ping below.
+        let sockets = URLSessionConfiguration.ephemeral
+        sockets.timeoutIntervalForRequest = 30; sockets.timeoutIntervalForResource = 7 * 24 * 3600
+        socketNetwork = URLSession(configuration: sockets, delegate: self, delegateQueue: nil)
         let ready = DispatchSemaphore(value: 0)
         let thread = Thread { [self] in
             runLoop = CFRunLoopGetCurrent()
@@ -232,7 +239,7 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
             case "socketOpen", "relaySocketOpen":
                 let socketID = string("id"); guard sockets.count < 24 else { throw appError("连接过多，请稍后重试") }
                 var req = URLRequest(url: try kind == "relaySocketOpen" ? checkedRelayURL(string("url"), websocket: true) : checkedURL(string("url"), websocket: true)); req.allHTTPHeaderFields = p["headers"] as? [String: String]
-                let task = network.webSocketTask(with: req); task.maximumMessageSize = 16 * 1024 * 1024
+                let task = socketNetwork.webSocketTask(with: req); task.maximumMessageSize = 16 * 1024 * 1024
                 sockets[socketID] = task; socketIDs[task.taskIdentifier] = socketID; task.resume(); receiveNext(socketID, task); startKeepAlive(); complete(id)
             case "socketSend":
                 // A send to a socket that already closed is answered at once

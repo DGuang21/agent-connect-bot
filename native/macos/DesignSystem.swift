@@ -43,9 +43,12 @@ enum DS {
     static let hairline = Color.primary.opacity(0.08)
     static let strongLine = Color.primary.opacity(0.13)
     static let selection = Color.agentAccent.opacity(0.12)
+    /// Transcript text selection, the system blue the web clients use (Kimi Code: rgba(23,131,255,.35)).
+    static let textSelection = Color(red: 0.09, green: 0.51, blue: 1.0)
     static let rowSelection = Color.primary.opacity(0.06)
     static let rowHover = Color.primary.opacity(0.035)
-    static let userBubble = Color.adaptive(0xF5F5F5, 0x262626)
+    /// Prompts carry a whisper of the accent so the person's turns stand apart from replies.
+    static let userBubble = Color.adaptive(0xF1EFFB, 0x24222E)
     static let codeSurface = Color.adaptive(0xFFFFFF, 0x18181A)
     static let codeHeader = Color.adaptive(0xFAFAFA, 0x1F1F21)
     static let inlineCode = Color.primary.opacity(0.05)

@@ -152,6 +152,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var composer = ComposerOptions()
     var excerptsByConversation = [String: [ChatExcerpt]]()
     var sideParent: String?
+    /// The sub-agent shown in the right-hand panel (its `historyKey`), beside the conversation.
+    var childPanel: String?
     var pendingHandoff: HandoffRequest?
     var handoffBusy = false
     var sideThreads = [String: SideThread]()
@@ -415,7 +417,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if id != nil { showingNewConversation = false }
         if let item = conversations.first(where: { $0.id == id }) { markRead(item) }
         guard selectedID != id else { return }
-        closeSideChat()
+        closeSideChat(); childPanel = nil
         childHistoryFiles = [:]
         artifact = nil; artifactExpanded = false
         contextUsage = nil; conversationModel = ""; conversationEffort = ""; conversationPermission = ""; turnDiffs = [:]; turnTimes = [:]

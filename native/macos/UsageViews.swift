@@ -85,7 +85,7 @@ struct SidebarQuotaView: View {
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
                 }.foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
             }
-        }.buttonStyle(QuietButtonStyle(bare: compact)).accessibilityLabel("额度").help("查看账号额度")
+        }.buttonStyle(inFooter ? AnyButtonStyle(CapsuleHoverStyle()) : AnyButtonStyle(QuietButtonStyle(bare: compact))).accessibilityLabel("额度").help("查看账号额度")
             .popover(isPresented: $expanded, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {

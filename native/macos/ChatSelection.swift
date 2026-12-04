@@ -7,7 +7,8 @@ import AppKit
 /// and reports its selection through `accessibilitySelectedText()`. Code blocks use a
 /// read-only `NSTextView`.
 @MainActor @Observable final class TranscriptSelection {
-    static let capsuleSize = CGSize(width: 410, height: 34)
+    /// Measured size of the bar; it depends on which buttons the conversation offers.
+    @ObservationIgnored var capsuleSize = CGSize(width: 300, height: 36)
     /// Where the capsule sits, in the transcript's top-left coordinates; nil while hidden.
     private(set) var capsule: CGRect?
     private(set) var hasText = false
@@ -21,10 +22,11 @@ import AppKit
         if hasText != !text.isEmpty { hasText = !text.isEmpty; activity(hasText) }
     }
     func show(at point: CGPoint, in size: CGSize, selection: CGRect? = nil) {
-        let w = Self.capsuleSize.width, h = Self.capsuleSize.height
-        let x = min(max(8, point.x - w / 2), max(8, size.width - w - 8))
+        let w = capsuleSize.width, h = capsuleSize.height
+        let anchor = selection.map { $0.midX } ?? point.x
+        let x = min(max(12, anchor - w / 2), max(12, size.width - w - 12))
         let above = (selection?.minY ?? point.y) - h - 6
-        let below = (selection?.maxY ?? point.y) + 6
+        let below = (selection?.maxY ?? point.y) + 8
         let y = above >= 6 ? above : min(below, max(6, size.height - h - 6))
         let frame = CGRect(x: x, y: y, width: w, height: h)
         if capsule != frame { capsule = frame }
@@ -94,36 +96,54 @@ private struct TranscriptSelectionModifier: ViewModifier {
     }
 }
 
-/// 引用 · 复制 above the mouse-up point. Observes only the selection store.
+/// The selection bar above the selected text: a glass capsule sized to its buttons, each an
+/// icon with a short label. It springs in from the selection and fades out.
 private struct TranscriptSelectionCapsule: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var store: TranscriptSelection
     var body: some View {
-        if let frame = store.capsule {
-            HStack(spacing: 0) {
-                button("侧边聊天", symbol: "bubble.left.and.text.bubble.right", action: store.side)
-                Divider().frame(height: 15)
-                if model.selected.map({ $0.provider != "assistant" }) == true {
-                    button("问其他 Agent", symbol: "arrow.triangle.branch", action: store.ask)
-                    Divider().frame(height: 15)
+        ZStack(alignment: .topLeading) {
+            if let frame = store.capsule {
+                // Kimi Code's selection menu: a raised white surface with the menu shadow, text buttons.
+                HStack(spacing: 0) {
+                    button("引用", symbol: "text.quote", help: "引用到输入框", action: store.quote)
+                    button("追问", symbol: "bubble.left.and.text.bubble.right", help: "在侧边追问所选文字", action: store.side)
+                    if model.selected.map({ $0.provider != "assistant" }) == true {
+                        button("问其他 Agent", symbol: "arrow.triangle.branch", help: "把所选文字交给另一个 Agent", action: store.ask)
+                    }
+                    Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.5, height: 14).padding(.horizontal, 2)
+                    button(nil, symbol: "doc.on.doc", help: "复制所选内容", action: store.copy)
                 }
-                button("引用", symbol: "quote.bubble", action: store.quote)
-                Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 0.5, height: 14)
-                button("复制", symbol: "doc.on.doc", action: store.copy)
+                .padding(3).fixedSize()
+                .background(DS.panel, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.04), radius: 9, y: 6).shadow(color: .black.opacity(0.06), radius: 4.5, y: 3).shadow(color: .black.opacity(0.05), radius: 0.5, y: 1)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { store.capsuleSize = $0 }
+                .offset(x: frame.minX, y: frame.minY)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .offset(y: 4)))
             }
-            .padding(.horizontal, 3).frame(width: frame.width, height: frame.height)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-            .offset(x: frame.minX, y: frame.minY)
-            .transition(.opacity)
-        }
+        }.animation(reduceMotion ? nil : .spring(duration: 0.22, bounce: 0.25), value: store.capsule)
     }
-    private func button(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func button(_ title: String?, symbol: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) { Image(systemName: symbol).font(.system(size: 11)); Text(title).font(.system(size: 12, weight: .medium)) }
-                .foregroundStyle(Color.primary.opacity(0.85)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-        }.buttonStyle(QuietButtonStyle()).help(title == "侧边聊天" ? "在侧边追问所选文字" : title == "问其他 Agent" ? "把所选文字交给另一个 Agent" : title + "所选内容").accessibilityLabel(title + "所选内容")
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 11.5)).foregroundStyle(DS.textMuted)
+                if let title { Text(title).font(.system(size: 12.5)) }
+            }.foregroundStyle(Color.primary.opacity(0.88)).padding(.horizontal, title == nil ? 8 : 9).frame(height: 26).contentShape(Rectangle())
+        }.buttonStyle(QuietButtonStyle()).help(help).accessibilityLabel(help)
+    }
+}
+
+/// Hover and press fill for buttons inside a capsule.
+struct CapsuleHoverStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { HoverFill(configuration: configuration) }
+    private struct HoverFill: View {
+        let configuration: Configuration
+        @State private var hovering = false
+        var body: some View {
+            configuration.label.background(Color.primary.opacity(configuration.isPressed ? 0.12 : hovering ? 0.07 : 0), in: Capsule()).onHover { hovering = $0 }
+        }
     }
 }
 
@@ -157,6 +177,35 @@ private struct TranscriptSelectionMonitor: NSViewRepresentable {
         private var downPoint: CGPoint?
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        /// The transcript changed width (a side panel or the inspector opened or closed) and its text
+        /// reflowed: move the bar to where the selection is now, or hide it if the selection is gone.
+        private var reflow: DispatchWorkItem?
+        override func setFrameSize(_ newSize: NSSize) {
+            let changed = newSize != frame.size
+            super.setFrameSize(newSize)
+            // Width changes arrive frame by frame while a panel slides; wait until they stop.
+            guard changed, store?.capsule != nil || reflow != nil else { return }
+            store?.hide(); reflow?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.reflow = nil
+                guard let store = self.store, store.hasText, let window = self.window,
+                      let rect = self.selectionRect(in: window) else { return }
+                store.show(at: CGPoint(x: rect.midX, y: rect.minY), in: self.bounds.size, selection: rect)
+            }
+            reflow = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+        }
+        /// The selection's frame in this view, when the window's first responder has one inside it.
+        private func selectionRect(in window: NSWindow) -> CGRect? {
+            guard let view = window.firstResponder as? NSView else { return nil }
+            let range = view.accessibilitySelectedTextRange()
+            guard range.location != NSNotFound, range.length > 0 else { return nil }
+            let screen = view.accessibilityFrame(for: range)
+            guard !screen.isEmpty, !screen.isInfinite else { return nil }
+            let rect = convert(window.convertFromScreen(screen), from: nil).intersection(bounds)
+            return rect.isNull || rect.isEmpty ? nil : rect
+        }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
@@ -170,18 +219,7 @@ private struct TranscriptSelectionMonitor: NSViewRepresentable {
         deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 
         private func reveal(_ store: TranscriptSelection, in window: NSWindow, at point: CGPoint) {
-            var selection: CGRect?
-            if let view = window.firstResponder as? NSView {
-                let range = view.accessibilitySelectedTextRange()
-                if range.location != NSNotFound && range.length > 0 {
-                    let screen = view.accessibilityFrame(for: range)
-                    if !screen.isEmpty && !screen.isInfinite {
-                        let rect = convert(window.convertFromScreen(screen), from: nil).intersection(bounds)
-                        if !rect.isNull && !rect.isEmpty { selection = rect }
-                    }
-                }
-            }
-            store.show(at: point, in: bounds.size, selection: selection)
+            store.show(at: point, in: bounds.size, selection: selectionRect(in: window))
         }
         private func handle(_ event: NSEvent) {
             guard let store, let window, event.window === window else { return }

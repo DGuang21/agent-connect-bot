@@ -50,6 +50,7 @@ export class ClaudeClient implements ChatAgent {
     if (s.start) return s.start; if (s.process) return;
     s.start = (async () => {
       if (!s.turns.length && !s.fresh) for (const row of await this.io.history(s.session.id)) this.appendMessage(s, row);
+      if (!await this.io.available()) throw new Error('本机 Agent 未启用');
       const process = await this.io.process(s.session.cwd || '/', [...(this.io.sessionArgs ? this.io.sessionArgs(s.fresh, s.session.id) : [s.fresh ? '--session-id' : '--resume', s.session.id]), ...(s.mcpServers.length ? ['--append-system-prompt', dispatchInstructions, '--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(s.mcpServers.map(m => [m.name, { type: 'http', url: m.url, headers: Object.fromEntries(m.headers.map(h => [h.name, h.value])) }])) })] : [])]); s.process = process;
       process.onMessage = m => this.message(s, m);
       process.onClose = message => { s.process = undefined; s.running = false; for (const p of s.controls.values()) { clearTimeout(p.timer); p.reject(new Error(message)); }; s.controls.clear(); for (const f of s.status) f(message); };
@@ -62,7 +63,13 @@ export class ClaudeClient implements ChatAgent {
   watch(_device: string, id: string | undefined, frame: (f: Frame) => void, status: (v: string) => void) {
     if (!id) return () => {};
     const s = this.state(id); s.listeners.add(frame); s.status.add(status); let stopped = false; status(s.process ? '已连接' : '正在连接');
-    void this.connect(s).then(() => { if (!stopped) { this.snapshot(s); status('已连接'); } }, e => { if (!stopped) status(e.message); });
+    // The transcript is a local file, so it shows even when the CLI cannot start (turned off in
+    // settings, project folder gone); the reason becomes a read-only notice instead of a spinner.
+    void this.connect(s).then(() => { if (!stopped) { this.emit(s, { type: 'read_only', reason: '' }); this.snapshot(s); status('已连接'); } }, e => {
+      if (stopped) return;
+      if (!s.turns.length) { status(e.message); return; }
+      this.emit(s, { type: 'read_only', reason: this.offlineReason(e) }); this.snapshot(s); status('已连接');
+    });
     return () => { stopped = true; s.listeners.delete(frame); s.status.delete(status); if (!s.listeners.size && !s.running) { s.process?.close(); s.process = undefined; s.turns = []; s.children = new SDKSubagents(); } };
   }
   private appendMessage(s: State, m: any) {
@@ -111,6 +118,12 @@ export class ClaudeClient implements ChatAgent {
     return (result.mcpServers || []).map((v: any) => ({ name: v.name, status: v.status || '已配置', tools: v.tools?.length || 0 }));
   }
   async capabilities(_device: string, id: string) { const s = this.state(id); await this.connect(s); return s.caps; }
+  private offlineReason(error: unknown) {
+    const message = error instanceof Error ? error.message : '';
+    if (/项目目录不存在/.test(message)) return '项目目录已不存在，只能查看这段对话';
+    if (/未启用/.test(message)) return '本机 ' + this.name + ' 已在设置中关闭，打开后才能继续对话';
+    return this.name + ' 没有启动（' + (message || '未知原因') + '），只能查看历史';
+  }
   async send(_device: string, id: string, text: string, messageId: string, options?: SendOptions) {
     const s = this.state(id); await this.connect(s); if (s.running) throw new Error(this.name + ' 正在处理任务');
     if (this.managing.has(id)) throw new Error('正在管理此会话，请稍后重试');

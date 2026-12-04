@@ -18,6 +18,8 @@ const AUTH = 'https://auth.openai.com';
 const BASE = 'https://chatgpt.com/backend-api/wham/remote/control';
 const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+export const codexActiveWriter = /thread \S+ already has an active writer/i;
+export const codexActiveWriterStatus = '这个对话正在另一个 Codex 窗口中打开，这里只能查看';
 export function codexSession(thread: any): Session {
   return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
@@ -553,8 +555,9 @@ export class CodexClient {
     return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
-      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start') };
+      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
   }
+  private readOnly = new Map<string, boolean>();
   // A method rejected as unknown is hidden for the rest of this connection.
   private unsupported = new Map<string, Set<string>>();
   private async optional<T>(device: string, method: string, params: unknown, timeout?: number): Promise<T> {
@@ -683,13 +686,18 @@ export class CodexClient {
           if (method === 'serverRequest/resolved') { const id = String(p.requestId); this.approvals.delete(id); onFrame({ ...base, type: 'interaction', status: 'resolved', interaction_id: id }); }
         };
         unsubscribe = stream.subscribe(handle);
+        let readOnly = false;
         if (session) {
           // thread/start already subscribes this connection. Before the first
           // turn there is no persisted rollout for thread/resume to load.
           const fresh = this.freshThreads.get(session) === stream, started = this.startedSettings.get(session);
           if (fresh && started?.model) onFrame({ session_id: session, agent_id: 'main', type: 'model', model: started.model, ...(started.effort ? { effort: started.effort } : {}), ...(started.permission ? { permission: started.permission } : {}) });
+          // A thread another Codex window is writing (VS Code, the ChatGPT app) refuses
+          // thread/resume, but its history still reads; show it read-only and leave the
+          // host's backoff alone, so one busy thread does not delay every other one.
           if (!fresh) {
-            const resumed = await stream.rpc('thread/resume', { threadId: session, excludeTurns: true, ...(this.dispatchConfigs.has(session) ? { config: this.dispatchConfig(this.dispatchConfigs.get(session)) } : {}) });
+            const resumed = await stream.rpc('thread/resume', { threadId: session, excludeTurns: true, ...(this.dispatchConfigs.has(session) ? { config: this.dispatchConfig(this.dispatchConfigs.get(session)) } : {}) })
+              .catch(error => { if (error instanceof Error && codexActiveWriter.test(error.message)) { readOnly = true; return {}; } throw error; });
             if (typeof resumed.model === 'string') onFrame({ session_id: session, agent_id: 'main', type: 'model', model: resumed.model, ...(typeof resumed.reasoningEffort === 'string' ? { effort: resumed.reasoningEffort } : {}), ...(codexPermission(resumed.approvalPolicy, resumed.sandbox) ? { permission: codexPermission(resumed.approvalPolicy, resumed.sandbox) } : {}) });
             if (resumed.model || resumed.thread?.model) this.threadModels.set(session, resumed.model || resumed.thread.model);
           }
@@ -707,6 +715,7 @@ export class CodexClient {
           // pending server requests need replay; replaying old deltas duplicates text.
           loading = false; for (const m of queued) if (m.id != null || ['serverRequest/resolved', 'thread/tokenUsage/updated', 'turn/plan/updated', 'thread/goal/updated', 'thread/goal/cleared', 'turn/diff/updated'].includes(m.method)) handle(m);
         }
+        this.readOnly.set(session || '', readOnly); if (session && readOnly) onFrame({ session_id: session, agent_id: 'main', type: 'read_only', reason: codexActiveWriterStatus });
         attempts = 0; this.gates.success(device); onStatus('已连接');
       } catch (error) { if (stopped) return; this.io.trace?.('connection', { device, phase: 'watch-failed', message: error instanceof Error ? error.message : 'Codex 连接失败' }); onStatus(error instanceof Error ? error.message : 'Codex 连接失败'); connecting = false; schedule(error); }
       finally { connecting = false; }

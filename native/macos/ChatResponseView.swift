@@ -32,14 +32,16 @@ struct AgentResponseView: View, Equatable {
         block.answer.map(\.text).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n\n")
     }
     var body: some View {
-        let segments = block.segments
+        let segments = block.segments.filter { $0.isActivity || $0.items.contains { !$0.isBlankReply } }
         let lastID = segments.last?.id
         VStack(alignment: .leading, spacing: 12) {
             ForEach(segments) { segment in
                 if segment.isActivity {
                     ActivityRun(items: segment.items, provider: provider, running: running && segment.id == lastID, revealID: revealID)
                 } else {
-                    ForEach(segment.items) { item in
+                    // A reply that was only an Agent Connect block or whitespace has nothing to show
+                    // and must not leave an empty gap in the transcript.
+                    ForEach(segment.items.filter { !$0.isBlankReply }) { item in
                         MessageView(item: item, provider: provider, showHeader: false).equatable()
                             .chatHighlight(revealID == item.id).id(item.id)
                     }
@@ -51,7 +53,8 @@ struct AgentResponseView: View, Equatable {
     }
 }
 
-/// Copy and quote for a finished turn, shown once under its last reply.
+/// Copy, side question and quote for a finished turn, under its last reply. Hidden until the
+/// turn is hovered or focused, so a finished transcript reads as text only.
 private struct TurnFooter: View {
     @Environment(AppModel.self) var model
     let text: String
@@ -68,11 +71,12 @@ private struct TurnFooter: View {
                 button("quote.bubble", "引用到输入框") { model.reuseMessage(text, quote: true) }
             }
             if let finished { Text(ChatFormatting.stamp(finished)).font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint).padding(.leading, 6).help(finished.formatted(date: .complete, time: .standard)) }
-        }.padding(.leading, -5)
+        }.padding(.leading, -5).opacity(visible ? 1 : 0).animation(.easeOut(duration: 0.12), value: visible)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
+    private var visible: Bool { hovering || focusedButton != nil || copied || voiceOver }
     private func button(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(hovering || focusedButton != nil || copied || voiceOver ? DS.textMuted : DS.textFaint.opacity(0.75)).frame(width: 26, height: 24).contentShape(Rectangle()) }
+        Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(DS.textMuted).frame(width: 26, height: 24).contentShape(Rectangle()) }
             .buttonStyle(QuietButtonStyle()).focused($focusedButton, equals: symbol).help(title).accessibilityLabel(title)
     }
 }
@@ -313,6 +317,10 @@ extension ChatMessage {
         case .note: return type == "plan" ? "list.bullet.clipboard" : "checklist"
         case .other: return "wrench.and.screwdriver"
         }
+    }
+    /// An Agent reply with no prose, requests or files to render.
+    var isBlankReply: Bool {
+        type == "assistant_message" && proseWithoutDispatch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && dispatchRequests.isEmpty && artifacts.isEmpty
     }
     /// Reasoning entries without visible text add no information to the timeline.
     var isEmptyReasoning: Bool { type == "reasoning" && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

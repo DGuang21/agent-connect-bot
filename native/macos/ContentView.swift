@@ -7,6 +7,13 @@ extension Color {
     static let workspaceCanvas = Color.adaptive(0xFFFFFF, 0x141415)
     static let workspaceSidebar = Color.adaptive(0xF8F9FA, 0x0E0E0F)
     static let workspaceList = workspaceSidebar
+    /// The conversation column floats as a Liquid Glass panel on macOS 26 and later.
+    static var liquidGlass: Bool { if #available(macOS 26, *) { true } else { false } }
+    /// The window backdrop the glass panels sit on: a quiet wash of the accent violet at the top
+    /// left into a cool blue at the bottom right. Light enough that text never sits on it directly.
+    static let backdropTop = Color.adaptive(0xF4F3F9, 0x151419)
+    static let backdropMiddle = Color.adaptive(0xF6F6F9, 0x131316)
+    static let backdropBottom = Color.adaptive(0xF2F4F8, 0x121418)
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
@@ -146,8 +153,8 @@ struct QuietButtonStyle: ButtonStyle {
         let pressed: Bool
         @State private var hovering = false
         var body: some View {
-            content.background(selected && !bare ? DS.rowSelection : Color.primary.opacity(pressed ? 0.08 : hovering ? 0.045 : 0), in: RoundedRectangle(cornerRadius: bare ? 9 : 8))
-                .contentShape(RoundedRectangle(cornerRadius: bare ? 9 : 8)).onHover { hovering = $0 }
+            content.background(selected && !bare ? DS.rowSelection : Color.primary.opacity(pressed ? 0.07 : hovering ? 0.035 : 0), in: RoundedRectangle(cornerRadius: bare ? 9 : 11, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: bare ? 9 : 11, style: .continuous)).onHover { hovering = $0 }
         }
     }
 }
@@ -199,6 +206,7 @@ struct ContentView: View {
         GeometryReader { window in
             let narrow = model.dualColumnMode && model.inspectorOpen && model.selected != nil && !model.showingStatistics && !model.showingNewConversation && model.artifact == nil && window.size.width < 1150
             NativeColumns(layout: layout.id, panes: layout.panes)
+                .background(WindowBackdrop())
                 .onChange(of: narrow, initial: true) { _, narrow in
                     if narrow && !model.compactConversationList {
                         automaticallyCollapsed = true
@@ -398,6 +406,9 @@ struct ConversationList: View {
     @Environment(AppModel.self) var model
     /// Inside `NavigationColumn` the title row and background belong to the column.
     var embedded = false
+    /// Room above the first and under the last row for controls floating over the list.
+    var topInset: CGFloat = 0
+    var bottomInset: CGFloat = 0
     @FocusState private var listFocused: Bool
     private var groups: [ConversationListGroup] { model.listGroups }
     private var entries: [ConversationListEntry] {
@@ -407,7 +418,7 @@ struct ConversationList: View {
         let selected = model.selectedID == item.id
         return Button { model.select(item.id); listFocused = true } label: {
             ConversationRow(item: item, device: model.devices.first(where: { $0.id == item.deviceId }).map { model.groupName($0) } ?? model.deviceName(item.deviceId), selected: selected, unread: model.unreadIDs.contains(item.id), pinned: model.pinnedIDs.contains(item.id))
-        }.buttonStyle(QuietButtonStyle(selected: selected)).id(item.id)
+        }.buttonStyle(QuietButtonStyle(bare: selected)).id(item.id)
             .contextMenu { ConversationMenu(item: item).environment(model) }
             .disabled(model.conversationActions.contains(item.id))
             .accessibilityLabel(item.title + "，" + model.deviceName(item.deviceId))
@@ -438,7 +449,7 @@ struct ConversationList: View {
                         Text(model.search.isEmpty ? "连接 Agent 后，各设备的对话会出现在这里。" : "试试项目名、设备名或其他关键词。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         if model.connectedAccounts == 0 { Button("连接 Agent") { model.connectionsPresented = true }.buttonStyle(.borderedProminent) }
                     }
-                }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.padding(26).padding(.top, topInset).padding(.bottom, bottomInset).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -449,15 +460,15 @@ struct ConversationList: View {
                                 switch entry {
                                 case let .header(_, title, detail, first):
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(title).font(.system(size: 12, weight: .medium))
+                                        Text(title).font(.system(size: 11, weight: .medium))
                                         if !detail.isEmpty { Text(detail).font(.caption2).lineLimit(1).truncationMode(.middle).help(detail) }
-                                    }.foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, first ? 6 : 14).padding(.bottom, 4)
+                                    }.foregroundStyle(DS.textFaint).padding(.horizontal, 11).padding(.top, first ? 6 : 18).padding(.bottom, 4)
                                 case let .row(item):
                                     row(item)
                                 }
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
-                        }.padding(.horizontal, 8).padding(.bottom, 16)
+                        }.padding(.horizontal, 8).padding(.top, topInset).padding(.bottom, 16 + bottomInset)
                             // Refreshes, pins and status changes land without animation: an animated
                             // transaction arriving from elsewhere would otherwise animate the layout
                             // of every loaded row. Row-level `.animation(_:value:)` still applies.
@@ -480,8 +491,9 @@ struct ConversationList: View {
             .onExitCommand { model.search = "" }
     }
 }
-/// Kimi Code's two-line row: the title with time or status on the right, then the
-/// Agent mark and project in faint text. The host lives in the tooltip, not the row.
+/// A two-line row with room to breathe: the title and time, then the Agent mark and project
+/// with the status (running, needs you, unread) on the right. About 50 pt tall.
+/// The host lives in the tooltip, not the row.
 struct ConversationRow: View {
     @Environment(AppModel.self) var model
     let item: AgentConversation
@@ -492,31 +504,27 @@ struct ConversationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13.5, weight: selected ? .semibold : unread ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                trailing
+                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13.5, weight: unread ? .semibold : .medium))
+                    .foregroundStyle(Color.primary.opacity(unread || selected ? 0.92 : 0.82)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 11.5)).monospacedDigit().foregroundStyle(DS.textFaint).fixedSize()
             }
             HStack(spacing: 5) {
-                AgentMark(provider: item.provider, size: 12).opacity(0.9)
-                Text(item.project.isEmpty ? "未指定工作区" : item.project).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 0)
-            }.font(.system(size: 12)).foregroundStyle(DS.textFaint)
-        }.padding(.vertical, 9).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.agentAccent.opacity(0.075) : .clear, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .leading) {
-                if selected { Capsule().fill(Color.agentAccent).frame(width: 3, height: 21) }
-            }
-    }
-    @ViewBuilder private var trailing: some View {
-        if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 12)).help("需要处理") }
-        // Spins on the window server (Core Animation), so many running rows cost no SwiftUI redraws.
-        else if item.isRunning { RunningRing().help("进行中") }
-        else if unread { Circle().fill(Color.agentAccent).frame(width: 7, height: 7).help("未读回复") }
-        else {
-            HStack(spacing: 4) {
+                AgentMark(provider: item.provider, size: 13).opacity(0.9)
+                Text(item.project.isEmpty ? "未指定工作区" : item.project).font(.system(size: 12)).foregroundStyle(DS.textFaint).lineLimit(1).truncationMode(.middle)
                 if pinned { Image(systemName: "pin.fill").font(.system(size: 8)).foregroundStyle(DS.textFaint).help("已置顶") }
-                Text(ChatFormatting.relativeTime(item.date)).font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint).fixedSize()
+                Spacer(minLength: 4)
+                status
             }
-        }
+        }.padding(.vertical, 9).padding(.horizontal, 11).frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.agentAccent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+    /// Fixed 12 pt box: a spinner, a dot or nothing never changes the row height.
+    private var status: some View { statusMark.frame(width: 12, height: 12) }
+    @ViewBuilder private var statusMark: some View {
+        if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 11.5)).help("需要处理") }
+        // Spins on the window server (Core Animation), so many running rows cost no SwiftUI redraws.
+        else if item.isRunning { RunningRing(size: 11).help("进行中") }
+        else if unread { Circle().fill(Color.agentAccent).frame(width: 7, height: 7).help("未读回复") }
     }
 }
 
