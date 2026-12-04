@@ -30,7 +30,7 @@ struct ComposerView: View {
     @State private var focusToken = 0
     @FocusState private var paletteFocused: Bool
     private var permissions: [AgentOption] { model.capabilities.permissions ?? [] }
-    private var canSend: Bool { !model.running && !model.sending && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.connection == "已连接" }
+    private var canSend: Bool { !model.running && !model.sending && (!model.currentExcerpts.isEmpty || !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) && model.connection == "已连接" }
     private var slash: String? { dismissedSlash == model.draft ? nil : SlashInput.query(model.draft) }
     private var panel: String? { palette ?? (slash != nil && editorFocused ? "commands" : nil) }
     private var filter: String { palette == nil ? slash ?? "" : query }
@@ -94,6 +94,7 @@ struct ComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             ComposerStatusPills().environment(model).environment(chat).padding(.leading, 14)
             VStack(alignment: .leading, spacing: 6) {
+                MainExcerptTray()
                 ComposerAttachments()
                 ComposerSelections()
                 ZStack(alignment: .topLeading) {
@@ -103,6 +104,7 @@ struct ComposerView: View {
                 }.padding(.horizontal, 4)
                 HStack(spacing: 6) {
                     addMenu
+                    if let conversation = model.selected, conversation.provider != "assistant" { ComposerAgentButton(conversation: conversation) }
                     permissionChip
                     modeChips
                     Spacer(minLength: 8)
@@ -132,7 +134,7 @@ struct ComposerView: View {
     @ViewBuilder private var permissionChip: some View {
         @Bindable var model = model
         if !permissions.isEmpty || !model.capabilities.modes.isEmpty {
-            let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access"].contains(activePermission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
+            let risky = ["never", "yolo", "auto", "bypassPermissions", "danger-full-access", "full-access"].contains(activePermission) || ["yolo", "bypassPermissions"].contains(model.composer.mode)
             Menu {
                 if !permissions.isEmpty {
                     Section("执行权限") {

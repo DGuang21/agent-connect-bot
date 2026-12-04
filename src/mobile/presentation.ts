@@ -1,50 +1,64 @@
 import type { HubSnapshot, HubSession } from '../core/hub';
-import type { Conversation, Item } from '../core/kimi';
+import type { Conversation, Item, Turn } from '../core/kimi';
 
-export const productionRelay = 'https://agent-connect-api.lixapi.cn';
-export function agentBrand(id = '') { return ['codex', 'kimi', 'claude', 'hermes', 'deepseek', 'openclaw'].find(name => id.toLowerCase().includes(name)) || id; }
-export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', hermes: 'Hermes', deepseek: 'DeepSeek', openclaw: 'OpenClaw' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
+export function agentBrand(id = '') { const value = id.toLowerCase(); if (value === 'qoder-web') return 'qoder-web'; return ['codex', 'kimi', 'claude', 'qoder', 'hermes', 'deepseek', 'openclaw'].find(name => value.includes(name)) || id; }
+export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', qoder: 'Qoder 本机', 'qoder-web': 'Qoder 在线', hermes: 'Hermes', deepseek: 'DeepSeek', openclaw: 'OpenClaw' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
 export function deviceName(name: string) {
-  return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)$/i, '').replace(/\.local$/i, '') || name;
+  return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)$/i, '').replace(/\.local$/i, '') || name;
 }
 export const projectName = (path: string) => path.replace(/\/$/, '').split('/').pop() || '未指定项目';
-export type ListGrouping = 'merged' | 'device' | 'project';
-export type SessionRow = { id: string; title: string; session?: HubSession };
-export function sessionRows(snapshot: HubSnapshot, search: string, scope: string, running: boolean, grouping: ListGrouping, pins: string[]): SessionRow[] {
-  const devices = new Map(snapshot.devices.map(d => [d.id, deviceName(d.name)]));
-  const filtered = snapshot.sessions.filter(s => (!running || s.isRunning) && (scope === 'all' || s.provider === scope || s.deviceId === scope) && `${s.title} ${s.cwd} ${agentName(s.provider)} ${devices.get(s.deviceId) || ''}`.toLowerCase().includes(search.trim().toLowerCase()));
-  const ordered = [...filtered].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const pinned = pins.flatMap(id => ordered.filter(s => s.id === id)), rest = ordered.filter(s => !pins.includes(s.id));
-  const result: SessionRow[] = [];
-  const append = (title: string, items: HubSession[], key: string) => { if (!items.length) return; if (title) result.push({ id: 'section:' + key, title }); result.push(...items.map(session => ({ id: session.id, title: session.title, session }))); };
-  append('置顶', pinned, 'pinned');
-  if (grouping === 'merged') append(pinned.length ? '全部对话' : '', rest, 'all');
-  else {
-    const groups = new Map<string, { title: string; items: HubSession[] }>();
-    for (const s of rest) {
-      // Two devices may have different projects at the same path.
-      const device = snapshot.devices.find(d => d.id === s.deviceId);
-      const deviceKey = device?.remoteId === 'localhost' ? 'localhost' : s.deviceId;
-      const key = grouping === 'device' ? deviceKey : deviceKey + '/' + s.cwd;
-      if (!groups.has(key)) groups.set(key, { title: grouping === 'device' ? devices.get(s.deviceId) || '远程设备' : `${projectName(s.cwd)} · ${devices.get(s.deviceId) || '远程设备'}`, items: [] });
-      groups.get(key)!.items.push(s);
-    }
-    for (const [key, group] of groups) append(group.title, group.items, key);
+export type ListGrouping = 'recent' | 'device' | 'project';
+export type ListFilter = { scope: string; running: boolean; unread: boolean; search: string };
+export type SessionSection = { id: string; title: string; data: HubSession[] };
+// Sections for the conversation list. Local Agents on the Mac share one device section.
+export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, grouping: ListGrouping): SessionSection[] {
+  const devices = new Map(snapshot.devices.map(d => [d.id, d])), query = filter.search.trim().toLowerCase();
+  const rows = snapshot.sessions.filter(s => (!filter.running || s.isRunning || s.needsAttention) && (!filter.unread || s.unread) && (filter.scope === 'all' || s.provider === filter.scope || s.deviceId === filter.scope)
+    && (!query || `${s.title} ${s.preview} ${s.cwd} ${agentName(s.provider)} ${deviceName(devices.get(s.deviceId)?.name || '')}`.toLowerCase().includes(query)));
+  if (grouping === 'recent') {
+    const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), day = 86400000;
+    const buckets: SessionSection[] = [{ id: 'active', title: '进行中', data: [] }, { id: 'today', title: '今天', data: [] }, { id: 'yesterday', title: '昨天', data: [] }, { id: 'week', title: '最近 7 天', data: [] }, { id: 'earlier', title: '更早', data: [] }];
+    for (const s of rows) { const at = Date.parse(s.updatedAt) || 0; buckets[s.isRunning || s.needsAttention ? 0 : at >= today ? 1 : at >= today - day ? 2 : at >= today - 7 * day ? 3 : 4].data.push(s); }
+    return buckets.filter(b => b.data.length);
   }
-  return result;
+  const groups = new Map<string, SessionSection>();
+  for (const s of rows) {
+    const device = devices.get(s.deviceId), deviceKey = device?.remoteId === 'localhost' ? 'localhost' : s.deviceId, label = deviceName(device?.name || '') || '远程设备';
+    const key = grouping === 'device' ? deviceKey : deviceKey + '\0' + s.cwd;
+    if (!groups.has(key)) groups.set(key, { id: key, title: grouping === 'device' ? label : `${projectName(s.cwd)} · ${label}`, data: [] });
+    groups.get(key)!.data.push(s);
+  }
+  return [...groups.values()];
 }
-export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean };
+export function relativeTime(value: string, now = Date.now()) {
+  const at = Date.parse(value); if (!Number.isFinite(at)) return '';
+  const seconds = (now - at) / 1000, date = new Date(at), today = new Date(now);
+  if (seconds < 60) return '刚刚';
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
+  if (date.toDateString() === today.toDateString()) return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  if (new Date(now - 86400000).toDateString() === date.toDateString()) return '昨天';
+  return date.getFullYear() === today.getFullYear() ? `${date.getMonth() + 1}月${date.getDate()}日` : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean; last: boolean };
 const activity = (item: Item) => !['assistant_message', 'user_message'].includes(item.type) || /^::browser-complete\{/.test(item.text || '');
+// Rows are memoised per turn: an unchanged Turn object yields the same row objects,
+// so a streaming reply re-renders only the rows of the running turn.
+const turnRows = new WeakMap<Turn, TranscriptRow[]>();
 export function transcriptRows(conversation: Conversation): TranscriptRow[] {
   const result: TranscriptRow[] = [];
   for (const turn of conversation.turns) {
-    let group: TranscriptRow | undefined;
-    for (const item of turn.items) {
-      const kind = item.type === 'user_message' ? 'user' : activity(item) ? 'activity' : 'reply';
-      if (kind === 'activity' && group?.kind === kind) group.items.push(item);
-      else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, items: [item], turn: turn.turn_id, running: false }; result.push(group); }
+    let rows = turnRows.get(turn);
+    if (!rows) {
+      rows = []; let group: TranscriptRow | undefined;
+      for (const item of turn.items) {
+        const kind = item.type === 'user_message' ? 'user' : activity(item) ? 'activity' : 'reply';
+        if (kind === 'activity' && group?.kind === kind) group.items.push(item);
+        else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, items: [item], turn: turn.turn_id, running: false, last: false }; rows.push(group); }
+      }
+      if (group) { group.running = turn.status === 'running'; group.last = true; }
+      turnRows.set(turn, rows);
     }
-    if (group) group.running = turn.status === 'running';
+    result.push(...rows);
   }
   return result;
 }
@@ -63,4 +77,70 @@ export function markdownBlocks(text: string): MarkdownBlock[] {
     else if (code) code.push(line); else prose.push(line);
   }
   if (code) blocks.push({ type: 'code', language, text: code.join('\n') }); flush(); return blocks;
+}
+
+// Mirrors the Mac client's activity timeline (native/macos/ChatResponseView.swift).
+export type ActivityKind = 'thinking' | 'read' | 'search' | 'command' | 'edit' | 'app' | 'web' | 'agent' | 'note' | 'other';
+const toolSets: [ActivityKind, string[]][] = [
+  ['command', ['终端', 'Bash', 'bash', 'Shell', 'shell', 'exec', 'exec_command', 'run_shell_command', 'execute_bash', 'local_shell']],
+  ['read', ['Read', 'read_file', 'ReadFile', 'ReadMediaFile', 'imageView', 'view_image', 'read', 'list_attachments', 'LS', 'ls']],
+  ['search', ['Grep', 'Glob', 'grep_search', 'file_search', 'Search', 'codebase_search', 'find']],
+  ['web', ['webSearch', 'WebSearch', 'web_search', 'WebFetch', 'FetchURL', 'fetch', 'tavily_search']],
+  ['edit', ['Write', 'Edit', 'MultiEdit', 'str_replace', 'fs_write', 'apply_patch', 'write_file', 'edit_file']],
+  ['note', ['NotifyUser', 'TodoList', 'TodoWrite', 'update_plan', 'contextCompaction', 'sleep', 'WaitFor', 'TaskOutput', 'TaskStop', 'TaskList']],
+];
+export function activityKind(item: Item): ActivityKind {
+  if (item.type === 'reasoning') return 'thinking';
+  if (item.type === 'plan') return 'note';
+  if (item.type === 'file_change') return 'edit';
+  if (item.type === 'subagent') return 'agent';
+  const name = String(item.name || ''), short = name.split('__').pop() || name;
+  for (const [kind, names] of toolSets) if (names.includes(short)) return kind;
+  if (short.startsWith('tavily') || short.startsWith('browser')) return 'web';
+  if (short === 'js' || short.startsWith('computer') || name.includes('kimi-cu')) return 'app';
+  if (['Agent', 'Task', 'spawn_agent'].includes(short)) return 'agent';
+  return 'other';
+}
+const summaries: Record<ActivityKind, (n: number) => string> = { thinking: () => '思考过程', read: n => `查看了 ${n} 个文件`, search: n => `搜索了 ${n} 次`, command: n => `运行了 ${n} 条命令`, edit: n => `编辑了 ${n} 个文件`, app: n => `操作了 ${n} 次应用`, web: n => `浏览了 ${n} 个网页`, agent: n => `调用了 ${n} 次子 Agent`, note: n => `更新了 ${n} 次进度`, other: n => `执行了 ${n} 次工具调用` };
+const progressive: Record<ActivityKind, string> = { thinking: '正在思考', read: '正在查看文件', search: '正在搜索', command: '正在运行命令', edit: '正在编辑文件', app: '正在操作应用', web: '正在浏览网页', agent: '正在协作', note: '正在更新进度', other: '正在调用工具' };
+const order: ActivityKind[] = ['read', 'search', 'command', 'edit', 'app', 'web', 'agent', 'note', 'other'];
+export function activitySummary(items: Item[], running: boolean) {
+  const steps = items.filter(i => i.type !== 'reasoning' || (i.text || '').trim() || i.status === 'running');
+  const counts = new Map<ActivityKind, number>();
+  for (const item of steps) if (item.status !== 'running' || !running) { const kind = activityKind(item); counts.set(kind, (counts.get(kind) || 0) + 1); }
+  const done = order.filter(k => counts.has(k)).slice(0, 3).map(k => summaries[k](counts.get(k)!)).join(' · ') || summaries.thinking(1);
+  if (!running) return done;
+  const live = steps.findLast(i => i.status === 'running'), now = live ? progressive[activityKind(live)] : '正在思考';
+  return done === summaries.thinking(1) ? now : `${now} · 已${done}`;
+}
+export function activityIcon(kind: ActivityKind) {
+  return ({ thinking: 'lightbulb', read: 'doc', search: 'magnify', command: 'terminal', edit: 'edit', app: 'display', web: 'globe', agent: 'person2', note: 'checklist', other: 'wrench' } as const)[kind];
+}
+export function activityTitle(item: Item) {
+  if (item.type === 'reasoning') return item.status === 'running' ? '正在思考' : '思考过程';
+  if (item.type === 'file_change') return '编辑';
+  if (item.type === 'plan') return '执行计划';
+  if (item.type === 'subagent') return '协作 Agent';
+  const name = String(item.name || '工具'), short = name.split('__').pop() || name;
+  if (short === 'js') return '运行脚本';
+  return ({ command: '运行', read: '查看', search: '搜索', edit: '编辑', app: '操作应用', web: /search/i.test(name) ? '网页搜索' : '打开网页', agent: '协作 Agent', thinking: '思考过程', note: ({ NotifyUser: '汇报进度', TodoList: '更新待办', TodoWrite: '更新待办', update_plan: '更新计划', contextCompaction: '压缩上下文', sleep: '等待', WaitFor: '等待任务' } as Record<string, string>)[short] || short, other: short } as Record<ActivityKind, string>)[activityKind(item)];
+}
+export function displayCommand(value: string) {
+  let text = value.trim();
+  for (const prefix of ['/bin/zsh -lc ', '/bin/bash -lc ', 'bash -lc ', 'zsh -lc ', '/bin/sh -c ', 'sh -c ']) if (text.startsWith(prefix)) {
+    text = text.slice(prefix.length).trim(); const q = text[0]; if ((q === '"' || q === "'") && text.endsWith(q)) text = text.slice(1, -1); break;
+  }
+  return text;
+}
+export function activityDetail(item: Item) {
+  if (item.type === 'reasoning') return '';
+  const kind = activityKind(item), summary = toolSummary(item);
+  return kind === 'command' ? displayCommand(summary) : summary;
+}
+// User prompts can carry wrapped attachments and client context; show them as chips, not raw tags.
+const attachment = /<attachment name=("(?:[^"\\]|\\.)*")>[\s\S]*?<\/attachment>/g;
+export function userMessage(text = '') {
+  const names: string[] = [];
+  for (const m of text.matchAll(attachment)) { try { names.push(JSON.parse(m[1])); } catch { names.push('附件'); } }
+  return { names, text: text.replace(attachment, '').replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '').trim() };
 }

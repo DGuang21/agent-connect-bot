@@ -1,5 +1,5 @@
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
-import { kimiQuota } from './quota';
+import { readAccountQuota, kimiQuotaAccount, kimiQuota } from './quota';
 import { checkedArtifact, type ArtifactFile } from './artifacts';
 import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
@@ -256,7 +256,10 @@ export class KimiClient {
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) content.push({ type: 'image', name: a.name, source: { kind: 'base64', media_type: a.mime, data: a.data } });
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(options?.plan != null ? { plan_mode: options.plan } : {}), ...(options?.goal ? { goal_objective: options.goal } : {}), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
   }
-  async quota(device: string) { return kimiQuota(await this.request(this.path(device, '/api/v1/oauth/usage'))); }
+  async quota(device: string) {
+    return readAccountQuota(this.request(this.path(device, '/api/v1/oauth/usage')).then(kimiQuota),
+      this.request(this.path(device, '/api/v1/oauth/userinfo')).then(kimiQuotaAccount));
+  }
   async probeUsage(device: string) {
     // Probe the documented accounting endpoint, never enumerate sessions to
     // manufacture a device-wide total. This endpoint currently reports limits.

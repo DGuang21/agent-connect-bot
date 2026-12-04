@@ -47,6 +47,19 @@ Object.assign(globalThis, {
     if (type === 'close') { sockets.delete(id); socket.onclose?.(); }
   },
 });
+const qoderStreams = new Map<string, { onEvent(chunk: string): void; onClose(message: string): void; onOpen(): void }>();
+Object.assign(globalThis, { __nativeQoderStream: (id: string, type: string, text: string) => {
+  const stream = qoderStreams.get(id); if (!stream) return;
+  if (type === 'open') stream.onOpen();
+  else if (type === 'chunk') stream.onEvent(text);
+  else { qoderStreams.delete(id); stream.onClose(text); }
+} });
+/** Server-sent events from the Qoder web API, read natively and delivered as raw text. */
+export function qoderStream(path: string, deviceId: string | undefined, onEvent: (chunk: string) => void, onClose: (message: string) => void, onOpen: () => void): { close(): void } {
+  const id = nativeUUID(); qoderStreams.set(id, { onEvent, onClose, onOpen });
+  void native('qoderStreamOpen', { id, path, ...(deviceId ? { deviceId } : {}) }).catch(error => { qoderStreams.delete(id); onClose(error instanceof Error ? error.message : '连接失败'); });
+  return { close() { if (!qoderStreams.delete(id)) return; void native('qoderStreamClose', { id }).catch(() => {}); } };
+}
 export function socket(url: string, headers: Record<string, string>, relay = false): Socket {
   const id = nativeUUID();
   const value: Socket = { onopen: null, onmessage: null, onerror: null, onclose: null,

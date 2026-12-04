@@ -14,7 +14,7 @@ struct DevicesSettingsView: View {
                 VStack(spacing: 12) {
                     if let notice = model.accountNotice { Label(notice, systemImage: "checkmark.circle.fill").foregroundStyle(Color.agentAccent).font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(12).background(Color.agentAccent.opacity(0.07), in: RoundedRectangle(cornerRadius: 10)) }
                     SettingsSectionHeader(title: "远程 Agent", detail: "登录账号后，账号下运行中的设备会自动出现。")
-                    ForEach(["codex", "kimi"], id: \.self) { provider in accountCard(provider) }
+                    ForEach(["codex", "kimi", "qoder-web"], id: \.self) { provider in accountCard(provider) }
                     DSHRemoteSettingsView()
                     SettingsSectionHeader(title: "本机 Agent", detail: "复用各 Agent 在本机的登录和配置，接入后可在指定项目里运行任务。")
                     ForEach(model.localAgents) { agent in LocalAgentRow(agent: agent).environment(model) }
@@ -28,7 +28,7 @@ struct DevicesSettingsView: View {
     }
     private func accountCard(_ provider: String) -> some View {
         let account = model.accounts.first { $0.id == provider }, devices = model.devices.filter { $0.provider == provider }, busy = model.accountBusy == provider
-        let connected = account?.connected == true, codex = provider == "codex", verified = !codex || account?.authorized == true
+        let connected = account?.connected == true, codex = provider == "codex", web = provider == "qoder-web", verified = !codex || account?.authorized == true
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 AgentMark(provider: provider, size: 38)
@@ -42,13 +42,13 @@ struct DevicesSettingsView: View {
                 if connected { accountMenu(provider, verified: verified, busy: busy) }
             }
             if !connected {
-                Text(codex ? "登录 ChatGPT 账号后验证本客户端，再用配对码逐台接入 Codex 主机。" : "授权 Kimi 账号后，运行 Kimi Remote 的设备会自动出现。").font(.callout).foregroundStyle(.secondary)
+                Text(codex ? "登录 ChatGPT 账号后验证本客户端，再用配对码逐台接入 Codex 主机。" : web ? "在应用内完成 Qoder 账号授权后，在线环境和会话会通过原生协议同步。" : "授权 Kimi 账号后，运行 Kimi Remote 的设备会自动出现。").font(.callout).foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     if codex {
                         Button("使用本机 Codex 账号") { model.accountAction("desktopLogin", provider: provider) }.buttonStyle(.borderedProminent)
                         Button("登录其他账号") { model.accountAction("login", provider: provider) }.buttonStyle(.bordered)
                     } else {
-                        Button("连接 Kimi") { model.accountAction("login", provider: provider) }.buttonStyle(.borderedProminent)
+                        Button(web ? "连接 Qoder 在线" : "连接 Kimi") { model.accountAction("login", provider: provider) }.buttonStyle(.borderedProminent)
                     }
                 }.disabled(busy)
             } else {
@@ -65,14 +65,19 @@ struct DevicesSettingsView: View {
                         }
                         Button { model.refresh() } label: { Label("刷新主机", systemImage: "arrow.clockwise") }.buttonStyle(.bordered)
                     } else {
-                        Button { kimiGuide.toggle() } label: { Label("添加设备", systemImage: "plus") }.buttonStyle(.borderedProminent)
-                        Button { model.refresh() } label: { Label("刷新设备", systemImage: "arrow.clockwise") }.buttonStyle(.bordered)
+                        if web {
+                            Button("查看在线会话") { model.showQoderSessions() }.buttonStyle(.borderedProminent)
+                            Button { model.refresh() } label: { Label("刷新在线环境", systemImage: "arrow.clockwise") }.buttonStyle(.bordered)
+                        } else {
+                            Button { kimiGuide.toggle() } label: { Label("添加设备", systemImage: "plus") }.buttonStyle(.borderedProminent)
+                            Button { model.refresh() } label: { Label("刷新设备", systemImage: "arrow.clockwise") }.buttonStyle(.bordered)
+                        }
                     }
                 }.disabled(busy)
-                if !codex && kimiGuide { kimiAddGuide(busy: busy) }
+                if !codex && !web && kimiGuide { kimiAddGuide(busy: busy) }
                 if codex && pairingDeviceID == "manual" { pairingForm(device: nil, busy: busy) }
                 if !devices.isEmpty {
-                    Text(codex ? "账号内的主机 · \(devices.count)" : "设备 · \(devices.count)").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.top, 2)
+                    Text(codex ? "账号内的主机 · \(devices.count)" : web ? "在线环境 · \(devices.count)" : "设备 · \(devices.count)").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.top, 2)
                     VStack(spacing: 0) {
                         ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                             if index > 0 { Divider() }
@@ -80,7 +85,7 @@ struct DevicesSettingsView: View {
                         }
                     }.padding(.horizontal, 12).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 11)).overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.05)))
                 } else if verified {
-                    Text(codex ? "账号下还没有发现主机。可直接用目标主机生成的配对码添加。" : "还没有发现设备。在目标设备的 Kimi Code 中用同一账号登录并保持 Kimi Remote 运行，然后刷新。").font(.callout).foregroundStyle(.secondary)
+                    Text(codex ? "账号下还没有发现主机。可直接用目标主机生成的配对码添加。" : web ? "还没有发现在线环境。请确认 Qoder 远程环境在线，然后刷新。" : "还没有发现设备。在目标设备的 Kimi Code 中用同一账号登录并保持 Kimi Remote 运行，然后刷新。").font(.callout).foregroundStyle(.secondary)
                 }
             }
             if let login = model.loginPrompt, login.provider == provider {
@@ -106,7 +111,7 @@ struct DevicesSettingsView: View {
     private func accountSummary(_ provider: String, connected: Bool, verified: Bool, devices: [RemoteDevice]) -> String {
         guard connected else { return provider == "codex" ? "未登录" : "未连接" }
         if provider == "codex" { return verified ? "已登录 · 已配对 \(devices.filter(\.admitted).count) / 发现 \(devices.count) 台主机" : "已登录 · 本客户端待验证" }
-        return "已连接 · \(devices.filter(\.online).count) / \(devices.count) 台设备在线"
+        return provider == "qoder-web" ? "已连接 · \(devices.filter(\.online).count) / \(devices.count) 个环境在线" : "已连接 · \(devices.filter(\.online).count) / \(devices.count) 台设备在线"
     }
     private func accountMenu(_ provider: String, verified: Bool, busy: Bool) -> some View {
         Menu {

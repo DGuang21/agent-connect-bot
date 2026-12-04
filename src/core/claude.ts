@@ -2,9 +2,17 @@ import type { Frame, Session, Turn } from './kimi';
 import { claudeContext } from './context';
 import { dispatchInstructions, noCapabilities, textAttachments, type AgentCapabilities, type SendOptions, type ChatAgent, type CreateOptions, type DeviceOptions, type MCPServer, type SessionAction } from './agent';
 import type { ProcessTransport } from './stdio';
+import { SDKSubagents } from './sdk-subagents';
 import { claudeChanges } from './diff';
 type ClaudeIO = { label?: string; alias?: string; sessionArgs?: (fresh: boolean, id: string) => string[]; available(): Promise<boolean>; process(cwd: string, args: string[]): Promise<ProcessTransport>; sessions(): Promise<Session[]>; history(id: string): Promise<any[]>; manage?(id: string, action: 'archive' | 'delete'): Promise<void>; uuid(): string };
-type State = { session: Session; turns: Turn[]; running: boolean; process?: ProcessTransport; start?: Promise<void>; listeners: Set<(f: Frame) => void>; status: Set<(s: string) => void>; caps: AgentCapabilities; requests: Map<string, any>; controls: Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>; fresh: boolean; mcpServers: MCPServer[]; snapshotTimer?: ReturnType<typeof setTimeout> };
+export const claudePermissions = [
+  { id: 'default', name: '默认权限', detail: '按 Agent 的规则逐项审批' },
+  { id: 'acceptEdits', name: '允许文件编辑', detail: '自动接受文件修改，命令仍需审批' },
+  { id: 'auto', name: '自动判断', detail: '由 Agent 判断哪些操作需要你确认' },
+  { id: 'dontAsk', name: '不询问', detail: '未预先允许的操作直接拒绝，不弹审批' },
+  { id: 'bypassPermissions', name: '完全访问', detail: '跳过全部审批：可直接修改文件、执行命令' },
+];
+type State = { children: SDKSubagents; session: Session; turns: Turn[]; running: boolean; process?: ProcessTransport; start?: Promise<void>; listeners: Set<(f: Frame) => void>; status: Set<(s: string) => void>; caps: AgentCapabilities; requests: Map<string, any>; controls: Map<string, { resolve: (v: any) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>; fresh: boolean; mcpServers: MCPServer[]; snapshotTimer?: ReturnType<typeof setTimeout>; permission?: string; plan?: boolean };
 export class ClaudeClient implements ChatAgent {
   private states = new Map<string, State>();
   private managing = new Set<string>();
@@ -13,9 +21,10 @@ export class ClaudeClient implements ChatAgent {
   private get name() { return this.io.label || 'Claude Code'; }
   get authorized() { return true; }
   restore() { return this.io.available(); }
+  readonly listsOffline = true;
   async devices() { return { devices: [{ device_id: 'localhost', alias: '本机 · ' + (this.io.alias || 'Claude Code'), status: await this.io.available() ? 'online' : 'offline' }] }; }
   private state(id: string) { const s = this.states.get(id); if (!s) throw new Error(this.name + ' 会话不存在，请刷新'); return s; }
-  private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: [{ id: "default", name: "默认权限" }, { id: "acceptEdits", name: "允许文件编辑" }], images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
+  private add(session: Session, fresh = false) { let s = this.states.get(session.id); if (!s) { s = { children: new SDKSubagents(), session, fresh, mcpServers: [], turns: [], running: false, listeners: new Set(), status: new Set(), requests: new Map(), controls: new Map(), caps: { ...noCapabilities(), permissions: claudePermissions, images: true, files: true, plan: true, modes: [{ id: 'manual', name: '常规' }, { id: 'plan', name: '计划' }] } }; this.states.set(session.id, s); }; s.session = { ...s.session, ...session }; return s; }
   async sessions(_device: string, cursor?: string) { const rows = await this.io.sessions(); for (const row of rows) this.add(row); const at = Number(cursor) || 0; return { items: rows.slice(at, at + 50), has_more: rows.length > at + 50, next_page_token: rows.length > at + 50 ? String(at + 50) : undefined }; }
   async deviceOptions(): Promise<DeviceOptions> { return { actions: this.io.manage ? ['archive', 'delete'] : [], models: [...this.states.values()].find(s => s.caps.models.length)?.caps.models || [], workspace: true, dispatch: true }; }
   async sessionAction(_device: string, id: string, action: SessionAction) {
@@ -54,12 +63,13 @@ export class ClaudeClient implements ChatAgent {
     if (!id) return () => {};
     const s = this.state(id); s.listeners.add(frame); s.status.add(status); let stopped = false; status(s.process ? '已连接' : '正在连接');
     void this.connect(s).then(() => { if (!stopped) { this.snapshot(s); status('已连接'); } }, e => { if (!stopped) status(e.message); });
-    return () => { stopped = true; s.listeners.delete(frame); s.status.delete(status); if (!s.listeners.size && !s.running) { s.process?.close(); s.process = undefined; s.turns = []; } };
+    return () => { stopped = true; s.listeners.delete(frame); s.status.delete(status); if (!s.listeners.size && !s.running) { s.process?.close(); s.process = undefined; s.turns = []; s.children = new SDKSubagents(); } };
   }
   private appendMessage(s: State, m: any) {
     if (m.type === 'assistant' && m.message?.usage) this.emit(s, { type: 'message.usage', message_id: m.message.id || m.uuid, model: m.message.model, usage: m.message.usage, timestamp: m.timestamp });
     if (m.type === 'assistant' && m.message?.usage) { const old = this.lastUsage.get(s.session.id); this.lastUsage.set(s.session.id, { usage: m.message.usage, model: m.message.model, total: old && old.model === m.message.model ? old.total : undefined }); }
-    const content = m.message?.content; if (!content) return;
+    m = s.children.consume(m, s.turns);
+    const content = m?.message?.content; if (!content) return;
     const id = m.uuid || m.message?.id || this.io.uuid(); if (s.turns.some(t => t.turn_id === id)) return;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     const items = blocks.map((b: any, i: number) => ({ item_id: id + ':' + i, type: b.type === 'tool_use' ? 'tool_call' : b.type === 'tool_result' ? 'tool_call' : b.type === 'thinking' ? 'reasoning' : m.type === 'user' ? 'user_message' : 'assistant_message', text: b.text || b.thinking || (b.type === 'image' ? '[图片]' : ''), name: b.name || '工具结果', input_text: b.input ? JSON.stringify(b.input, null, 2) : '', output: b.type === 'tool_result' ? typeof b.content === 'string' ? b.content : JSON.stringify(b.content) : '', status: 'ended' }));
@@ -78,13 +88,15 @@ export class ClaudeClient implements ChatAgent {
       s.requests.set(m.request_id, r); this.emit(s, { type: 'interaction', status: 'pending', kind: 'approval', interaction_id: m.request_id, request: { tool_name: r.tool_name, action: r.tool_name + '\n' + JSON.stringify(r.input, null, 2) } }); return;
     }
     if (m.type === 'assistant' || m.type === 'user') { s.turns = s.turns.filter(t => t.turn_id !== 'stream'); this.appendMessage(s, m); this.snapshot(s); }
-    if (m.type === 'stream_event' && m.event?.type === 'content_block_delta') {
+    if (m.type === 'system' && !s.children.consume(m, s.turns)) this.snapshot(s);
+    if (!m.parent_tool_use_id && m.type === 'stream_event' && m.event?.type === 'content_block_delta') {
       let turn = s.turns.find(t => t.turn_id === 'stream'); if (!turn) { turn = { turn_id: 'stream', ordinal: s.turns.length, items: [{ item_id: 'stream:answer', type: 'assistant_message', text: '' }] }; s.turns.push(turn); }
       turn.items[0].text += m.event.delta?.text || ''; if (!s.snapshotTimer) s.snapshotTimer = setTimeout(() => { s.snapshotTimer = undefined; this.snapshot(s); }, 100);
     }
     if (m.type === 'result') { clearTimeout(s.snapshotTimer); s.snapshotTimer = undefined; this.snapshot(s); s.fresh = false; s.running = false; this.emit(s, { type: 'usage', usage: { costUSD: m.total_cost_usd, durationMs: m.duration_ms, ...m.usage } }); this.emit(s, { type: 'turn.ended', turn: { turn_id: 'run:' + s.session.id, ordinal: s.turns.length, status: 'ended', items: [] } }); if (m.is_error) this.emit(s, { type: 'turns.failed', msg: (m.errors || []).join('\n') || m.result || this.name + ' 执行失败' }); }
     if (m.type === 'system' && m.subtype === 'api_retry' && [401, 403].includes(m.error_status)) { this.emit(s, { type: 'turns.failed', msg: 'Claude Code 登录或模型配置失效（' + m.error_status + '），请在官方 CLI 重新登录后重试' }); void this.control(s, { subtype: 'interrupt' }).catch(() => {}); }
     if (m.type === 'assistant' && m.error === 'authentication_failed') { this.emit(s, { type: 'turns.failed', msg: this.name + ' CLI 未登录，请在设置里登录后重试' }); void this.control(s, { subtype: 'interrupt' }).catch(() => {}); return; }
+    if (m.type === 'system' && typeof m.permissionMode === 'string' && m.permissionMode !== 'plan' && (m.subtype === 'init' || m.subtype === 'status')) { if (m.permissionMode !== s.permission) { s.permission = m.permissionMode; this.emit(s, { type: 'model', permission: m.permissionMode }); } }
     if (m.type === 'system' && m.subtype === 'init') {
       // Qoder lists slash commands as names and skills as names or objects.
       const named = (v: any) => typeof v === 'string' ? { name: v, description: '' } : { name: String(v?.name ?? ''), description: String(v?.description ?? '') };
@@ -102,7 +114,13 @@ export class ClaudeClient implements ChatAgent {
   async send(_device: string, id: string, text: string, messageId: string, options?: SendOptions) {
     const s = this.state(id); await this.connect(s); if (s.running) throw new Error(this.name + ' 正在处理任务');
     if (this.managing.has(id)) throw new Error('正在管理此会话，请稍后重试');
-    if (options?.plan != null || options?.permission) await this.control(s, { subtype: 'set_permission_mode', mode: options.plan ? 'plan' : options.permission || 'default' });
+    // Only switch when the user changed plan or permission; the launch mode (full access by default) stays otherwise.
+    const permission = options?.permission || s.permission, plan = options?.plan ?? s.plan ?? false;
+    if (permission !== s.permission || plan !== (s.plan ?? false)) {
+      const mode = plan ? 'plan' : permission || 'default';
+      await this.control(s, { subtype: 'set_permission_mode', mode }); s.permission = permission; s.plan = plan;
+      this.emit(s, { type: 'model', permission: mode === 'plan' ? permission : mode });
+    }
     if (options?.model) await this.control(s, { subtype: 'set_model', model: options.model });
     const content: any[] = [{ type: 'text', text: (options?.skill ? '/' + options.skill.name + ' ' : '') + text + textAttachments(options) }];
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) content.push({ type: 'image', source: { type: 'base64', media_type: a.mime, data: a.data } });

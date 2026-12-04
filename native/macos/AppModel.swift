@@ -31,12 +31,31 @@ struct HubState: Codable { let accounts: [AgentAccount]; let devices: [RemoteDev
 struct ChatMessage: Identifiable, Equatable, TranscriptItem {
     private static let attachmentPattern = try! NSRegularExpression(pattern: #"<attachment name=(\"(?:[^\"\\]|\\.)*\")>[\s\S]*?</attachment>"#)
     let artifacts: [ArtifactReference]
+    let agentSteps: [HistoryLine]
+    let historyKey: String
+    let agentDescription: String
+    let agentActivity: String
+    let agentStatus: String
     let turnID: String; let phase: String
     let fileDiffs: [DiffFile]
+    /// Agent Connect's own traffic, tagged by the host: dispatch requests an Agent wrote,
+    /// results sent back to it, and the brief that opens a handed-off conversation.
+    let dispatchRequests: [DispatchRequestView]
+    let dispatchResult: DispatchResultView?
+    let handoff: HandoffBrief?
     let id: String; let type: String; let text: String; let name: String; let input: String; let output: String; let running: Bool; let attachmentNames: [String]
     /// Host timestamps (Kimi `created_at`/`started_at`/`ended_at`, Codex turn times) and measured duration.
     let startedAt: Date?; let endedAt: Date?; let durationMs: Double?
     init(_ value: [String: Any], turn: String) {
+        agentSteps = (value["agent_steps"] as? [[String: String]] ?? []).compactMap {
+            guard let id = $0["id"], let title = $0["title"] else { return nil }
+            let role = $0["role"] ?? (title == "回复" ? "assistant" : "tool")
+            return HistoryLine(id: id, role: role, title: title, text: $0["text"] ?? "", input: $0["input"] ?? "")
+        }
+        historyKey = value["item_id"] as? String ?? turn
+        agentDescription = value["agent_description"] as? String ?? ""
+        agentActivity = value["agent_activity"] as? String ?? ""
+        agentStatus = value["status"] as? String ?? ""
         turnID = turn; phase = value["phase"] as? String ?? ""
         startedAt = ChatTimes.date(value["started_at"]) ?? ChatTimes.date(value["created_at"])
         endedAt = ChatTimes.date(value["ended_at"])
@@ -46,7 +65,12 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
         else if value["type"] as? String == "tool_call", value["status"] as? String != "running", let arguments = value["input"] as? [String: Any] { fileDiffs = DiffFile.fromToolCall(name: value["name"] as? String ?? "", input: arguments) }
         else { fileDiffs = [] }
         artifacts = ArtifactReference.extract(value)
-        id = turn + "/" + (value["item_id"] as? String ?? UUID().uuidString); type = value["type"] as? String ?? "tool_call"
+        dispatchRequests = (value["dispatch_requests"] as? [[String: Any]] ?? []).map { DispatchRequestView(action: $0["action"] as? String ?? "", title: $0["title"] as? String ?? "", detail: $0["detail"] as? String ?? "") }
+        dispatchResult = (value["dispatch_result"] as? [String: Any]).map { r in DispatchResultView(count: r["count"] as? Int ?? 0, failed: r["failed"] as? Int ?? 0, notes: (r["notes"] as? [[String: Any]] ?? []).map { .init(action: $0["action"] as? String ?? "", ok: $0["ok"] as? Bool ?? false, error: $0["error"] as? String ?? "") }) }
+        handoff = (value["handoff"] as? [String: Any]).map { HandoffBrief(agent: $0["agent"] as? String ?? "", title: $0["title"] as? String ?? "", cwd: $0["cwd"] as? String ?? "", full: $0["mode"] as? String == "full") }
+        id = turn + "/" + (value["item_id"] as? String ?? UUID().uuidString)
+        // Results Agent Connect sent back belong to the Agent's turn, not to the person.
+        type = value["context_kind"] as? String == "dispatch_result" ? "dispatch_result" : value["type"] as? String ?? "tool_call"
         let raw = value["text"] as? String ?? ""
         let regex = Self.attachmentPattern
         // Most items carry no attachment; skip both regex passes for them.
@@ -65,6 +89,12 @@ struct ChatMessage: Identifiable, Equatable, TranscriptItem {
         output = value["output"] as? String ?? ""; running = value["status"] as? String == "running"
     }
 }
+struct DispatchRequestView: Equatable { let action: String; let title: String; let detail: String }
+struct DispatchResultView: Equatable {
+    struct Note: Equatable { let action: String; let ok: Bool; let error: String }
+    let count: Int; let failed: Int; let notes: [Note]
+}
+struct HandoffBrief: Equatable { let agent: String; let title: String; let cwd: String; let full: Bool }
 struct TurnTime: Equatable { var started: Date?; var ended: Date?; var durationMs: Double? }
 struct AgentInteraction: Identifiable { let id: String; let kind: String; let request: [String: Any] }
 struct LoginPrompt { let provider: String; let code: String; let url: String }
@@ -81,14 +111,24 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     private(set) var chatBlocks: [ChatBlock] = []
     /// Distinct changed file paths across message changes and per-turn diffs.
     private(set) var changedFileCount = 0
-    private func recountChanges() { changedFileCount = Set(messages.flatMap(\.fileDiffs).map(\.path) + turnDiffs.values.flatMap { DiffFile.parse($0).map(\.path) }).count }
+    @ObservationIgnored private var turnDiffPaths = Set<String>()
+    private func recountChanges() {
+        var paths = turnDiffPaths
+        for item in messages { for file in item.fileDiffs { paths.insert(file.path) } }
+        if changedFileCount != paths.count { changedFileCount = paths.count }
+    }
     /// When each turn started and finished, for "· 23s" durations and the reply's time stamp.
     var turnTimes: [String: TurnTime] = [:]
     var conversationModel: String = ""
     /// Reasoning level and permission the host reports as in effect for this conversation.
     var conversationEffort: String = ""
     var conversationPermission: String = ""
-    var turnDiffs: [String: String] = [:] { didSet { recountChanges() } }
+    var turnDiffs: [String: String] = [:] {
+        didSet {
+            turnDiffPaths = Set(turnDiffs.values.flatMap { DiffFile.parse($0).map(\.path) })
+            recountChanges()
+        }
+    }
     var planSteps: [PlanStep] = []
     var goalSummary: String = ""
     var usageSummary: String = ""
@@ -110,8 +150,15 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var localAgents: [LocalAgent] = []
     var capabilities = AgentCapabilities()
     var composer = ComposerOptions()
+    var excerptsByConversation = [String: [ChatExcerpt]]()
+    var sideParent: String?
+    var pendingHandoff: HandoffRequest?
+    var handoffBusy = false
+    var sideThreads = [String: SideThread]()
+    var sideSessions = UserDefaults.standard.dictionary(forKey: "chat.sideSessions") as? [String: String] ?? [:]
     var composerFocusToken = 0
     var artifact: ArtifactPreview?
+    var childHistoryFiles: [String: QoderChildFile] = [:]
     var artifactExpanded = false
     var showingStatistics = false
     var quotas: [DeviceQuota] = []
@@ -123,9 +170,10 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     var devices: [RemoteDevice] = []
     var conversations: [AgentConversation] = []
     var customGroups = CustomConversationGroup.load()
-    var conversationGrouping = UserDefaults.standard.string(forKey: "conversations.grouping") ?? "merged"
-    var groupManagerPresented = false
-    var groupConversationID: String?
+    var conversationGrouping = ConversationGrouping(rawValue: UserDefaults.standard.string(forKey: "conversations.grouping") ?? "") ?? .merged {
+        didSet { UserDefaults.standard.set(conversationGrouping.rawValue, forKey: "conversations.grouping") }
+    }
+    var groupEditor: CustomConversationGroup?
     var scope: String? = "all"
     var search = "" { didSet { scheduleSearch() } }
     // Debounced copy of `search` used for filtering, so typing stays responsive.
@@ -143,7 +191,10 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     struct FilterKey: Equatable { let conversations: [AgentConversation]; let scope: String?; let query: String; let groups: [String: Set<String>]; let devices: [RemoteDevice]; let descriptions: [String: String]; let hostGroups: [String: String] }
     var focusSearch = false
     var compactConversationList = false
-    private(set) var dualColumnMode = UserDefaults.standard.bool(forKey: "layout.dualColumn")
+    private(set) var dualColumnMode = UserDefaults.standard.object(forKey: "layout.dualColumn") as? Bool ?? true
+    var inspectorOpen = UserDefaults.standard.bool(forKey: "chat.inspector") {
+        didSet { UserDefaults.standard.set(inspectorOpen, forKey: "chat.inspector") }
+    }
     var selectedID: String?
     // Selected-conversation state lives in `chat`, so streaming updates only
     // re-render views observing it, not the sidebar or conversation list.
@@ -237,14 +288,17 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         let names = Dictionary(devices.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         let descriptions = preferences["descriptions"] as? [String: String] ?? [:]
         let hostDevices = scope?.hasPrefix("host:") == true ? Set(deviceGroups.first { $0.id == String(scope!.dropFirst(5)) }?.devices.map(\.id) ?? []) : []
+        let members = currentCustomGroup?.conversations
+        let workspaceItems = scope?.hasPrefix("workspace:") == true ? Set(workspaceChoices.first { $0.id == scope }?.items.map(\.id) ?? []) : []
         return conversations.filter { item in
             let matches: Bool
             switch scope ?? "all" {
             case "running": matches = item.isRunning
-            case let value where value.hasPrefix("group:"): matches = customGroups.first { $0.id == String(value.dropFirst(6)) }?.conversations.contains(item.id) == true
+            case let value where value.hasPrefix("group:"): matches = members?.contains(item.id) == true
             case let value where value.hasPrefix("host:"): matches = hostDevices.contains(item.deviceId)
             case let value where value.hasPrefix("provider:"): matches = Self.brand(item.provider) == String(value.dropFirst(9))
             case let value where value.hasPrefix("device:"): matches = item.deviceId == String(value.dropFirst(7))
+            case let value where value.hasPrefix("workspace:"): matches = workspaceItems.contains(item.id)
             default: matches = true
             }
             return matches && (query.isEmpty || [item.title, item.preview, item.cwd, item.provider, item.deviceId == "assistant" ? "AI 调度" : names[item.deviceId] ?? "远程设备", descriptions[item.deviceId] ?? ""].joined(separator: " ").localizedCaseInsensitiveContains(query))
@@ -255,6 +309,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         case "all": return "全部对话"
         case "running": return "进行中"
         case let value where value.hasPrefix("group:"): return customGroups.first { $0.id == String(value.dropFirst(6)) }?.name ?? "分组"
+        case let value where value.hasPrefix("workspace:"): return workspaceChoices.first { $0.id == value }?.title ?? "工作区"
         case let value where value.hasPrefix("host:"): return deviceGroups.first { $0.id == String(value.dropFirst(5)) }?.name ?? "设备"
         case let value where value.hasPrefix("provider:"): return agentName(String(value.dropFirst(9)))
         case let value where value.hasPrefix("device:"): return deviceName(String(value.dropFirst(7)))
@@ -262,7 +317,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         }
     }
     func deviceName(_ id: String) -> String { id == "assistant" ? "AI 调度" : devices.first { $0.id == id }?.name ?? "远程设备" }
-    func agentName(_ id: String) -> String { ["assistant": "AI 调度", "codex": "Codex", "kimi": "Kimi Code", "claude": "Claude Code", "qoder": "Qoder", "hermes": "Hermes", "openclaw": "OpenClaw", "deepseek": "DeepSeek Harness"][Self.brand(id)] ?? id }
+    func agentName(_ id: String) -> String { ["assistant": "AI 调度", "codex": "Codex", "kimi": "Kimi Code", "claude": "Claude Code", "qoder": "Qoder 本机", "qoder-web": "Qoder 在线", "hermes": "Hermes", "openclaw": "OpenClaw", "deepseek": "DeepSeek Harness"][Self.brand(id)] ?? id }
     func start() async {
         guard !started else { return }; started = true
         statistics.start()
@@ -280,6 +335,7 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if let scope, scope.hasPrefix("device:"), !connectedDevices.contains(where: { $0.id == String(scope.dropFirst(7)) }) { self.scope = "all" }
     }
     private func receive(_ kind: String, _ value: [String: Any]) {
+        if kind == "sideChat" { receiveSide(value); return }
         if kind.hasPrefix("usage") { statistics.receive(kind, value); return }
         if kind == "deviceOptions", let id = value["id"] as? String, let data = try? JSONSerialization.data(withJSONObject: value), let options = try? JSONDecoder().decode(DeviceFeatures.self, from: data) { deviceFeatures[id] = options; return }
         if kind == "quotas", let data = try? JSONSerialization.data(withJSONObject: value["rows"] ?? []), let rows = try? JSONDecoder().decode([DeviceQuota].self, from: data) { quotas = rows; return }
@@ -341,7 +397,16 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         } else if kind == "login" {
             accountBusy = nil
             if let failure = value["error"] as? String { error = failure; loginPrompt = nil }
-            else if value["complete"] as? Bool == true { loginPrompt = nil; accountNotice = value["provider"] as? String == "codex" ? "账号已登录。Codex 主机需要逐台配对接入。" : "账号已连接，正在同步设备。" }
+            else if value["complete"] as? Bool == true {
+                loginPrompt = nil
+                let provider = value["provider"] as? String
+                if provider == "qoder-web" {
+                    accountNotice = "Qoder 在线已连接。"
+                    showQoderSessions()
+                } else {
+                    accountNotice = provider == "codex" ? "账号已登录。Codex 主机需要逐台配对接入。" : provider == "qoder" ? "Qoder 本机已登录。" : "账号已连接，正在同步设备。"
+                }
+            }
             else { loginPrompt = LoginPrompt(provider: value["provider"] as? String ?? "", code: value["code"] as? String ?? "", url: value["url"] as? String ?? "") }
         } else if kind == "fatal" { error = value["message"] as? String }
     }
@@ -350,6 +415,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if id != nil { showingNewConversation = false }
         if let item = conversations.first(where: { $0.id == id }) { markRead(item) }
         guard selectedID != id else { return }
+        closeSideChat()
+        childHistoryFiles = [:]
         artifact = nil; artifactExpanded = false
         contextUsage = nil; conversationModel = ""; conversationEffort = ""; conversationPermission = ""; turnDiffs = [:]; turnTimes = [:]
         if let old = selectedID {
@@ -380,6 +447,13 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         action("more", params)
     }
     func browse(_ scope: String) { self.scope = scope; compactConversationList = false; showingNewConversation = false; showingStatistics = false }
+    func showQoderSessions() {
+        connectionsPresented = false
+        search = ""
+        if selected?.provider != "qoder-web" { select(nil) }
+        artifact = nil; artifactExpanded = false
+        browse("provider:qoder-web")
+    }
     func setDualColumnMode(_ enabled: Bool) {
         guard dualColumnMode != enabled else { return }
         dualColumnMode = enabled
@@ -428,7 +502,8 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         } catch { self.error = error.localizedDescription; return false }
     }
     func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let submitted = draft, excerpts = currentExcerpts
+        let text = ChatExcerpt.prompt(submitted, excerpts: excerpts)
         guard let key = selectedID, !text.isEmpty, !sending, connection == "已连接" else { return }
         var options: [String: Any] = ["attachments": composer.attachments.map(\.payload)]
         if capabilities.plan { options["plan"] = composer.plan }
@@ -443,19 +518,35 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         let messageID = messageIDs[key].flatMap { $0.0 == fingerprint ? $0.1 : nil } ?? UUID().uuidString
         messageIDs[key] = (fingerprint, messageID); sending = true; error = nil
         Task {
-            do { _ = try await host.call("send", ["key": key, "text": text, "messageId": messageID, "options": options]); messageIDs.removeValue(forKey: key); drafts[key] = ""; composerDrafts.removeValue(forKey: key); if selectedID == key { draft = ""; composer.attachments = []; composer.skill = ""; composer.goal = "" } }
+            do {
+                _ = try await host.call("send", ["key": key, "text": text, "messageId": messageID, "options": options])
+                messageIDs.removeValue(forKey: key)
+                finishSubmittedDraft(key, text: submitted, excerpts: excerpts)
+                composerDrafts.removeValue(forKey: key)
+                if selectedID == key { composer.attachments = []; composer.skill = ""; composer.goal = "" }
+            }
             catch { self.error = error.localizedDescription }
             sending = false
         }
     }
+    func finishSubmittedDraft(_ key: String, text: String, excerpts: [ChatExcerpt]) {
+        removeExcerpts(excerpts, from: key)
+        if drafts[key] == text { drafts.removeValue(forKey: key) }
+        if selectedID == key && draft == text { draft = "" }
+    }
     func older() {
-        guard let key = selectedID, !olderBusy else { return }; olderBusy = true
-        Task { do { _ = try await host.call("older", ["key": key]) } catch { self.error = error.localizedDescription }; olderBusy = false }
+        guard let key = selectedID else { return }; Task { _ = await loadOlder(key) }
+    }
+    func loadOlder(_ key: String) async -> Bool {
+        guard selectedID == key, !olderBusy else { return false }; olderBusy = true
+        defer { olderBusy = false }
+        do { _ = try await host.call("older", ["key": key]); return true }
+        catch { if selectedID == key { self.error = error.localizedDescription }; return false }
     }
     func accountAction(_ method: String, provider: String, code: String = "") {
         accountBusy = provider; error = nil; accountNotice = nil
         Task {
-            do { _ = try await host.call(method, ["provider": provider, "code": code]); if method == "verify" { accountNotice = "本客户端验证完成。接下来用每台 Codex 主机自己的配对码逐台接入。" } }
+            do { _ = try await host.call(method, ["provider": provider, "code": code]); if method == "verify" { accountNotice = "本客户端验证完成。接下来用每台 Codex 主机自己的配对码逐台接入。" }; if method == "login" && provider == "qoder-web" { return } }
             catch { self.error = error.localizedDescription }
             accountBusy = nil
         }

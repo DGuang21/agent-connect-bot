@@ -125,6 +125,26 @@ test('a fresh listing drops conversations deleted on the host but keeps older pa
   assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'c', 'just-created'], 'complete list drops old; running a is kept');
 });
 
+test('local Codex reconciles like remote Codex and drops cached rows the host lists as archived', async () => {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
+  let rows = [session('a', ago(1)), session('b', ago(2)), session('c', ago(30))], archived: string[] = [];
+  const hub = new AgentHub({ 'codex-local': adapter({ sessions: async () => ({ items: rows, has_more: true, next_page_token: 'next' }), archived: async () => archived }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  const device = hub.snapshot().devices[0];
+  hub.upsert(device, session('old-archived', ago(24 * 20)));
+  hub.upsert(device, session('old-kept', ago(24 * 21)));
+  rows = [session('a', ago(1)), session('c', ago(30))]; archived = ['old-archived'];
+  await hub.loadDevice(device.id);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId).sort(), ['a', 'c', 'old-kept'], 'b is gone from the newest-first page; old-archived is listed as archived');
+});
+test('a local agent that lists from disk reconciles cached rows while the agent is turned off', async () => {
+  let rows = [session('kept', '2026-12-03T10:00:00Z')];
+  const qoder = { ...adapter({ restore: async () => false, devices: async () => ({ devices: [{ device_id: 'localhost', alias: '本机 · Qoder', status: 'offline' }] }), sessions: async () => ({ items: rows, has_more: false }) }), listsOffline: true };
+  const hub = new AgentHub({ qoder }, () => {});
+  hub.seed({ devices: [{ id: '["qoder","localhost"]', provider: 'qoder', remoteId: 'localhost', name: '本机 · Qoder', status: 'offline', access: 'ready', loading: false }], sessions: [{ id: '["qoder","localhost","trashed"]', remoteId: 'trashed', provider: 'qoder', deviceId: '["qoder","localhost"]', title: 'trashed', preview: '', cwd: '', updatedAt: '2026-12-03T09:00:00Z', isRunning: false, needsAttention: false, cached: false }] });
+  await hub.restore(); await hub.refresh();
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId), ['kept']);
+});
 test('providers without a documented newest-first order only reconcile on a complete listing', async () => {
   const ago = (hours: number) => new Date(Date.now() - hours * 3600000).toISOString();
   let rows = [session('a', ago(1)), session('b', ago(2))], more = true;

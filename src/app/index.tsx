@@ -1,1 +1,1 @@
-export { default } from '../screens/EntryScreen';
+export { default } from '../mobile/home';

@@ -6,25 +6,25 @@ export type MobileCredentials = { server: string; hostId: string; deviceId: stri
 export type RelayDevice = { id: string; name: string; createdAt: string; online: boolean };
 export const errorMessage = (e: unknown) => e instanceof Error ? e.message : '操作失败，请重试';
 
-export function relayServer(input: string, allowLocal = false) {
-  let value = input.trim().replace(/\/$/, '').toLowerCase();
-  if (value.startsWith('https:')) value = value.replace(/:443$/, '');
-  if (value.startsWith('http:')) value = value.replace(/:80$/, '');
-  // Also works with the native JavaScriptCore URL implementation. Credentials,
-  // paths and query strings never become part of the relay base URL.
-  const url = new URL(value);
-  if (!url.hostname || value !== url.origin) throw new Error('请输入服务器根地址，例如 https://relay.example.com');
-  const local = /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[?::1\]?)$/.test(url.hostname);
-  if (url.protocol !== 'https:' && !(allowLocal && local && url.protocol === 'http:')) throw new Error('服务器必须使用 HTTPS；开发模式仅允许本机或局域网 HTTP');
-  return value;
-}
-export function pairingLink(server: string, ticket: string) { return `agent-connect://connect?server=${encodeURIComponent(server)}&ticket=${encodeURIComponent(ticket)}`; }
-export function parsePairingLink(input: string, allowLocal = false) {
-  if (!input.startsWith('agent-connect://connect?') || input.length > 2048) throw new Error('这不是 Agent Connect 配对二维码');
-  const params = new URLSearchParams(input.slice(input.indexOf('?') + 1));
+// Every client relays through this one server. There is no user-configurable
+// address: pairing links, host registration and phone sockets all use it.
+export const RELAY_SERVER = 'https://agent-connect-api.lixapi.cn';
+export const RELAY_SOCKET = 'wss://agent-connect-api.lixapi.cn/v1/socket';
+// Test harnesses may run a local Go relay; the shipped clients never set this.
+let override = '';
+export function setTestRelay(server: string) { override = server.replace(/\/$/, ''); }
+export function relayServer() { return override || RELAY_SERVER; }
+export function pairingLink(ticket: string) { return `agent-connect://connect?ticket=${encodeURIComponent(ticket)}`; }
+export function parsePairingLink(input: string) {
+  const value = input.trim();
+  if (!value.startsWith('agent-connect://connect?') || value.length > 2048) throw new Error('这不是 Agent Connect 配对二维码');
+  const params = new URLSearchParams(value.slice(value.indexOf('?') + 1));
   const ticket = params.get('ticket') || '';
   if (!/^[\w-]{43}$/.test(ticket)) throw new Error('二维码配对信息不完整');
-  return { server: relayServer(params.get('server') || '', allowLocal), ticket };
+  // Links from older Mac builds name a server. Only the official relay is accepted.
+  const server = params.get('server');
+  if (server != null && server.replace(/\/$/, '').toLowerCase() !== relayServer()) throw new Error('二维码指向未知服务器，请更新 Mac 客户端后重新生成');
+  return { ticket };
 }
 
 export class RelayTransport {

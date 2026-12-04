@@ -104,6 +104,6 @@ test('Codex observes native usage pushes without opening or resuming a conversat
   await client.quota('local');
   for (const listener of listeners) listener({ method: 'thread/tokenUsage/updated', params: { threadId: 'unopened', tokenUsage: { total: { inputTokens: 100, cachedInputTokens: 80, outputTokens: 20, totalTokens: 120 } } } });
   assert.equal(usage.length, 1); assert.equal(usage[0].frame.session_id, 'unopened');
-  assert.deepEqual(calls, ['account/rateLimits/read']); client.suspend();
+  assert.deepEqual(calls, ['account/rateLimits/read', 'account/read']); client.suspend();
 });
 

@@ -10,12 +10,13 @@ import { randomBytes } from 'node:crypto';
 import WebSocket from 'ws';
 import { RelayHost, type RelayHostState } from '../src/relay/host';
 import { RelayMobile, type MobileState } from '../src/relay/mobile';
-import { parsePairingLink, type MobileCredentials, type RelaySocket } from '../src/relay/protocol';
+import { parsePairingLink, setTestRelay, type MobileCredentials, type RelaySocket } from '../src/relay/protocol';
 import { RelayWorkspace, shareConversations } from '../src/relay/workspace';
 import { AgentHub, type HubAdapter } from '../src/core/hub';
 import type { ChatAgent } from '../src/core/agent';
 import type { Frame, Session, Turn } from '../src/core/kimi';
 
+const demos: (() => Promise<void>)[] = [];
 const waitFor = async (check: () => boolean, label: string) => { const end = Date.now() + 15000; while (!check()) { if (Date.now() > end) throw new Error('Timed out: ' + label); await new Promise(resolve => setTimeout(resolve, 25)); } };
 function agent(name: string): ChatAgent & HubAdapter {
   const initial = (id: string): Turn[] => [{ turn_id: 'initial', ordinal: 0, status: 'completed', items: [
@@ -26,6 +27,19 @@ function agent(name: string): ChatAgent & HubAdapter {
   const sessions: Session[] = [{ id: 'demo', title: name + ' 项目进度', cwd: '/demo/project', updated_at: new Date().toISOString(), last_prompt: '查看项目进度，继续你的工作' }];
   const data = new Map<string, Turn[]>([['demo', initial('demo')]]), listeners = new Map<string, (frame: Frame) => void>();
   const emit = (id: string, frame: Frame) => listeners.get(id)?.({ session_id: id, ...frame });
+  // Preview only: SIGUSR2 streams a long reply with tool steps into the demo conversation.
+  demos.push(async () => {
+    const turns = data.get('demo')!, id = 'demo-' + Date.now(), turn: Turn = { turn_id: id, ordinal: turns.length, status: 'running', items: [{ item_id: 'u-' + id, type: 'user_message', text: '帮我检查一下构建，并总结改动。' }] };
+    turns.push(turn); emit('demo', { type: 'turn.started', turn });
+    // Frames carry copies, as they would after crossing a real Agent connection.
+    const tool = { item_id: 't-' + id, type: 'tool_call', name: 'Bash', status: 'running', input: { command: 'npm test' } };
+    turn.items.push(tool); emit('demo', { type: 'item.started', turn_id: id, item: { ...tool } });
+    await new Promise(r => setTimeout(r, 900)); Object.assign(tool, { status: 'ended', output: '# tests 132\n# pass 132\n# fail 0' }); emit('demo', { type: 'item.ended', turn_id: id, item: { ...tool } });
+    const reply = { item_id: 'r-' + id, type: 'assistant_message', text: '' }; turn.items.push(reply); emit('demo', { type: 'item.started', turn_id: id, item: { ...reply } });
+    const body = '## 构建结果\n\n全部 **132** 项测试通过，类型检查与 lint 无错误。\n\n| 项目 | 状态 |\n| --- | --- |\n| 单元测试 | 通过 |\n| 中转 smoke | 通过 |\n\n主要改动：\n\n1. 中转改为增量同步\n2. 手机端使用系统原生控件\n3. 地址固定为 `agent-connect-api.lixapi.cn`\n\n```ts\nexport const RELAY_SERVER = \'https://agent-connect-api.lixapi.cn\';\n```';
+    for (let at = 0; at < body.length; at += 6) { const delta = body.slice(at, at + 6); reply.text += delta; emit('demo', { type: 'item.delta', turn_id: id, item_id: reply.item_id, field: 'text', delta }); await new Promise(r => setTimeout(r, 40)); }
+    turn.status = 'completed'; emit('demo', { type: 'turn.ended', turn: structuredClone(turn) });
+  });
   return shareConversations({
     restore: async () => true, devices: async () => ({ devices: [{ device_id: 'demo-mac', alias: name + ' · 测试 Mac', status: 'online', pairing: 'paired' as const }] }),
     sessions: async () => ({ items: sessions, has_more: false }),
@@ -52,12 +66,18 @@ const preview = process.argv.includes('--preview');
 if (preview && !external) throw new Error('Preview requires the deployed relay so pairing survives restarts');
 const previewFile = 'build/relay-preview-host.private.json';
 const server = external || `http://127.0.0.1:${port}`, directory = await mkdtemp(join(tmpdir(), 'agent-relay-'));
+setTestRelay(server);
 const key = external ? JSON.parse(await readFile(process.env.RELAY_SMOKE_KEY_FILE!, 'utf8')).registrationKey : randomBytes(32).toString('base64url');
 if (external && !external.startsWith('https://')) throw new Error('Deployed smoke tests require HTTPS');
 const processRelay = external ? undefined : spawn('build/agent-connect-relay', [], { env: { ...process.env, RELAY_LISTEN: `127.0.0.1:${port}`, RELAY_STATE_FILE: join(directory, 'relay.json'), RELAY_REGISTRATION_KEY: key }, stdio: ['ignore', 'ignore', 'pipe'] });
 let processError = ''; processRelay?.stderr.on('data', d => { processError += d.toString(); });
 const request = async (url: string, options?: any) => { if (preview && url.endsWith('/v1/hosts')) options = { ...options, body: JSON.stringify({ name: '原生 UI 测试 Mac（演示）' }) }; const response = await fetch(url, options); return { status: response.status, text: await response.text() }; };
-const socket = (url: string) => new WebSocket(url) as unknown as RelaySocket;
+const frames = { patch: 0, full: 0 };
+const socket = (url: string) => {
+  const ws = new WebSocket(url);
+  ws.on('message', data => { const text = String(data); if (text.includes('"event":"chat.patch"')) frames.patch++; else if (text.includes('"event":"chat"')) frames.full++; });
+  return ws as unknown as RelaySocket;
+};
 let saved: any = null, hostState: RelayHostState | undefined, workspace: RelayWorkspace, mobile: RelayMobile | undefined, second: RelayMobile | undefined;
 if (preview) { saved = JSON.parse(await readFile(previewFile, 'utf8').catch(() => 'null')); if (saved && saved.server !== server) throw new Error('Preview server changed; use the original server to preserve pairing'); }
 const clients = { codex: agent('Codex'), kimi: agent('Kimi') };
@@ -74,11 +94,11 @@ const cleanup = async () => {
 try {
   for (let attempt = 0; attempt < 100; attempt++) { try { if ((await fetch(server + '/healthz')).ok) break; } catch { /* server starting */ } if (attempt === 99) throw new Error(processError); await new Promise(resolve => setTimeout(resolve, 50)); }
   await hub.restore(); await hub.refresh();
-  if (preview && saved) await host.restore(); else await host.configure(server, key, true);
+  if (preview && saved) await host.restore(); else await host.configure(key);
   await waitFor(() => !!hostState?.connected, 'host registration');
   if (!preview) {
   const pair = async (): Promise<MobileCredentials> => {
-    host.pair(); await waitFor(() => !!hostState?.qr, 'pairing QR'); const { ticket } = parsePairingLink(hostState!.qr, true);
+    host.pair(); await waitFor(() => !!hostState?.qr, 'pairing QR'); const { ticket } = parsePairingLink(hostState!.qr);
     const response = await fetch(server + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket, name: 'Smoke phone' }) }); assert.equal(response.status, 200);
     const credentials = { ...await response.json(), server }; await waitFor(() => !hostState?.qr, 'one-time QR cleared'); return credentials;
   };
@@ -88,7 +108,10 @@ try {
   const original = state!.snapshot.sessions[0]; await mobile.select(original.id); await waitFor(() => state?.conversation.turns.length === 1 && state.chatStatus === '已连接', 'full conversation');
   await mobile.request('send', { key: original.id, text: 'RELAY_LOCAL_OK 中文消息', messageId: 'smoke-id' });
   await waitFor(() => !!state?.conversation.turns.some(t => t.items.some(i => i.text?.includes('手机收发正常：RELAY_LOCAL_OK'))), 'streamed reply');
+  assert.ok(frames.patch > 0 && frames.full === 0, 'current phones receive incremental chat patches');
   await mobile.request('older', { key: original.id }); await waitFor(() => state?.conversation.turns[0].turn_id === 'older', 'older history');
+  await mobile.request('attachment', { key: original.id, id: 'a1', name: 'note.txt', mime: 'text/plain', size: 5, field: 'text', offset: 0, total: 5, chunk: 'hello' });
+  await assert.rejects(mobile.request('send', { key: original.id, text: 'x', messageId: 'bad', options: { effort: 'impossible' } }), /思考强度/);
   await mobile.request('answer', { key: original.id, interaction: 'demo-approval', body: { decision: 'approved' } }); await waitFor(() => state?.conversation.interactions.length === 0, 'approval resolved');
   await assert.rejects(mobile.request('load', { provider: 'codex' }), /不支持/);
   const created = await mobile.request('create', { deviceId: original.deviceId, cwd: '/demo/new-project' }); assert.ok(created.id);
@@ -97,12 +120,12 @@ try {
   await waitFor(() => !!secondState?.online, 'second phone'); await second.select(created.id); await waitFor(() => secondState?.chatStatus === '已连接', 'second independent selection'); assert.equal(state?.key, original.id);
   host.revoke(secondCredentials.deviceId); await waitFor(() => revoked, 'immediate revocation');
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);
-  await host.configure(server, '', true); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');
-  console.log('PASS: Go relay + host/mobile pairing, devices, history, streaming, send, create, approval, isolated selection, revoke, reconnect.');
+  await host.configure(''); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');
+  console.log(`PASS: Go relay + host/mobile pairing, incremental sync (${frames.patch} patches), devices, history, streaming, attachments, send, create, approval, isolated selection, revoke, reconnect.`);
   }
   if (process.argv.includes('--serve') || preview) {
     const writeLink = async () => { host.pair(); await waitFor(() => !!hostState?.qr, 'UI pairing link'); await writeFile('build/relay-ui-link.private.json', JSON.stringify({ url: hostState!.qr, server }), { mode: 0o600 }); };
-    await writeLink(); process.on('SIGUSR1', () => { void writeLink(); }); console.log('Fixture relay is running. Native simulator pairing link: build/relay-ui-link.private.json');
+    await writeLink(); process.on('SIGUSR1', () => { void writeLink(); }); process.on('SIGUSR2', () => { void demos[0]?.(); }); console.log('Fixture relay is running. Native simulator pairing link: build/relay-ui-link.private.json');
     await new Promise<void>(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
   }
 } finally { await cleanup(); }

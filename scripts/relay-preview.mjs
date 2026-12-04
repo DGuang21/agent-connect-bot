@@ -22,7 +22,7 @@ await start('host', ['--import', 'tsx', 'scripts/relay-smoke.ts', '--preview'], 
   RELAY_SMOKE_SERVER: config.server,
   RELAY_SMOKE_KEY_FILE: resolve('build/relay-production.private.json'),
 });
-await start('metro', ['node_modules/expo/bin/cli', 'start', '--port', '8083', '--lan', '--max-workers', '2'], { EXPO_PUBLIC_RELAY_DEV: '1' });
+await start('metro', ['node_modules/expo/bin/cli', 'start', '--port', '8083', '--lan', '--max-workers', '2'], {});
 await writeFile(stateFile, JSON.stringify(state, null, 2));
 if (process.argv.includes('--qr') && alive(state.host)) process.kill(state.host, 'SIGUSR1');
 console.log('Preview host and Metro remain running. Saved phone pairings survive preview host restarts.');

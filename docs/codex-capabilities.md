@@ -60,7 +60,7 @@
 | 协议项 | 类型 | 支持 | 位置 | 备注 |
 | --- | --- | --- | --- | --- |
 | `initialize` | 请求 | 是 | `codex-stream.ts` | `experimentalApi: true` |
-| `thread/start`、`thread/resume`、`thread/list`、`thread/turns/list` | 请求 | 是 | `createSession`、`watch`、`sessions`、`older` | |
+| `thread/start`、`thread/resume`、`thread/list`、`thread/turns/list` | 请求 | 是 | `createSession`、`watch`、`sessions`、`archived`、`older` | `archived` 用 `thread/list` 的 `archived: true` 取已归档对话，从缓存列表里剔除 |
 | `thread/fork`、`thread/archive`、`thread/delete`、`thread/name/set` | 请求 | 是 | `sessionAction` | 会话菜单 |
 | `thread/unarchive` | 请求 | 否 | | 界面上没有已归档列表 |
 | `thread/rollback` | 请求（实验） | 是 | `rollback` | 稳定版的替代是 `thread/revert {beforeTurnId}`，暂未切换 |

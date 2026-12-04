@@ -10,9 +10,7 @@ struct RelayState: Codable {
 
 struct RelaySettingsView: View {
     @Environment(AppModel.self) var model
-    @State private var server = ""
     @State private var registrationKey = ""
-    @State private var allowLocal = false
     @State private var busy = false
     @State private var error = ""
     @State private var removing: RelayPhone?
@@ -32,11 +30,10 @@ struct RelaySettingsView: View {
                 if model.relay.enabled { Button("关闭中转") { perform("relayDisable") }.disabled(busy) }
             }
             Text("手机 App 扫码后，可查看已接入设备与完整对话、发送消息、新建对话和处理审批。此 Mac 需要保持运行并联网。").font(.callout).foregroundStyle(.secondary)
-            TextField("中转服务器，例如 https://relay.example.com", text: $server).textFieldStyle(.roundedBorder)
-            SecureField(model.relay.server.isEmpty ? "服务器接入密钥" : "已有身份可留空；填写新密钥会重新注册", text: $registrationKey).textFieldStyle(.roundedBorder)
-            Toggle("允许本机或局域网 HTTP 联调", isOn: $allowLocal).font(.caption)
+            LabeledContent("中转服务器") { Text(model.relay.server.isEmpty ? "https://\(ProtocolHost.relayHost)" : model.relay.server).font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled) }
+            SecureField(model.relay.enabled || model.relay.connected ? "已接入；填写新密钥会重新注册" : "服务器接入密钥（首次启用需要）", text: $registrationKey).textFieldStyle(.roundedBorder)
             HStack {
-                Button(model.relay.enabled ? "更新连接" : "启用中转") { perform("relayConfigure", ["server": server.trimmingCharacters(in: .whitespacesAndNewlines), "registrationKey": registrationKey, "allowLocal": allowLocal]) }.buttonStyle(.borderedProminent).disabled(busy || server.isEmpty)
+                Button(model.relay.enabled ? "更新连接" : "启用中转") { perform("relayConfigure", ["registrationKey": registrationKey]) }.buttonStyle(.borderedProminent).disabled(busy)
                 Button("生成配对二维码") { perform("relayPair") }.disabled(busy || !model.relay.connected)
             }
             if !model.relay.qr.isEmpty {
@@ -61,8 +58,6 @@ struct RelaySettingsView: View {
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
         }.settingsCard()
-            .onAppear { server = model.relay.server; allowLocal = server.hasPrefix("http://") }
-            .onChange(of: model.relay.server) { _, value in if server.isEmpty { server = value; allowLocal = value.hasPrefix("http://") } }
             .confirmationDialog("移除此手机的访问权限？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) { Button("移除手机", role: .destructive) { if let phone = removing { perform("relayRevoke", ["deviceId": phone.id]) }; removing = nil } } message: { Text("会立即断开连接，之后需要重新扫码配对。") }
     }
     private func qrImage(_ value: String) -> NSImage? {

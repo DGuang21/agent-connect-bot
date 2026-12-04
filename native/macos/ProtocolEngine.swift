@@ -29,8 +29,6 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
     private let conversationCache = ConversationCache()
     private let cacheURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/conversations.json")
     private let settings = NSLock()
-    /// The relay the user configured; relay requests may only reach this origin.
-    private var relayBase: URL?
     private var typedSnapshots = false
     /// Only read on `inbound`: an unchanged snapshot is dropped before decoding.
     private var lastSnapshot = ""
@@ -135,7 +133,7 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
         } else { main { MainActor.assumeIsolated { self.onEvent?(kind, body) } } }
     }
     /// Kinds that drive main-actor services; everything else runs here or on `disk`.
-    private static let mainKinds: Set<String> = ["preferencesSave", "aiStatus", "aiCopyConfig", "dispatchConfig", "dispatchBind", "processStart", "processWrite", "processStop", "authorize", "cancelAuthorization"]
+    private static let mainKinds: Set<String> = ["preferencesSave", "aiStatus", "aiCopyConfig", "dispatchConfig", "dispatchBind", "processStart", "processWrite", "processStop", "authorize", "cancelAuthorization", "qoderLoginOpen", "qoderLoginClose", "qoderLogout"]
     private func onDisk(_ id: Int, _ work: @escaping () throws -> Any) {
         disk.async { [self] in do { complete(id, try work()) } catch { complete(id, NSNull(), error) } }
     }
@@ -145,7 +143,6 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
             if Self.mainKinds.contains(kind) { main { MainActor.assumeIsolated { self.onRequest?(id, kind, p) } }; return }
             let string: (String) -> String = { p[$0] as? String ?? "" }
             switch kind {
-            case "relayOrigin": try setRelayOrigin(string("server"), allowLocal: p["allowLocal"] as? Bool == true); complete(id)
             case "load": let provider = string("provider"); onDisk(id) { try AccountStore.load(provider) }
             case "save": let provider = string("provider"), value = p["value"] ?? NSNull(); onDisk(id) { try AccountStore.save(provider, value); return NSNull() }
             case "preferencesLoad": onDisk(id) { ClientPreferences.load() }
@@ -178,6 +175,18 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
             case "qoderManage":
                 let session = string("session"), action = string("action")
                 DispatchQueue.global(qos: .utility).async { do { try QoderSessions.manage(session, action: action); self.complete(id) } catch { self.complete(id, NSNull(), error) } }
+            case "qoderRequest":
+                Task { do { complete(id, try await QoderWeb.shared.request(p)) } catch { complete(id, NSNull(), error) } }
+            case "qoderStreamOpen":
+                let stream = string("id"), path = string("path"), device = p["deviceId"] as? String
+                Task { do {
+                    try await QoderWeb.shared.streamOpen(id: stream, path: path, deviceId: device,
+                        onOpen: { [self] in perform { _ = self.context?.objectForKeyedSubscript("__nativeQoderStream")?.call(withArguments: [stream, "open", ""]) } },
+                        onChunk: { [self] text in perform { _ = self.context?.objectForKeyedSubscript("__nativeQoderStream")?.call(withArguments: [stream, "chunk", text]) } },
+                        onClose: { [self] message in perform { _ = self.context?.objectForKeyedSubscript("__nativeQoderStream")?.call(withArguments: [stream, "close", message]) } })
+                    complete(id)
+                } catch { complete(id, NSNull(), error) } }
+            case "qoderStreamClose": Task { await QoderWeb.shared.streamClose(id: string("id")); complete(id) }
             case "claudeHistory":
                 let session = string("session")
                 DispatchQueue.global(qos: .utility).async { do { self.complete(id, try ClaudeSessions.read(session)) } catch { self.complete(id, NSNull(), error) } }
@@ -253,19 +262,9 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
         if websocket && !(host == "code-rc.kimi.com" && url.path.hasSuffix("/api/v1/ws") || host == "chatgpt.com" && url.path == "/backend-api/wham/remote/control/client") { throw appError("不支持的消息通道") }
         return url
     }
-    private func setRelayOrigin(_ input: String, allowLocal: Bool) throws {
-        guard let url = URL(string: input.trimmingCharacters(in: .whitespacesAndNewlines)), let host = url.host,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, ["", "/"].contains(url.path) else { throw appError("请输入服务器根地址") }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        let privateIP = parts.count == 4 && parts.allSatisfy { (0...255).contains($0) } && (parts[0] == 10 || parts[0] == 192 && parts[1] == 168 || parts[0] == 172 && (16...31).contains(parts[1]))
-        let local = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host) || privateIP
-        guard url.scheme == "https" || allowLocal && local && url.scheme == "http" else { throw appError("请使用 HTTPS；本地联调仅允许局域网 HTTP 地址") }
-        relayBase = url
-    }
     private func checkedRelayURL(_ input: String, websocket: Bool = false) throws -> URL {
-        guard let base = relayBase, let url = URL(string: input), url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.host == base.host, url.port == base.port,
-              url.scheme == (websocket ? (base.scheme == "https" ? "wss" : "ws") : base.scheme),
+        guard let url = URL(string: input), url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.port == nil,
+              url.host == ProtocolHost.relayHost, url.scheme == (websocket ? "wss" : "https"),
               url.path == (websocket ? "/v1/socket" : "/v1/hosts") else { throw appError("不支持的中转地址") }
         return url
     }

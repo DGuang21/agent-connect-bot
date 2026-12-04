@@ -18,7 +18,14 @@ extension ChatMessage {
         guard type == "assistant_message", let match = Self.browserDirective.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), let range = Range(match.range(at: 1), in: text) else { return nil }
         return String(text[range])
     }
-    var isActivity: Bool { !["assistant_message", "user_message"].contains(type) || browserCompletion != nil }
+    var isChildAgent: Bool { type == "subagent" || (type == "tool_call" && ["Agent", "Task", "spawn_agent"].contains(name)) }
+    var isActivity: Bool { !isChildAgent && (!["assistant_message", "user_message"].contains(type) || browserCompletion != nil) }
+    private static let dispatchFence = try! NSRegularExpression(pattern: #"\n?```agent-connect[ \t]*\n[\s\S]*?\n```[ \t]*"#)
+    /// The reply as the person reads it: `agent-connect` blocks are shown as a request card instead.
+    var proseWithoutDispatch: String {
+        guard !dispatchRequests.isEmpty else { return text }
+        return Self.dispatchFence.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }
 typealias ChatBlock = TranscriptBlock<ChatMessage>
 
@@ -35,10 +42,11 @@ struct ChatDetail: View {
     }
     @State private var followsBottom = true
     @State private var showHistory = false
-    @State private var inspectorOpen = UserDefaults.standard.bool(forKey: "chat.inspector")
     @State private var inspectorTab: ConversationInspector.Tab = .changes
-    @State private var inspectorWidth: CGFloat = CGFloat(UserDefaults.standard.object(forKey: "chat.inspectorWidth") as? Double ?? 440)
-    @State private var followPending = false
+    @State private var inspectorWidth: CGFloat = CGFloat(UserDefaults.standard.object(forKey: "chat.inspectorWidth") as? Double ?? 320)
+    @State private var followTask: Task<Void, Never>?
+    @State private var selectingText = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var jumpID: String?
     @State private var highlightedID: String?
     /// Only the newest blocks are laid out. Switching to a long conversation
@@ -56,8 +64,8 @@ struct ChatDetail: View {
         followsBottom = false; highlightedID = id
         if hidden { revealEarlier(through: index) }
         // A revealed block needs one layout pass before it can be scrolled to.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.05 : 0)) { proxy.scrollTo("block/" + block.id, anchor: .top) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.2 : 0.15)) { if highlightedID == id { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) } } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.05 : 0)) { guard highlightedID == id else { return }; proxy.scrollTo("block/" + block.id, anchor: .top) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (hidden ? 0.2 : 0.15)) { if highlightedID == id { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .top) } } }
         jumpID = nil
     }
     private func showEarlier(_ proxy: ScrollViewProxy) {
@@ -78,137 +86,169 @@ struct ChatDetail: View {
         shownBlocks = max(shownBlocks, min(blocks.count, target))
     }
     var body: some View {
+        GeometryReader { area in
+            let parent = model.selected
+            let thread = parent.flatMap { model.sideParent == $0.id ? model.sideThreads[$0.id] : nil }
+            let wide = area.size.width >= 800
+            let width = wide ? min(440, max(310, area.size.width * 0.36)) : min(area.size.width, 400)
+            ZStack(alignment: .trailing) {
+                mainConversation.padding(.trailing, wide && thread != nil ? width : 0)
+                    .accessibilityHidden(!wide && thread != nil)
+                if let thread, let parent {
+                    if !wide {
+                        Color.black.opacity(0.12).onTapGesture { model.closeSideChat() }.accessibilityHidden(true)
+                    }
+                    SideChatPane(parent: parent, thread: thread).frame(width: width).id(parent.id)
+                }
+            }
+        }
+    }
+    @ViewBuilder private var mainConversation: some View {
         if let id = model.selectedID, model.directAI.chat(id) != nil {
             DirectAIChatView(store: model.directAI, chatID: id, windowControls: windowControls)
         } else if let selected = model.selected {
-            HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    // The collapse button lives in the sidebar's own title row; once the list is hidden it moves here.
-                    if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
-                    // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
-                    HStack(spacing: 6) {
-                        if !selected.project.isEmpty {
-                            Text(selected.project).font(.system(size: 14)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .leading).fixedSize(horizontal: true, vertical: false).layoutPriority(-1)
-                            Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
-                        }
-                        Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
-                        Menu { ConversationMenu(item: selected).environment(model) } label: {
-                            Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
-                        }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
-                        if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")) }
-                    }.padding(.leading, windowControls ? 0 : 4)
-                    Spacer(minLength: 8)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) {
-                            AgentMark(provider: selected.provider, size: 14)
-                            Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")).lineLimit(1).fixedSize()
-                        }.font(.system(size: 12)).foregroundStyle(DS.textMuted).padding(.horizontal, 8).frame(height: 26).background(Color.primary.opacity(0.04), in: Capsule())
-                        AgentMark(provider: selected.provider, size: 16).frame(width: 26, height: 26)
-                    }.help(model.agentName(selected.provider) + " · " + model.deviceName(selected.deviceId)).layoutPriority(-1)
-                    if let issue = model.readSyncIssues[selected.id] {
-                        HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
+            GeometryReader { area in
+                let minimumChat: CGFloat = 520, minimumInspector = InspectorResizeHandle.minimum
+                let maximumInspector = area.size.width - minimumChat - 1
+                let sideBySide = maximumInspector >= minimumInspector
+                HStack(spacing: 0) {
+                    if !model.inspectorOpen || model.sideParent != nil || sideBySide { transcript(selected).historyNavigation(parent: selected.id, leading: headerLeading) }
+                    if model.inspectorOpen && model.sideParent == nil {
+                        if sideBySide { InspectorResizeHandle(width: $inspectorWidth, maximum: maximumInspector) }
+                        ConversationInspector(selected: selected, tab: $inspectorTab, leadingInset: !sideBySide && windowControls ? DS.trafficLightInset : 12) { model.inspectorOpen = false }
+                            .environment(model).environment(model.chat)
+                            .frame(width: sideBySide ? min(maximumInspector, max(minimumInspector, inspectorWidth)) : area.size.width)
                     }
-                    if model.connection != "已连接" {
-                        HeaderIconButton(symbol: "arrow.clockwise", title: "重新连接当前对话") { model.action("select", ["key": selected.id, "force": true]) }
-                    } else {
-                        HeaderIconButton(symbol: "arrow.clockwise", title: "刷新会话状态") { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } }
-                    }
-                    HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
-                        .keyboardShortcut("f", modifiers: [.command, .shift])
-                        .popover(isPresented: $showHistory, arrowEdge: .bottom) {
-                            ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat)
-                        }
-                    // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
-                    let pending = model.chat.changedFileCount
-                    Button { withAnimation(.easeOut(duration: 0.18)) { inspectorOpen.toggle() } } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "sidebar.right").font(.system(size: 13))
-                            if pending > 0 { Text("\(pending)").font(.system(size: 11, weight: .medium)).monospacedDigit() }
-                        }.foregroundStyle(inspectorOpen ? Color.agentAccent : .secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
-                    }.buttonStyle(QuietButtonStyle(selected: inspectorOpen)).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
-                        .accessibilityLabel(inspectorOpen ? "关闭检查器" : "打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
-                }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
-                Rectangle().fill(DS.hairline).frame(height: 0.5)
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 16) {
-                            if windowStart > 0 {
-                                EarlierBlocksButton(count: min(windowStart, Self.blockPage)) { showEarlier(proxy) }
-                            } else if model.hasMoreHistory { HStack { Spacer(); Button { followsBottom = false; model.older() } label: { HStack(spacing: 6) { if model.olderBusy { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold)) }; Text(model.olderBusy ? "正在加载…" : "查看更早的消息") }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 28).background(Color.primary.opacity(0.045), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.06))) }.buttonStyle(.plain).disabled(model.olderBusy); Spacer() }.padding(.top, 4) }
-                            if model.messages.isEmpty {
-                                if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
-                                VStack(spacing: 10) {
-                                    AgentMark(provider: selected.provider, size: 40).padding(.bottom, 4)
-                                    Text(model.connection == "已连接" ? (model.capabilities.note == nil ? "开始和 \(model.agentName(selected.provider)) 对话" : "已连接到原会话") : "正在同步消息").font(.system(size: 17, weight: .semibold))
-                                    Text(model.connection == "已连接" ? model.capabilities.note ?? "任务会在 \(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")) 上执行。" : model.connection).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                }.frame(maxWidth: .infinity).padding(.vertical, 90)
-                                }
-                            }
-                            // A copied window: rows still being torn down after the
-                            // transcript shrank must never index into the live array.
-                            let window = Array(model.chatBlocks.suffix(shownBlocks)), firstID = window.first?.id, lastID = window.last?.id
-                            ForEach(window) { block in
-                                Group {
-                                    if block.isUser, let item = block.items.first {
-                                        MessageView(item: item, provider: selected.provider).equatable().id(item.id)
-                                            .chatHighlight(highlightedID == item.id)
-                                            .padding(.top, block.id == firstID ? 0 : 12)
-                                    } else {
-                                        AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == lastID, revealID: highlightedID,
-                                                          turnDiff: model.turnDiffs[block.items.first?.turnID ?? ""], openChanges: { inspectorTab = .changes; inspectorOpen = true },
-                                                          turnTime: model.turnTimes[block.items.first?.turnID ?? ""])
-                                    }
-                                }.id("block/" + block.id)
-                            }
-                            DispatchInlineSummary(source: selected.id)
-                            ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environment(model) }
-                            if model.running && model.interactions.isEmpty { ThinkingIndicator(provider: selected.provider) }
-                            Color.clear.frame(height: 1).id("bottom")
-                        }.padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
-                            .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
-                    }
-                    // A fresh scroll view per conversation: reusing one kept the previous
-                    // transcript's offset, which can land past the end of a shorter one (blank chat).
-                    .id(selected.id)
-                    .scrollIndicators(.hidden)
-                    .transcriptSelection { model.reuseMessage($0, quote: true) }
-                    // Bottom anchoring applies to the initial offset only. Anchoring size changes
-                    // too makes the lazy stack lay out backwards from its end on every pass; rows at
-                    // the viewport edge then flip between estimated and measured heights and the
-                    // transcript oscillates while scrolled to the bottom. New output is followed
-                    // explicitly below, at most once per frame.
-                    .initialBottomAnchor()
-                    .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 30).background(DS.panel, in: Circle()).overlay(Circle().strokeBorder(DS.hairline)).shadow(color: .black.opacity(0.10), radius: 6, y: 2) }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
-                    // Streaming text changes many times per second; follow at most once per frame.
-                    .onChange(of: model.messages.last?.text) { _, _ in
-                        guard followsBottom, !followPending else { return }
-                        followPending = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { followPending = false; if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
-                    }
-                    .onChange(of: model.messages.count) { old, _ in if followsBottom || old == 0 { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
-                    // The composer grows while a turn runs and approval cards appear at the end; keep the newest line visible.
-                    .onChange(of: model.running) { _, _ in if followsBottom { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
-                    .onChange(of: model.interactions.count) { _, _ in if followsBottom { DispatchQueue.main.async { proxy.scrollTo("bottom", anchor: .bottom) } } }
-                    .modifier(TranscriptWindowTracking(blockCount: model.chatBlocks.count, selectedID: model.selectedID, jumpID: jumpID,
-                                                       blocksChanged: trackBlocks, selectionChanged: { followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false; shownBlocks = Self.blockPage },
-                                                       jump: { jump(to: $0, proxy) }, appear: { proxy.scrollTo("bottom", anchor: .bottom) }))
                 }
-                ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
-            }.background(Color.workspaceCanvas)
-            // A plain trailing column. SwiftUI's `.inspector` re-entered the split view
-            // controller's layout on every frame, which kept an idle chat at ~30% CPU.
-            if inspectorOpen {
-                InspectorResizeHandle(width: $inspectorWidth)
-                ConversationInspector(selected: selected, tab: $inspectorTab) { inspectorOpen = false }
-                    .environment(model).environment(model.chat)
-                    .frame(width: inspectorWidth)
-            }
             }.navigationTitle("")
-            .onChange(of: inspectorOpen) { _, open in UserDefaults.standard.set(open, forKey: "chat.inspector") }
             .onChange(of: inspectorWidth) { _, width in UserDefaults.standard.set(Double(width), forKey: "chat.inspectorWidth") }
         } else {
             NewConversationView()
+        }
+    }
+    private func transcript(_ selected: AgentConversation) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                // The collapse button lives in the sidebar's own title row; once the list is hidden it moves here.
+                if !windowControls && model.compactConversationList { HeaderIconButton(symbol: "sidebar.left", title: "显示对话列表 ⌘\\") { model.compactConversationList = false } }
+                // Breadcrumb like Kimi Code: project / conversation, then a menu of conversation actions.
+                HStack(spacing: 6) {
+                    if !selected.project.isEmpty {
+                        Text(selected.project).font(.system(size: 14)).foregroundStyle(DS.textMuted).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180, alignment: .leading).fixedSize(horizontal: true, vertical: false).layoutPriority(-1)
+                        Text("/").font(.system(size: 14)).foregroundStyle(DS.textFaint)
+                    }
+                    Text(selected.title.isEmpty ? "新对话" : selected.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).help(selected.title)
+                    Menu { ConversationMenu(item: selected).environment(model) } label: {
+                        Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
+                    }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
+                    if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")).lineLimit(1) }
+                }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped().padding(.leading, windowControls ? 0 : 4)
+                Spacer(minLength: 8)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        AgentMark(provider: selected.provider, size: 14)
+                        Text(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")).lineLimit(1).fixedSize()
+                    }.font(.system(size: 12)).foregroundStyle(DS.textMuted).padding(.horizontal, 8).frame(height: 26).background(Color.primary.opacity(0.04), in: Capsule())
+                    AgentMark(provider: selected.provider, size: 16).frame(width: 26, height: 26)
+                }.help(model.agentName(selected.provider) + " · " + model.deviceName(selected.deviceId)).layoutPriority(-1)
+                if let issue = model.readSyncIssues[selected.id] {
+                    HeaderIconButton(symbol: "icloud.slash", title: "已读状态尚未同步，点击重试。\n" + issue, tint: .orange) { model.retryReadSync(selected) }
+                }
+                if model.connection != "已连接" {
+                    HeaderIconButton(symbol: "arrow.clockwise", title: "重新连接当前对话") { model.action("select", ["key": selected.id, "force": true]) }
+                } else {
+                    HeaderIconButton(symbol: "arrow.clockwise", title: "刷新会话状态") { model.action("retryDevice", ["id": selected.deviceId]); if model.readSyncIssues[selected.id] != nil { model.retryReadSync(selected) } }
+                }
+                SideChatButton()
+                HeaderIconButton(symbol: "magnifyingglass", title: "搜索与定位消息 ⇧⌘F") { showHistory.toggle() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .popover(isPresented: $showHistory, arrowEdge: .bottom) {
+                        ChatHistoryView(messages: model.messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat)
+                    }
+                // One toggle opens the inspector (改动 / 终端 / 工件 / 调度) beside the chat.
+                if !model.inspectorOpen {
+                    let pending = model.chat.changedFileCount
+                    Button { withAnimation(.easeOut(duration: 0.18)) { model.inspectorOpen = true } } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "sidebar.right").font(.system(size: 13))
+                            if pending > 0 { Text("\(pending)").font(.system(size: 11, weight: .medium)).monospacedDigit() }
+                        }.foregroundStyle(.secondary).padding(.horizontal, pending > 0 ? 8 : 0).frame(minWidth: 28, minHeight: 28)
+                    }.buttonStyle(QuietButtonStyle()).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
+                        .accessibilityLabel("打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
+                }
+            }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
+            Rectangle().fill(DS.hairline).frame(height: 0.5)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if windowStart > 0 {
+                            EarlierBlocksButton(count: min(windowStart, Self.blockPage)) { showEarlier(proxy) }
+                        } else if model.hasMoreHistory { HStack { Spacer(); Button { followsBottom = false; model.older() } label: { HStack(spacing: 6) { if model.olderBusy { ProgressView().controlSize(.mini) } else { Image(systemName: "arrow.up").font(.system(size: 10, weight: .semibold)) }; Text(model.olderBusy ? "正在加载…" : "查看更早的消息") }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary).padding(.horizontal, 12).frame(height: 28).background(Color.primary.opacity(0.045), in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.06))) }.buttonStyle(.plain).disabled(model.olderBusy); Spacer() }.padding(.top, 4) }
+                        if model.messages.isEmpty {
+                            if model.connection == "正在连接" || model.connection == "正在重连" { ChatSkeleton() } else {
+                            VStack(spacing: 10) {
+                                AgentMark(provider: selected.provider, size: 40).padding(.bottom, 4)
+                                Text(model.connection == "已连接" ? (model.capabilities.note == nil ? "开始和 \(model.agentName(selected.provider)) 对话" : "已连接到原会话") : "正在同步消息").font(.system(size: 17, weight: .semibold))
+                                Text(model.connection == "已连接" ? model.capabilities.note ?? "任务会在 \(model.deviceName(selected.deviceId).replacingOccurrences(of: ".local", with: "")) 上执行。" : model.connection).font(.system(size: 13)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 90)
+                            }
+                        }
+                        // A copied window: rows still being torn down after the
+                        // transcript shrank must never index into the live array.
+                        let window = Array(model.chatBlocks.suffix(shownBlocks)), firstID = window.first?.id, lastID = window.last?.id
+                        ForEach(window) { block in
+                            Group {
+                                if block.isUser, let item = block.items.first {
+                                    MessageView(item: item, provider: selected.provider).equatable().id(item.id)
+                                        .chatHighlight(highlightedID == item.id)
+                                        .padding(.top, block.id == firstID ? 0 : 12)
+                                } else {
+                                    AgentResponseView(block: block, provider: selected.provider, running: model.running && block.id == lastID, revealID: highlightedID,
+                                                      turnDiff: model.turnDiffs[block.items.first?.turnID ?? ""], openChanges: { inspectorTab = .changes; model.inspectorOpen = true },
+                                                      turnTime: model.turnTimes[block.items.first?.turnID ?? ""]).equatable()
+                                }
+                            }.id("block/" + block.id)
+                        }
+                        DispatchInlineSummary(source: selected.id)
+                        ForEach(model.interactions) { interaction in InteractionView(interaction: interaction).environment(model) }
+                        if model.running && model.interactions.isEmpty { ThinkingIndicator(provider: selected.provider) }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }.padding(.horizontal, 32).padding(.top, 24).padding(.bottom, 28).frame(maxWidth: DS.readingWidth + 64).frame(maxWidth: .infinity)
+                        .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
+                }
+                // A fresh scroll view per conversation: reusing one kept the previous
+                // transcript's offset, which can land past the end of a shorter one (blank chat).
+                .id(selected.id)
+                .scrollIndicators(.hidden)
+                .transcriptSelection(conversation: selected.id) { active in
+                    if selectingText != active { selectingText = active }
+                }
+                // Bottom anchoring applies to the initial offset only. Anchoring size changes
+                // too makes the lazy stack lay out backwards from its end on every pass; rows at
+                // the viewport edge then flip between estimated and measured heights and the
+                // transcript oscillates while scrolled to the bottom. New output is followed
+                // explicitly below, at most once per frame.
+                .initialBottomAnchor()
+                .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).frame(width: 30, height: 30).background(DS.panel, in: Circle()).overlay(Circle().strokeBorder(DS.hairline)).shadow(color: .black.opacity(0.10), radius: 6, y: 2) }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
+                .onChange(of: model.messages.last?.text) { _, _ in scheduleFollow(selected.id, proxy) }
+                .onChange(of: model.messages.count) { _, _ in scheduleFollow(selected.id, proxy) }
+                .onChange(of: model.running) { _, _ in scheduleFollow(selected.id, proxy) }
+                .onChange(of: model.interactions.count) { _, _ in scheduleFollow(selected.id, proxy) }
+                .onDisappear { followTask?.cancel(); followTask = nil }
+                .modifier(TranscriptWindowTracking(blockCount: model.chatBlocks.count, selectedID: model.selectedID, jumpID: jumpID,
+                                                   blocksChanged: trackBlocks, selectionChanged: { followTask?.cancel(); followTask = nil; selectingText = false; followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false; shownBlocks = Self.blockPage },
+                                                   jump: { jump(to: $0, proxy) }, appear: { scheduleFollow(selected.id, proxy) }))
+            }
+            ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
+        }.frame(maxWidth: .infinity).background(Color.workspaceCanvas)
+    }
+    private func scheduleFollow(_ key: String, _ proxy: ScrollViewProxy) {
+        guard followsBottom, !selectingText, model.sideParent == nil, followTask == nil else { return }
+        followTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+            followTask = nil
+            guard followsBottom, !selectingText, model.selectedID == key, model.sideParent == nil else { return }
+            proxy.scrollTo("bottom", anchor: .bottom)
         }
     }
     private func navigateQuestion(_ direction: Int) {
@@ -264,10 +304,17 @@ struct MessageView: View, Equatable {
     @State private var copied = false
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.provider == rhs.provider && lhs.showHeader == rhs.showHeader }
     var body: some View {
-        if let title = item.browserCompletion {
+        if let result = item.dispatchResult {
+            DispatchResultRow(result: result)
+        } else if let title = item.browserCompletion {
             Label("浏览器操作已完成", systemImage: "checkmark.circle").font(.system(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 7).help(title)
         } else if let answers = item.questionAnswers {
             HStack { Spacer(minLength: 80); QuestionAnswerCard(answers: answers) }
+        } else if item.type == "user_message", let brief = item.handoff {
+            VStack(alignment: .leading, spacing: 10) {
+                HandoffBanner(brief: brief)
+                if !item.text.isEmpty { HStack { Spacer(minLength: 72); PromptText(text: item.text).padding(.horizontal, 12).padding(.vertical, 10).background(DS.userBubble, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).frame(maxWidth: 600, alignment: .trailing) } }
+            }
         } else if item.type == "user_message" {
             VStack(alignment: .trailing, spacing: 2) {
                 HStack(alignment: .top, spacing: 0) {
@@ -280,9 +327,9 @@ struct MessageView: View, Equatable {
                                 }
                             }
                         }
-                        Text(item.text).textSelection(.enabled).font(DS.Font.reading).lineSpacing(DS.Reading.lineSpacing - 1.5).tracking(DS.Reading.tracking).foregroundStyle(Color.primary.opacity(0.9))
-                            .lineLimit(collapsible && !expanded ? 7 : nil).fixedSize(horizontal: false, vertical: true)
-                    }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, collapsible && !expanded ? 44 : 10)
+                        PromptText(text: item.text, folded: collapsible && !expanded)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, collapsible ? 44 : 10)
                         // Long prompts fold like Kimi Code: the last lines fade out above a centred 展开 capsule.
                         .overlay(alignment: .bottom) {
                             if collapsible {
@@ -302,10 +349,13 @@ struct MessageView: View, Equatable {
                 }
                 messageActions(user: true)
             }.onHover { hovering = $0 }.contextMenu { Button("复制提问") { copy() }; Button("再次编辑") { model.reuseMessage(item.text) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) }; TranscriptSelectionMenuItem() }
+        } else if item.isChildAgent {
+            SubagentRecord(item: item)
         } else if item.type == "assistant_message" {
             VStack(alignment: .leading, spacing: 10) {
                 if showHeader { HStack(spacing: 8) { AgentMark(provider: provider, size: 20); Text(agentDisplayName(provider)).font(.system(size: 13, weight: .semibold)) } }
-                MarkdownContent(text: item.text, fileCards: item.artifacts).foregroundStyle(Color.primary.opacity(0.9))
+                if !item.proseWithoutDispatch.isEmpty { MarkdownContent(text: item.proseWithoutDispatch, fileCards: item.artifacts).foregroundStyle(Color.primary.opacity(0.9)) }
+                if !item.dispatchRequests.isEmpty { DispatchRequestsRow(requests: item.dispatchRequests) }
                 if !item.artifacts.isEmpty { ArtifactList(references: item.artifacts) }
             }.frame(maxWidth: .infinity, alignment: .leading).contextMenu { Button("复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string) }; Button("引用到输入框") { model.reuseMessage(item.text, quote: true) }; TranscriptSelectionMenuItem() }
         } else {
@@ -315,7 +365,7 @@ struct MessageView: View, Equatable {
             }
         }
     }
-    private var collapsible: Bool { item.text.count > 600 || item.text.filter { $0 == "\n" }.count > 9 }
+    private var collapsible: Bool { item.text.prefix(601).count > 600 || item.text.filter { $0 == "\n" }.count > 9 }
     private func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.text, forType: .string); copied = true }
     /// Under a prompt, right-aligned: copy and edit, revealed on hover like Kimi Code.
     /// Under a prompt, right-aligned like Kimi Code: copy and edit on hover, the send time always.
@@ -453,10 +503,13 @@ struct NativeMessageEditor: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         if let view = nsView.documentView as? MessageTextView {
-            if view.string != text && !view.hasMarkedText() { view.string = text; view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0)) }
+            if view.string != text && !view.hasMarkedText() {
+                view.string = text
+                view.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+                context.coordinator.measure(view)
+            }
             view.onSend = onSend; view.onKey = onKey
             if view.focusToken != focusToken { view.focusToken = focusToken; DispatchQueue.main.async { [weak view] in if let view { view.window?.makeFirstResponder(view) } } }
-            context.coordinator.measure(view)
         }
     }
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -479,7 +532,8 @@ struct InteractionView: View {
     @Environment(AppModel.self) var model
     let interaction: AgentInteraction
     var body: some View {
-        if interaction.kind == "approval" { ApprovalCard(interaction: interaction) } else { QuestionCard(interaction: interaction) }
+        if interaction.request["dispatch_task"] != nil { DispatchTaskCard(interaction: interaction) }
+        else if interaction.kind == "approval" { ApprovalCard(interaction: interaction) } else { QuestionCard(interaction: interaction) }
     }
 }
 
@@ -817,15 +871,17 @@ struct QuestionAnswerCard: View {
     }
 }
 
-/// Hairline divider that resizes the inspector column by dragging (340–760 pt).
+/// Hairline divider that resizes the inspector without taking the reading column below its minimum.
 struct InspectorResizeHandle: View {
+    static let minimum: CGFloat = 280
     @Binding var width: CGFloat
+    let maximum: CGFloat
     @State private var start: CGFloat?
     var body: some View {
         Rectangle().fill(DS.hairline).frame(width: 1)
             .overlay { Color.clear.frame(width: 7).contentShape(Rectangle()).onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                 .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in let origin = start ?? width; start = origin; width = min(760, max(340, origin - value.translation.width)) }
+                    .onChanged { value in let origin = start ?? min(width, maximum); start = origin; width = min(760, maximum, max(Self.minimum, origin - value.translation.width)) }
                     .onEnded { _ in start = nil }) }
     }
 }

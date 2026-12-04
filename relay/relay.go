@@ -361,11 +361,13 @@ func (r *relay) socket(w http.ResponseWriter, req *http.Request) {
 		fail(w, 503, "连接数量已达上限")
 		return
 	}
-	c, err := (&websocket.Upgrader{HandshakeTimeout: 5 * time.Second}).Upgrade(w, req, nil)
+	c, err := (&websocket.Upgrader{HandshakeTimeout: 5 * time.Second, EnableCompression: true}).Upgrade(w, req, nil)
 	if err != nil {
 		return
 	}
-	p := &peer{conn: c, out: make(chan any, 32), done: make(chan struct{}), id: secret()}
+	// Streaming patches are small and frequent; a deeper queue absorbs bursts on
+	// slow mobile links. A consumer that still cannot keep up is disconnected.
+	p := &peer{conn: c, out: make(chan any, 256), done: make(chan struct{}), id: secret()}
 	r.mu.Lock()
 	if r.closed || len(r.connections) >= 256 {
 		r.mu.Unlock()
@@ -376,6 +378,7 @@ func (r *relay) socket(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	defer func() { r.detach(p); p.close() }()
 	c.SetReadLimit(8192)
+	c.EnableWriteCompression(true)
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var auth struct{ Type, Role, HostID, DeviceID, Token string }
 	if c.ReadJSON(&auth) != nil || auth.Type != "auth" {
@@ -438,11 +441,17 @@ func (r *relay) socket(w http.ResponseWriter, req *http.Request) {
 		c.SetReadLimit(256 * 1024)
 	}
 	r.mu.Unlock()
-	count, window := 0, time.Now()
+	// Phones get a request budget and a byte budget per minute. Attachment chunks
+	// (up to 8 attachments of 8 MB each) need many requests but stay within bytes.
+	count, bytes, window := 0, 0, time.Now()
 	for {
 		_ = c.SetReadDeadline(time.Now().Add(65 * time.Second))
+		_, data, err := c.ReadMessage()
+		if err != nil {
+			return
+		}
 		var e envelope
-		if c.ReadJSON(&e) != nil {
+		if json.Unmarshal(data, &e) != nil {
 			return
 		}
 		if e.Type == "pong" {
@@ -450,10 +459,11 @@ func (r *relay) socket(w http.ResponseWriter, req *http.Request) {
 		}
 		if !p.owner {
 			if time.Since(window) > time.Minute {
-				count, window = 0, time.Now()
+				count, bytes, window = 0, 0, time.Now()
 			}
 			count++
-			if count > 120 {
+			bytes += len(data)
+			if count > 600 || bytes > 96*1024*1024 {
 				return
 			}
 		}

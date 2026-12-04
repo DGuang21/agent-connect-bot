@@ -1,1 +1,1 @@
-export { default } from '../screens/RelayTasksScreen';
+export { default } from '../mobile/tasks';

@@ -7,6 +7,20 @@ struct QuotaBalance: Decodable { let label: String; let amount: String; let curr
 }
 struct DeviceQuota: Decodable, Identifiable {
     let id: String; let provider: String; let deviceName: String; let status: String; let windows: [QuotaWindow]; let balances: [QuotaBalance]; let source: String; let note: String?; let plan: String?; let updatedAt: String?; let error: String?
+    let accountName: String?
+    let deviceIds: [String]?
+    let stale: Bool?
+    var title: String { accountName ?? deviceName }
+    func subtitle(_ providerName: String) -> String {
+        let count = deviceIds?.count ?? 0
+        let sources = count > 1 ? (provider == "qoder-web" ? "\(count) 个环境" : "\(count) 台设备") : nil
+        return [providerName, plan, sources].compactMap { $0 }.joined(separator: " · ")
+    }
+    func offline(_ devices: [RemoteDevice]) -> Bool {
+        if provider == "qoder-web" { return false }
+        let ids = deviceIds ?? [id]
+        return !devices.contains { $0.online && ids.contains($0.id) }
+    }
     var lowest: QuotaWindow? { windows.min { $0.remainingPercent < $1.remainingPercent } }
     var summary: String { lowest.map { "剩余 \(Int($0.remainingPercent.rounded()))%" } ?? balances.first?.display ?? (status == "loading" ? "获取中…" : status == "error" ? "暂不可用" : "未提供") }
 }
@@ -58,10 +72,12 @@ struct ContextIndicator: View {
 struct SidebarQuotaView: View {
     @Environment(AppModel.self) var model
     var compact = false
+    var inFooter = false
     @State private var expanded = false
     var body: some View {
         Button { expanded.toggle(); if expanded { model.refreshQuotas() } } label: {
-            if compact { RailGlyph(symbol: "gauge.with.dots.needle.33percent", selected: expanded) } else {
+            if inFooter { SidebarUtilityLabel(title: "额度", symbol: "gauge.with.dots.needle.33percent") }
+            else if compact { RailGlyph(symbol: "gauge.with.dots.needle.33percent", selected: expanded) } else {
                 HStack(spacing: 8) {
                     Image(systemName: "gauge.with.dots.needle.33percent").font(.system(size: 13))
                     Text("额度").font(.system(size: 12, weight: .medium))
@@ -69,15 +85,15 @@ struct SidebarQuotaView: View {
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
                 }.foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 32).contentShape(Rectangle())
             }
-        }.buttonStyle(QuietButtonStyle(bare: compact)).accessibilityLabel("额度，点击加载设备额度").help("点击后获取设备额度")
+        }.buttonStyle(QuietButtonStyle(bare: compact)).accessibilityLabel("额度").help("查看账号额度")
             .popover(isPresented: $expanded, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 8) {
                         Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                             .frame(width: 24, height: 24).background(Color.orange.gradient, in: RoundedRectangle(cornerRadius: 7))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("设备额度").font(.system(size: 13, weight: .semibold))
-                            Text(model.loadingQuotas ? "正在读取…" : "\(model.quotas.count) 个账号").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("账号额度").font(.system(size: 13, weight: .semibold))
+                            Text(model.loadingQuotas ? "正在读取…" : "\(model.quotas.filter { $0.accountName != nil }.count) 个已识别账号").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         HeaderIconButton(symbol: "arrow.clockwise", title: "刷新额度") { model.refreshQuotas() }.disabled(model.loadingQuotas)
@@ -89,10 +105,10 @@ struct SidebarQuotaView: View {
                             if model.quotas.isEmpty {
                                 VStack(spacing: 8) {
                                     if model.loadingQuotas { ProgressView().controlSize(.small) } else { Image(systemName: "gauge.with.dots.needle.0percent").font(.system(size: 20)).foregroundStyle(.tertiary) }
-                                    Text(model.loadingQuotas ? "正在读取额度，补全远程设备…" : "接入设备后显示额度").font(.system(size: 12)).foregroundStyle(.secondary)
+                                    Text(model.loadingQuotas ? "正在读取账号额度…" : "接入设备后显示额度").font(.system(size: 12)).foregroundStyle(.secondary)
                                 }.frame(maxWidth: .infinity).padding(.vertical, 26)
                             }
-                            ForEach(model.quotas) { row in QuotaPopoverRow(row: row) }
+                            QuotaAccountList(rows: model.quotas) { row in QuotaPopoverRow(row: row) }
                         }.padding(10)
                     }.frame(maxHeight: 360)
                     Rectangle().fill(DS.hairline).frame(height: 1)
@@ -110,21 +126,21 @@ struct QuotaSettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center) {
-                    Text("按已接入设备显示。同一账号的额度可能是共享的，不会相加。").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("每个账号显示一份额度，取最近可用的数据。").font(.system(size: 12)).foregroundStyle(.secondary)
                     Spacer()
                     Button { model.refreshQuotas() } label: { Label("刷新", systemImage: "arrow.clockwise") }.controlSize(.small).disabled(model.loadingQuotas)
                 }
-                if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取额度，补全远程设备…").foregroundStyle(.secondary) } }
+                if model.loadingQuotas { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在读取账号额度…").foregroundStyle(.secondary) } }
                 if let error = model.quotaError { Text(error).font(.caption).foregroundStyle(.orange) }
-                if model.quotas.isEmpty && !model.loadingQuotas { ContentUnavailableView("还没有额度信息", systemImage: "chart.pie", description: Text("接入 Codex、Kimi Remote 或本机 DSH 后可查看。")) }
-                ForEach(model.quotas) { row in
+                if model.quotas.isEmpty && !model.loadingQuotas { ContentUnavailableView("还没有额度信息", systemImage: "chart.pie", description: Text("接入 Codex、Kimi、Qoder 在线或本机 DSH 后可查看。")) }
+                QuotaAccountList(rows: model.quotas) { row in
                     VStack(alignment: .leading, spacing: 15) {
                         HStack(spacing: 10) {
                             AgentMark(provider: row.provider, size: 30)
-                            VStack(alignment: .leading, spacing: 3) { Text(row.deviceName).font(.headline); Text(model.agentName(row.provider) + (row.plan.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 3) { Text(row.title).font(.headline); Text(row.subtitle(model.agentName(row.provider))).font(.caption).foregroundStyle(.secondary) }
                             Spacer()
                             if row.status == "loading" { ProgressView().controlSize(.small) }
-                            else if !model.devices.contains(where: { $0.id == row.id && $0.online }) { Text("设备离线 · 上次数据").font(.caption).foregroundStyle(.secondary) }
+                            else if row.offline(model.devices) || row.stale == true { Text(row.updatedAt == nil ? "未更新" : "上次数据").font(.caption).foregroundStyle(.secondary) }
                         }
                         ForEach(row.windows) { window in
                             VStack(spacing: 7) {
@@ -154,19 +170,35 @@ struct QuotaSettingsView: View {
     static func date(_ text: String) -> Date? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: text) ?? ISO8601DateFormatter().date(from: text) }
 }
 
-/// One account in the rail's quota popover: mark, device, remaining share and a meter for the tightest window.
+private struct QuotaAccountList<Row: View>: View {
+    let rows: [DeviceQuota]
+    @ViewBuilder let content: (DeviceQuota) -> Row
+    var body: some View {
+        ForEach(rows.filter { $0.accountName != nil }) { row in
+            content(row).accessibilityIdentifier("quota-account")
+        }
+        let unknown = rows.filter { $0.accountName == nil }
+        if !unknown.isEmpty {
+            DisclosureGroup("待确认账号的设备（\(unknown.count)）") {
+                ForEach(unknown) { row in content(row) }
+            }.font(.callout).padding(.vertical, 5)
+        }
+    }
+}
+
+/// One account snapshot with a meter for its tightest window.
 private struct QuotaPopoverRow: View {
     @Environment(AppModel.self) var model
     let row: DeviceQuota
     private var tint: Color { (row.lowest?.remainingPercent ?? 100) < 15 ? .orange : .agentAccent }
-    private var offline: Bool { !model.devices.contains { $0.id == row.id && $0.online } }
+    private var offline: Bool { row.offline(model.devices) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
                 AgentMark(provider: row.provider, size: 20)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(row.deviceName.replacingOccurrences(of: "本机 · ", with: "")).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
-                    Text(model.agentName(row.provider) + (row.plan.map { " · " + $0 } ?? "") + (offline ? " · 离线" : "")).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(row.title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    Text(row.subtitle(model.agentName(row.provider)) + (offline ? " · 离线" : "")).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 6)
                 if row.status == "loading" { ProgressView().controlSize(.mini) }
@@ -180,7 +212,7 @@ private struct QuotaPopoverRow: View {
                     if let reset = lowest.resetsAt.flatMap(QuotaSettingsView.date) { Text("重置 " + ChatFormatting.stamp(reset)).font(.system(size: 10.5)).foregroundStyle(.tertiary) }
                 }
             }
-            if row.status == "error" { Label("暂未更新 · 显示上次数据", systemImage: "exclamationmark.circle").font(.system(size: 10.5)).foregroundStyle(.orange) }
+            if row.status == "error" || row.stale == true { Label(row.updatedAt == nil ? "暂未获取额度" : "暂未更新 · 显示上次数据", systemImage: "exclamationmark.circle").font(.system(size: 10.5)).foregroundStyle(.orange) }
         }.padding(10).background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 11))
             .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Color.primary.opacity(0.05)))
     }

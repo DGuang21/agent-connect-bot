@@ -1,5 +1,9 @@
-import { Text, View } from 'react-native';
-import type { IconName, IconProps } from './icon-types';
-import { usePalette } from './theme';
-const symbols: Record<IconName, string> = { back: '‹', close: '×', search: '⌕', compose: '＋', devices: '▣', chevron: '›', down: '⌄', up: '↑', more: '···', folder: '▱', filter: '≡', pin: '◆', chat: '▤', check: '✓', plus: '+', stop: '■', clock: '↶', copy: '⧉', quote: '❞', bolt: 'ϟ', offline: '⊘', sliders: '≡', code: '〈/〉', target: '◎', paperclip: '＋', skill: '✧', mcp: '◇' };
-export function Icon({ name, size = 20, color }: IconProps) { const p = usePalette(); return <View pointerEvents="none" style={{ width: size + 2, height: size + 2, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: color || p.secondary, fontSize: size, lineHeight: size + 2 }}>{symbols[name]}</Text></View>; }
+import { SymbolView, type SymbolWeight } from 'expo-symbols';
+import type { ColorValue } from 'react-native';
+import { icons, type IconName } from './icon-types';
+import { color as palette } from './theme';
+
+export function Icon({ name, size = 20, color, weight }: { name: IconName; size?: number; color?: ColorValue; weight?: SymbolWeight }) {
+  const [ios, android] = icons[name];
+  return <SymbolView name={{ ios, android }} size={size} tintColor={color ?? palette.secondary} weight={weight} type="monochrome" resizeMode="scaleAspectFit" />;
+}

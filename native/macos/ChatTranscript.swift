@@ -40,7 +40,8 @@ struct TranscriptBlock<Item: TranscriptItem>: Identifiable {
     static func group(_ messages: [Item]) -> [Self] {
         var result: [Self] = []
         for item in messages {
-            if item.type != "user_message", let last = result.last, !last.isUser, last.items[0].turnID == item.turnID {
+            // Results Agent Connect returned, and the reply to them, continue the Agent's previous block.
+            if item.type != "user_message", let last = result.last, !last.isUser, last.items[0].turnID == item.turnID || item.type == "dispatch_result" || last.items.last?.type == "dispatch_result" {
                 result[result.count - 1].items.append(item)
             } else { result.append(Self(items: [item])) }
         }

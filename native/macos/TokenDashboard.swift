@@ -22,10 +22,10 @@ struct SidebarStatisticsButton: View {
         Button { model.artifact = nil; model.showingStatistics = true } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chart.xyaxis.line").font(.system(size: 13))
-                Text("统计").font(.system(size: 12, weight: .medium)); Spacer(minLength: 4)
+                Text("用量").font(.system(size: 12, weight: .medium)); Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .medium)).foregroundStyle(.tertiary)
             }.foregroundStyle(model.showingStatistics ? Color.agentAccent : Color.secondary).padding(.horizontal, 10).frame(height: 34)
-        }.buttonStyle(QuietButtonStyle(selected: model.showingStatistics)).accessibilityLabel("统计 · Token 弹药库").help("查看渠道、Agent 和模型的 Token 消耗")
+        }.buttonStyle(QuietButtonStyle(selected: model.showingStatistics)).accessibilityLabel("用量").help("查看渠道、Agent 和模型的 Token 消耗")
     }
 }
 

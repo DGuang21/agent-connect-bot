@@ -6,7 +6,8 @@ export const providers = [
   { id: 'kimi', name: 'Kimi', available: true },
   { id: 'codex-local', name: 'Codex', available: true },
   { id: 'claude', name: 'Claude Code', available: true },
-  { id: 'qoder', name: 'Qoder', available: true },
+  { id: 'qoder', name: 'Qoder 本机', available: true },
+  { id: 'qoder-web', name: 'Qoder 在线', available: true },
   { id: 'deepseek', name: 'DeepSeek Harness', available: true },
 ] as const;
 export type ProviderID = typeof providers[number]['id'];
@@ -14,6 +15,10 @@ export type HubAdapter = {
   restore(): Promise<boolean>; readonly authorized?: boolean;
   devices(): Promise<{ devices: Device[] }>;
   sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
+  /** Ids the host lists as archived; cached rows with these ids are dropped even when they are past the first page. */
+  archived?(device: string): Promise<string[]>;
+  /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
+  readonly listsOffline?: boolean;
 };
 export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; loading: boolean; error?: string; syncedAt?: string };
 export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
@@ -24,6 +29,19 @@ const identity = (...parts: string[]) => JSON.stringify(parts);
 
 // Provider adapters own protocols; the hub owns cross-device identity, partial
 // results and pagination. Adding an agent does not change the native screens.
+/** Titles and previews hide the context Agent Connect prepends to prompts; a cut-off tag hides the rest. */
+export function visiblePrompt(text?: string) {
+  if (!text) return '';
+  // The handoff brief and the dispatch rules can stack, so the last closing tag ends the hidden part.
+  let clean = text;
+  for (const tag of ['agent_connect_dispatch_context', 'system-reminder']) {
+    const open = clean.indexOf('<' + tag + '>');
+    if (open < 0) continue;
+    const close = clean.lastIndexOf('</' + tag + '>');
+    clean = close > open ? clean.slice(0, open) + clean.slice(close + tag.length + 3) : clean.slice(0, open);
+  }
+  return clean.trim();
+}
 export class AgentHub {
   private accounts = new Map<ProviderID, HubAccount>();
   private devices = new Map<string, HubDevice>();
@@ -78,7 +96,7 @@ export class AgentHub {
       // Each account publishes discovery independently. A slow/offline host
       // never holds back the other account's conversations.
       if (force) this.authBlocked.clear();
-      await Promise.all([...this.accounts.values()].filter(a => a.connected && !this.authBlocked.has(a.id)).map(async account => {
+      await Promise.all([...this.accounts.values()].filter(a => (a.connected || this.adapters[a.id]?.listsOffline) && !this.authBlocked.has(a.id)).map(async account => {
         const generation = this.generations.get(account.id);
         try {
           const { devices } = await this.adapters[account.id]!.devices();
@@ -93,7 +111,7 @@ export class AgentHub {
           }
           for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) { d.status = 'offline'; if (account.id === 'codex') d.access = 'unknown'; }
           this.emit();
-          await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && this.devices.get(id)?.status === 'online' && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
+          await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && this.listable(id) && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
         } catch (e) { if (generation === this.generations.get(account.id)) { account.error = errorText(e); if (classifyFailure(e).kind === 'fatal') this.authBlocked.set(account.id, Date.now()); this.emit(); } }
       }));
     } finally { this.refreshing = false; this.emit(); }
@@ -102,8 +120,9 @@ export class AgentHub {
     let at = 0;
     await Promise.all(Array.from({ length: Math.min(3, ids.length) }, async () => { while (at < ids.length) await fn(ids[at++]); }));
   }
+  private listable(id: string) { const device = this.devices.get(id); return !!device && (device.status === 'online' || !!this.adapters[device.provider]?.listsOffline); }
   async loadDevice(id: string, next = false) {
-    const device = this.devices.get(id); if (!device || device.access !== 'ready' || device.status !== 'online' || this.loadingDevices.has(id)) return;
+    const device = this.devices.get(id); if (!device || device.access !== 'ready' || !this.listable(id) || this.loadingDevices.has(id)) return;
     const generation = this.generations.get(device.provider);
     const cursor = next ? this.cursors.get(id) : undefined; if (next && !cursor) return;
     if (!this.accounts.get(device.provider)?.authorized) { device.error = '需要完成设备验证与配对'; this.emit(); return; }
@@ -112,7 +131,12 @@ export class AgentHub {
       const page = await this.adapters[device.provider]!.sessions(device.remoteId, cursor);
       if (generation !== this.generations.get(device.provider) || this.devices.get(id)?.access !== 'ready') return;
       for (const session of page.items) this.upsert(device, session, false);
-      if (!cursor) this.prune(device, page.items, !(page.has_more && page.next_page_token), device.provider === 'codex');
+      if (!cursor) {
+        this.prune(device, page.items, !(page.has_more && page.next_page_token), device.provider === 'codex' || device.provider === 'codex-local');
+        const archived = await this.adapters[device.provider]!.archived?.(device.remoteId).catch(() => [] as string[]) || [];
+        if (generation !== this.generations.get(device.provider)) return;
+        for (const remoteId of archived) { const key = identity(device.provider, device.remoteId, remoteId); if (!this.sessions.get(key)?.isRunning) this.sessions.delete(key); }
+      }
       if (page.has_more && page.next_page_token) this.cursors.set(id, page.next_page_token); else this.cursors.delete(id);
       device.syncedAt = new Date().toISOString();
       this.failures.delete(id);
@@ -124,7 +148,8 @@ export class AgentHub {
   session(id: string) { const value = this.sessions.get(id); if (!value) throw new Error('会话不存在，请刷新'); return value; }
   upsert(device: HubDevice, session: Session, emit = true) {
     const id = identity(device.provider, device.remoteId, session.id);
-    const value: HubSession = { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: session.title || session.last_prompt?.slice(0, 80) || '新对话', preview: session.last_prompt || '', cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
+    const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
+    const value: HubSession = { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
     value.unread = session.unread ?? this.sessions.get(id)?.unread;
     const previous = this.sessions.get(id);
     if (previous && (Object.keys(value) as (keyof HubSession)[]).every(key => value[key] === previous[key])) return previous;
@@ -140,7 +165,7 @@ export class AgentHub {
   // Hosts only announce new conversations, never deletions, so the first page
   // of each listing reconciles them. A row missing from a complete list has
   // been deleted or archived on the host. For providers whose list is sorted
-  // newest-first (Codex `thread/list` with `sortKey: updated_at`), a row at
+  // newest-first (local and remote Codex `thread/list` with `sortKey: updated_at`), a row at
   // least as recent as the page's oldest item is gone as well. Running rows and
   // ones created locally in the last minute are kept until the host lists them.
   private prune(device: HubDevice, items: Session[], complete: boolean, newestFirst: boolean) {

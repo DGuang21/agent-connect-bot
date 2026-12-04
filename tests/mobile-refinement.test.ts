@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RelayMobile, type MobileState } from '../src/relay/mobile';
-import { sessionRows, transcriptRows, toolInput, markdownBlocks, promptText } from '../src/mobile/presentation';
-import { emptyConversation } from '../src/core/kimi';
+import { activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userMessage } from '../src/mobile/presentation';
+import { emptyConversation, type Conversation } from '../src/core/kimi';
+import { ChatSync, SnapshotSync } from '../src/relay/sync';
 import type { RelaySocket } from '../src/relay/protocol';
 import type { HubSnapshot } from '../src/core/hub';
 const snapshot = (ids = ['a','b']): HubSnapshot => ({ accounts: [], devices: [], sessions: ids.map(id => ({ id, title: id, remoteId: id, provider: 'kimi', deviceId: id, cwd: '/project', updatedAt: '2026-11-28T00:00:00Z', isRunning: false, needsAttention: false, cached: false, preview: '' })), hasMore: false, refreshing: false });
@@ -12,12 +13,16 @@ function fixture() {
   const socket: RelaySocket = { send: data => sent.push(JSON.parse(data)), close() {}, onclose: null, onopen: null, onmessage: null, onerror: null };
   const client = new RelayMobile({ server: 'https://relay.example', hostId: 'h', deviceId: 'p', token: 't', hostName: 'Mac' }, () => socket, value => state = value, () => revoked = true);
   const frame = (data: any) => socket.onmessage!({ data: JSON.stringify(data) });
-  const reply = (method: string, result: any = null) => { const call = sent.filter(v => v.method === method).at(-1); assert.ok(call); frame({ type: 'response', id: call.id, result }); };
+  const reply = (method: string, result: any = null, error?: string) => { const call = sent.filter(v => v.method === method).at(-1); assert.ok(call); frame({ type: 'response', id: call.id, result, error }); };
   client.start(); socket.onopen!(); frame({ type: 'ready', online: true });
   return { client, sent, frame, reply, state: () => state!, revoked: () => revoked };
 }
+// Mac builds before incremental sync reject `sync`; the phone falls back to full snapshots.
+async function legacy() {
+  const f = fixture(); f.reply('sync', null, '手机端不支持此操作'); await new Promise(resolve => setTimeout(resolve, 0)); return f;
+}
 test('mobile renders only the current client payload without conversation caching or content rewriting', async () => {
-  const f = fixture(); try {
+  const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve();
     let pending = f.client.select('a'); f.reply('select'); await pending;
     const raw = { ...chat('  /goal raw\n<system-reminder>retain</system-reminder>  '), model: 'vendor-alias', usage: { custom: 17 }, goal: { objective: 'client goal' } };
@@ -35,10 +40,10 @@ test('mobile renders only the current client payload without conversation cachin
   } finally { f.client.stop(); }
 });
 test('a late snapshot response cannot overwrite a newer pushed snapshot', async () => {
-  const f = fixture(); try { f.frame({ type: 'event', event: 'snapshot', data: snapshot(['new']) }); f.reply('snapshot', snapshot(['old'])); await Promise.resolve(); assert.equal(f.state().snapshot.sessions[0].id, 'new'); } finally { f.client.stop(); }
+  const f = await legacy(); try { f.frame({ type: 'event', event: 'snapshot', data: snapshot(['new']) }); f.reply('snapshot', snapshot(['old'])); await Promise.resolve(); assert.equal(f.state().snapshot.sessions[0].id, 'new'); } finally { f.client.stop(); }
 });
 test('host disconnect clears all remote content and approvals, ignores late events and disables operations', async () => {
-  const f = fixture(); try {
+  const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve(); const selected = f.client.select('a'); f.reply('select'); await selected;
     const c = { ...chat('live'), interactions: [{ interaction_id: 'approval' }] };
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: c } });
@@ -51,18 +56,39 @@ test('host disconnect clears all remote content and approvals, ignores late even
     f.frame({ type: 'unauthorized' }); assert.equal(f.revoked(), true); assert.equal(f.state().conversation.turns.length, 0);
   } finally { f.client.stop(); }
 });
-test('mobile groups projects by device and supports pinned rows without duplicating conversations', () => {
-  const data = snapshot(); const rows = sessionRows(data, '', 'all', false, 'project', ['b']);
-  assert.deepEqual(rows.filter(row => row.session).map(row => row.id), ['b','a']);
-  assert.equal(sessionRows(data, '', 'all', false, 'project', []).filter(row => !row.session).length, 2);
-  assert.equal(sessionRows(data, '', 'all', true, 'merged', []).length, 0);
+test('Qoder local and online providers have distinct names and filter identities', () => {
+  assert.equal(agentBrand('qoder'), 'qoder'); assert.equal(agentBrand('qoder-web'), 'qoder-web');
+  assert.equal(agentName('qoder'), 'Qoder 本机'); assert.equal(agentName('qoder-web'), 'Qoder 在线');
+  assert.equal(deviceName('本机 · Qoder'), '本机'); assert.equal(deviceName('Qoder 在线 · Cloud'), 'Cloud');
+  const data = snapshot(); data.sessions[0].provider = 'qoder'; data.sessions[1].provider = 'qoder-web';
+  const filter = { scope: 'qoder-web', running: false, unread: false, search: '' };
+  assert.deepEqual(sessionSections(data, filter, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
+});
+test('the list groups by project per device and filters running, unread and scope without duplicating rows', () => {
+  const data = snapshot(); data.sessions[1] = { ...data.sessions[1], isRunning: true, unread: true };
+  const all = { scope: 'all', running: false, unread: false, search: '' };
+  assert.deepEqual(sessionSections(data, all, 'project').map(s => s.data.map(r => r.id)), [['a'], ['b']]);
+  assert.deepEqual(sessionSections(data, all, 'recent').flatMap(s => s.data.map(r => r.id)).sort(), ['a', 'b']);
+  assert.equal(sessionSections(data, all, 'recent')[0].title, '进行中');
+  assert.deepEqual(sessionSections(data, { ...all, running: true }, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
+  assert.deepEqual(sessionSections(data, { ...all, unread: true }, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
+  assert.deepEqual(sessionSections(data, { ...all, scope: 'a' }, 'recent').flatMap(s => s.data.map(r => r.id)), ['a']);
+  assert.equal(sessionSections(data, { ...all, search: 'nothing' }, 'recent').length, 0);
 });
 test('local agents share one device section while unrelated remote devices stay separate', () => {
   const data = snapshot(['a', 'b', 'c']);
   data.devices = data.sessions.map((s, i) => ({ id: s.deviceId, provider: s.provider, remoteId: i < 2 ? 'localhost' : 'remote', name: i < 2 ? '本机 · Kimi Code' : 'Kimi · Remote Mac', status: 'online', access: 'ready', loading: false }));
-  const rows = sessionRows(data, '', 'all', false, 'device', []);
-  assert.deepEqual(rows.filter(row => !row.session).map(row => row.title), ['本机', 'Remote Mac']);
-  assert.equal(rows.filter(row => row.session).length, 3);
+  const sections = sessionSections(data, { scope: 'all', running: false, unread: false, search: '' }, 'device');
+  assert.deepEqual(sections.map(s => s.title), ['本机', 'Remote Mac']);
+  assert.equal(sections.flatMap(s => s.data).length, 3);
+});
+test('activity summaries follow the Mac timeline wording and finished turns keep row identity', () => {
+  const items = [{ item_id: '1', type: 'tool_call', name: 'Bash', status: 'ended' }, { item_id: '2', type: 'tool_call', name: 'Bash', status: 'ended' }, { item_id: '3', type: 'tool_call', name: 'Read', status: 'ended' }];
+  assert.equal(activitySummary(items, false), '查看了 1 个文件 · 运行了 2 条命令');
+  assert.equal(activitySummary([...items, { item_id: '4', type: 'tool_call', name: 'Grep', status: 'running' }], true), '正在搜索 · 已查看了 1 个文件 · 运行了 2 条命令');
+  const c = emptyConversation(); c.turns = [{ turn_id: 't', ordinal: 0, status: 'ended', items: [{ item_id: 'u', type: 'user_message', text: 'x' }] }];
+  assert.equal(transcriptRows(c)[0], transcriptRows({ ...c })[0]);
+  assert.deepEqual(userMessage('看看\n\n<attachment name="a.txt">\nbody\n</attachment>'), { names: ['a.txt'], text: '看看' });
 });
 test('mobile transcript preserves reply/tool order and all unphased or interrupted replies', () => {
   const c = emptyConversation(); c.turns = [{ turn_id: 't', ordinal: 0, status: 'running', items: [{ item_id: 'u', type: 'user_message' }, { item_id: 'r', type: 'assistant_message', phase: 'commentary' }, { item_id: 't1', type: 'tool_call' }, { item_id: 't2', type: 'tool_call' }, { item_id: 'r2', type: 'assistant_message' }, { item_id: 't3', type: 'tool_call' }] }];
@@ -75,7 +101,7 @@ test('tool arguments and incomplete Markdown fences remain readable without trea
 });
 
 test('transport loss discards the client view and rejects an outstanding write without replay', async () => {
-  const f = fixture(); try {
+  const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve();
     const selected = f.client.select('a'); f.reply('select'); await selected;
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: chat('not available offline') } });
@@ -85,5 +111,28 @@ test('transport loss discards the client view and rejects an outstanding write w
     assert.deepEqual(f.state().conversation, emptyConversation()); assert.equal(f.state().snapshot.sessions.length, 0);
     f.client.start();
     assert.equal(f.sent.filter(v => v.method === 'send').length, 1);
+  } finally { f.client.stop(); }
+});
+
+test('current Mac builds stream patches; a patch that does not fit triggers one resync', async () => {
+  const f = fixture(); try {
+    const list = new SnapshotSync(), chats = new ChatSync();
+    f.reply('sync', list.next(snapshot())); await new Promise(resolve => setTimeout(resolve, 0));
+    assert.deepEqual(f.state().snapshot.sessions.map(s => s.id), ['a', 'b']);
+    const pending = f.client.select('a'); f.reply('select'); await pending;
+    let server: Conversation = chat('hello');
+    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
+    const first = f.state().conversation.turns[0];
+    server = { ...server, turns: [first, { turn_id: 'n', ordinal: 1, status: 'running', items: [{ item_id: 'x', type: 'assistant_message', text: 'stream' }] }] };
+    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
+    server = { ...server, turns: [first, { ...server.turns[1], items: [{ item_id: 'x', type: 'assistant_message', text: 'streaming' }] }] };
+    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'a', generation: 1, status: '已连接', patch: chats.next(server) } });
+    assert.deepEqual(f.state().conversation, server); assert.equal(f.state().conversation.turns[0], first);
+    f.frame({ type: 'event', event: 'sessions', data: list.next(snapshot(['b'])) });
+    assert.deepEqual(f.state().snapshot.sessions.map(s => s.id), ['b']);
+    const before = f.sent.filter(v => v.method === 'sync').length;
+    f.frame({ type: 'event', event: 'sessions', data: { upsert: [], remove: [] , devices: 'broken' } });
+    f.frame({ type: 'event', event: 'chat.patch', data: { key: 'b', generation: 2, status: '已连接', patch: { turns: [{ id: 'missing', append: [] }] } } });
+    assert.ok(f.sent.filter(v => v.method === 'sync').length <= before + 1);
   } finally { f.client.stop(); }
 });

@@ -1,0 +1,105 @@
+import { useCallback, useMemo, useState } from 'react';
+import { Alert, Platform, RefreshControl, SectionList, Text, View } from 'react-native';
+import { Stack, router } from 'expo-router';
+import { Host, List, Section } from '@expo/ui/swift-ui';
+import { listStyle, refreshable } from '@expo/ui/swift-ui/modifiers';
+import type { SessionAction } from '../core/agent';
+import type { HubSession } from '../core/hub';
+import { useRelay, useRelayState } from '../relay/context';
+import { errorMessage } from '../relay/protocol';
+import { agentName, deviceName, sessionSections, type ListGrouping } from './presentation';
+import { useListPreferences } from './preferences';
+import { deviceActions, runSessionAction } from './session-actions';
+import { ConnectionBanner } from './ui/status';
+import { Empty } from './ui/empty';
+import { SessionRow } from './ui/session-row';
+import type { RowAction } from './ui/session-row-types';
+import { color } from './theme';
+import { Welcome } from './welcome';
+
+const grouping: { id: ListGrouping; title: string; icon: 'clock' | 'devices' | 'folder' }[] = [{ id: 'recent', title: '按时间', icon: 'clock' }, { id: 'device', title: '按设备', icon: 'devices' }, { id: 'project', title: '按项目', icon: 'folder' }];
+const noActions: readonly SessionAction[] = [];
+
+export default function Home() {
+  const { ready, credentials } = useRelay();
+  if (!ready) return <><Stack.Screen options={{ title: '对话' }} /><Empty busy title="正在读取配对" /></>;
+  if (!credentials) return <Welcome />;
+  return <Conversations hostId={credentials.hostId} hostName={credentials.hostName} />;
+}
+
+function Conversations({ hostId, hostName }: { hostId: string; hostName: string }) {
+  const { request } = useRelay();
+  const snapshot = useRelayState(s => s.snapshot), online = useRelayState(s => s.connected && s.online);
+  const prefs = useListPreferences(hostId), [search, setSearch] = useState(''), [refreshing, setRefreshing] = useState(false);
+  const [actions, setActions] = useState<Record<string, readonly SessionAction[]>>({});
+  const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, deviceName(d.name)])), [snapshot.devices]);
+  const sections = useMemo(() => sessionSections(snapshot, { scope: prefs.scope, running: prefs.running, unread: prefs.unread, search }, prefs.grouping), [snapshot, prefs.scope, prefs.running, prefs.unread, prefs.grouping, search]);
+  const ready = snapshot.devices.filter(d => d.access === 'ready' && d.status === 'online').length;
+  const scopes = useMemo((): { id: string; title: string }[] => [...new Set(snapshot.devices.map(d => d.provider as string))].map(id => ({ id, title: agentName(id) })).concat(snapshot.devices.map(d => ({ id: d.id, title: deviceName(d.name) }))), [snapshot.devices]);
+  // Load each device's advertised actions once, in the background.
+  const deviceIds = useMemo(() => [...new Set(snapshot.sessions.map(s => s.deviceId))].filter(id => snapshot.devices.some(d => d.id === id && d.status === 'online' && d.access === 'ready')), [snapshot.sessions, snapshot.devices]);
+  useMemo(() => { if (!online) return; for (const id of deviceIds) if (!actions[id]) void deviceActions(request, id).then(v => setActions(prev => prev[id] ? prev : { ...prev, [id]: v.actions }), () => {}); }, [deviceIds, online]); // eslint-disable-line react-hooks/exhaustive-deps
+  const open = useCallback((s: HubSession) => router.push({ pathname: '/chat/[key]', params: { key: s.id } }), []);
+  const act = useCallback((s: HubSession, action: RowAction) => runSessionAction(request, s, action, (title, e) => Alert.alert(title, errorMessage(e))), [request]);
+  const refresh = useCallback(async () => { setRefreshing(true); try { await request('refresh'); await new Promise(r => setTimeout(r, 600)); } catch (e) { Alert.alert('无法刷新', errorMessage(e)); } finally { setRefreshing(false); } }, [request]);
+  const more = useCallback(() => { if (snapshot.hasMore && online) void request('more').catch(() => {}); }, [snapshot.hasMore, online, request]);
+  const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';
+  const filtered = prefs.scope !== 'all' || prefs.running || prefs.unread;
+  const empty = !online ? <Empty icon="wifiSlash" title="等待 Mac 连接" detail={`${hostName} 恢复中转后，对话会自动同步。`} />
+    : snapshot.refreshing && !snapshot.sessions.length ? <Empty busy title="正在同步对话" />
+    : search ? <Empty icon="magnify" title="没有找到对话" detail={`没有与“${search}”匹配的已加载对话。`} />
+    : filtered ? <Empty icon="filter" title="没有符合筛选的对话" detail="调整筛选条件，或查看全部对话。" />
+    : <Empty icon="chat" title="还没有对话" detail={ready ? '轻点新建，开始和 Agent 对话。' : '在 Mac 客户端接入 Agent 后，对话会显示在这里。'} />;
+  const header = <>
+    <Stack.Screen options={{ title, headerLargeTitleEnabled: true }} />
+    <Stack.SearchBar placeholder="搜索对话、项目、设备" onChangeText={e => setSearch(e.nativeEvent.text)} onCancelButtonPress={() => setSearch('')} hideWhenScrolling={false} />
+    <Stack.Toolbar placement="left">
+      <Stack.Toolbar.Button icon="gearshape" accessibilityLabel="设置" onPress={() => router.push('/settings')} />
+    </Stack.Toolbar>
+    <Stack.Toolbar placement="right">
+      <Stack.Toolbar.Menu icon={filtered ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'} accessibilityLabel="筛选与分组">
+        <Stack.Toolbar.Menu inline title="显示">
+          <Stack.Toolbar.MenuAction icon="tray.full" isOn={prefs.scope === 'all'} onPress={() => prefs.set({ scope: 'all' })}>全部对话</Stack.Toolbar.MenuAction>
+          {scopes.map(s => <Stack.Toolbar.MenuAction key={s.id} isOn={prefs.scope === s.id} onPress={() => prefs.set({ scope: s.id })}>{s.title}</Stack.Toolbar.MenuAction>)}
+        </Stack.Toolbar.Menu>
+        <Stack.Toolbar.Menu inline title="筛选">
+          <Stack.Toolbar.MenuAction icon="bolt" isOn={prefs.running} onPress={() => prefs.set({ running: !prefs.running })}>仅进行中</Stack.Toolbar.MenuAction>
+          <Stack.Toolbar.MenuAction icon="circle.inset.filled" isOn={prefs.unread} onPress={() => prefs.set({ unread: !prefs.unread })}>仅未读</Stack.Toolbar.MenuAction>
+        </Stack.Toolbar.Menu>
+        <Stack.Toolbar.Menu inline title="分组">
+          {grouping.map(g => <Stack.Toolbar.MenuAction key={g.id} isOn={prefs.grouping === g.id} onPress={() => prefs.set({ grouping: g.id })}>{g.title}</Stack.Toolbar.MenuAction>)}
+        </Stack.Toolbar.Menu>
+      </Stack.Toolbar.Menu>
+    </Stack.Toolbar>
+    <Stack.Toolbar placement="bottom">
+      <Stack.Toolbar.SearchBarSlot />
+      <Stack.Toolbar.Spacer />
+      <Stack.Toolbar.Button icon="square.and.pencil" accessibilityLabel="新对话" disabled={!online || !ready} onPress={() => router.push('/new')} />
+    </Stack.Toolbar>
+  </>;
+  if (Platform.OS === 'ios') {
+    const total = sections.reduce((n, s) => n + s.data.length, 0);
+    return <>{header}
+      <View style={{ flex: 1 }}>
+        <Host style={{ flex: 1 }}>
+          <List modifiers={[listStyle(prefs.grouping === 'recent' ? 'plain' : 'insetGrouped'), refreshable(refresh)]}>
+            {sections.map(section => <Section key={section.id} title={section.title}>
+              <List.ForEach data={section.data} keyExtractor={s => s.id} estimatedItemSize={78}>
+                {({ item, index }) => <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions} open={open} act={act} onAppear={section === sections.at(-1) && index === section.data.length - 1 ? more : undefined} />}
+              </List.ForEach>
+            </Section>)}
+          </List>
+        </Host>
+        {!total && <View pointerEvents="box-none" style={{ position: 'absolute', inset: 0 }}>{empty}</View>}
+        <View style={{ position: 'absolute', left: 0, right: 0, top: 0 }}><ConnectionBanner /></View>
+      </View>
+    </>;
+  }
+  return <>{header}
+    <SectionList sections={sections} keyExtractor={s => s.id} contentInsetAdjustmentBehavior="automatic" stickySectionHeadersEnabled
+      renderSectionHeader={({ section }) => <Text style={{ paddingHorizontal: 16, paddingTop: 18, paddingBottom: 6, fontSize: 13, fontWeight: '600', color: color.secondary, backgroundColor: color.background }}>{section.title}</Text>}
+      renderItem={({ item }) => <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions} open={open} act={act} />}
+      ListHeaderComponent={<ConnectionBanner />} ListEmptyComponent={empty} onEndReached={more} onEndReachedThreshold={0.5} contentContainerStyle={{ flexGrow: 1 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />} />
+  </>;
+}

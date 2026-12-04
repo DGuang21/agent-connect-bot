@@ -5,10 +5,12 @@ export type PooledConversation = CachedConversation & { key: string; device: str
 export class ConversationPool {
   private entries = new Map<string, PooledConversation>();
   private selected = '';
+  private side = '';
   private retained = new Set<string>();
   private waiters = new Map<string, Set<() => void>>();
   private notify(key: string) { const set = this.waiters.get(key); if (set) for (const wake of [...set]) wake(); }
   protect(key: string) { this.selected = key; }
+  protectSide(key: string) { this.side = key; }
   retain(keys: Set<string>) { this.retained = keys; }
   connectedKeys() { return [...this.entries.values()].filter(e => e.loaded && e.status === '已连接').map(e => e.key); }
   hydrate(key: string, value: CachedConversation) {
@@ -37,7 +39,7 @@ export class ConversationPool {
     this.trim(key); return current;
   }
   private trim(selected: string) {
-    const idle = [...this.entries.values()].filter(e => e.key !== selected && e.key !== this.selected && !this.retained.has(e.key) && !e.conversation.turns.some(t => t.status === 'running') && !e.conversation.interactions.length).sort((a, b) => a.touched - b.touched);
+    const idle = [...this.entries.values()].filter(e => e.key !== selected && e.key !== this.selected && e.key !== this.side && !this.retained.has(e.key) && !e.conversation.turns.some(t => t.status === 'running') && !e.conversation.interactions.length).sort((a, b) => a.touched - b.touched);
     while (this.entries.size > this.limit && idle.length) this.close(idle.shift()!.key);
   }
   close(key: string) { const entry = this.entries.get(key); this.entries.delete(key); entry?.stop?.(); this.notify(key); }

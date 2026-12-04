@@ -3,7 +3,8 @@ import AppKit
 
 extension AppModel {
     func reuseMessage(_ text: String, quote: Bool = false) {
-        let value = quote ? text.components(separatedBy: "\n").map { "> " + $0 }.joined(separator: "\n") + "\n\n" : text
+        if quote { addExcerpt(text); return }
+        let value = text
         if let id = selectedID, directAI.chat(id) != nil {
             let old = directAI.drafts[id] ?? ""
             directAI.drafts[id] = old.isEmpty ? value : old + "\n\n" + value

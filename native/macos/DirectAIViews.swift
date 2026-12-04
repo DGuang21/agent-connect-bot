@@ -92,7 +92,7 @@ struct DirectAIChatView: View {
     private var draft: Binding<String> { Binding(get: { store.drafts[chatID] ?? "" }, set: { store.drafts[chatID] = $0 }) }
     private var messages: [ChatMessage] { (chat?.items ?? []).filter { !$0.text.isEmpty || $0.role != "assistant" }.map(\.message) }
     private var blocks: [ChatBlock] { ChatBlock.group(messages) }
-    private var canSend: Bool { !active && profile != nil && !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canSend: Bool { !active && profile != nil && (!model.currentExcerpts.isEmpty || !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
     var body: some View {
         if let chat {
             VStack(spacing: 0) {
@@ -101,6 +101,7 @@ struct DirectAIChatView: View {
                     AgentMark(provider: "assistant", size: 24)
                     VStack(alignment: .leading, spacing: 4) { Text(chat.title).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(chat.profileName + " · " + chat.model).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
+                    SideChatButton()
                     DispatchTasksButton(source: chatID)
                     Button { showHistory = true } label: { Label("查找", systemImage: "magnifyingglass").font(.system(size: 11)) }.buttonStyle(QuietButtonStyle()).keyboardShortcut("f", modifiers: [.command, .shift]).popover(isPresented: $showHistory) { ChatHistoryView(messages: messages) { id in showHistory = false; followsBottom = false; jumpID = id }.environment(model).environment(model.chat) }
                     QuietIconButton(symbol: "slider.horizontal.3", title: "AI 模型设置") { model.settingsTab = "models"; model.connectionsPresented = true }
@@ -112,7 +113,7 @@ struct DirectAIChatView: View {
                             ForEach(blocks) { block in
                                 Group {
                                     if block.isUser, let item = block.items.first { MessageView(item: item, provider: "assistant").equatable().chatHighlight(highlightedID == item.id).id(item.id) }
-                                    else { AgentResponseView(block: block, provider: "assistant", running: active && block.id == blocks.last?.id, revealID: highlightedID) }
+                                    else { AgentResponseView(block: block, provider: "assistant", running: active && block.id == blocks.last?.id, revealID: highlightedID).equatable() }
                                 }.id("block/" + block.id)
                             }
                             DispatchInlineSummary(source: chatID)
@@ -124,7 +125,8 @@ struct DirectAIChatView: View {
                             Color.clear.frame(height: 1).id("bottom")
                         }.padding(28).frame(maxWidth: 808).frame(maxWidth: .infinity)
                             .background(ChatScrollSensor { atBottom in if followsBottom != atBottom { followsBottom = atBottom } })
-                    }.onChange(of: chat.items.last?.text) { _, _ in if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
+                    }.transcriptSelection(conversation: chatID, activity: { if $0 { followsBottom = false } })
+                        .onChange(of: chat.items.last?.text) { _, _ in if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
                         .onChange(of: chat.items.count) { _, _ in if followsBottom { proxy.scrollTo("bottom", anchor: .bottom) } }
                         .onChange(of: jumpID) { _, id in
                             if id == "bottom" { followsBottom = true; highlightedID = nil; proxy.scrollTo("bottom", anchor: .bottom); jumpID = nil; return }
@@ -137,6 +139,7 @@ struct DirectAIChatView: View {
                 }
                 VStack(spacing: 8) {
                     VStack(spacing: 10) {
+                        MainExcerptTray()
                         ZStack(alignment: .topLeading) { if draft.wrappedValue.isEmpty { Text("继续对话，或让 AI 调度任务…").font(.system(size: 14)).foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 6).allowsHitTesting(false) }; NativeMessageEditor(text: draft, height: $height, focused: $focused, onSend: send, focusToken: model.composerFocusToken).frame(height: height) }
                         HStack(spacing: 12) {
                             Label("AI 调度", systemImage: "sparkles").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -162,5 +165,13 @@ struct DirectAIChatView: View {
         let next = current.map { $0 + direction } ?? (direction < 0 ? questions.count - 1 : questions.count)
         jumpID = next >= questions.count ? "bottom" : questions[max(0, next)].id
     }
-    private func send() { guard canSend else { return }; let prompt = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines); draft.wrappedValue = ""; followsBottom = true; store.send(prompt, to: chatID) }
+    private func send() {
+        guard canSend else { return }
+        let excerpts = model.currentExcerpts
+        store.send(ChatExcerpt.prompt(draft.wrappedValue, excerpts: excerpts), to: chatID)
+        guard store.running.contains(chatID) else { return }
+        model.removeExcerpts(excerpts, from: chatID)
+        draft.wrappedValue = ""
+        followsBottom = true
+    }
 }

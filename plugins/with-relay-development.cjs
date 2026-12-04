@@ -1,20 +1,17 @@
 const { withAndroidManifest, withInfoPlist } = require('expo/config-plugins');
 
-// Explicit opt-in for LAN testing. Production builds retain HTTPS-only access.
-module.exports = function withRelayDevelopment(config) {
-  const development = process.env.EXPO_PUBLIC_RELAY_DEV === '1';
+// The app only talks to the HTTPS/WSS relay. Cleartext and arbitrary loads stay
+// disabled in every build; local networking is allowed for the Metro dev server.
+module.exports = function withRelayNetworking(config) {
   config = withInfoPlist(config, value => {
-    value.modResults.NSLocalNetworkUsageDescription = '连接同一局域网中的 Agent Connect 中转服务';
-    value.modResults.NSAppTransportSecurity = {
-      ...value.modResults.NSAppTransportSecurity,
-      NSAllowsLocalNetworking: true,
-      NSAllowsArbitraryLoads: development,
-    };
+    const { NSAllowsArbitraryLoads: _removed, ...transport } = value.modResults.NSAppTransportSecurity || {};
+    value.modResults.NSAppTransportSecurity = { ...transport, NSAllowsLocalNetworking: true };
+    delete value.modResults.NSLocalNetworkUsageDescription;
     return value;
   });
   return withAndroidManifest(config, value => {
     const application = value.modResults.manifest.application?.[0];
-    if (application) application.$['android:usesCleartextTraffic'] = String(development);
+    if (application) application.$['android:usesCleartextTraffic'] = 'false';
     return value;
   });
 };

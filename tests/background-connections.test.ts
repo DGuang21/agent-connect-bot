@@ -41,3 +41,20 @@ test('Cache hydrates while disconnected, never enables sending, and live snapsho
   pool.protect('a'); pool.open('b', client, 'd', 'b', '/'); assert.equal(pool.get('a'), entry);
   pool.closeAll(); assert.equal(closed, 2);
 });
+
+test('the visible side chat shares the pool without displacing the main conversation', () => {
+  const pool = new ConversationPool(() => {}, 2);
+  const client = { watch: () => () => {} } as unknown as ChatAgent;
+  const open = (id: string) => pool.open(id, client, 'device', id, '/workspace');
+  const main = open('main');
+  pool.protect('main');
+  const side = open('side');
+  pool.protectSide('side');
+  open('background');
+  assert.equal(pool.get('main'), main);
+  assert.equal(pool.get('side'), side);
+  pool.protectSide('');
+  open('next');
+  assert.equal(pool.get('side'), undefined);
+  assert.equal(pool.get('main'), main);
+});

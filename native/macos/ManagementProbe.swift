@@ -4,6 +4,10 @@ import Foundation
         let host = ProtocolHost(mcpPort: 47828)
         Task {
             do {
+                if CommandLine.arguments.contains("--qoder") {
+                    let result = try await host.call("qoderRemoteProbe")
+                    print(try jsonText(result)); host.stopServices(); exit(0)
+                }
                 _ = try await host.call("boot")
                 try await Task.sleep(nanoseconds: 6_000_000_000)
                 let method = CommandLine.arguments.contains("--connections") ? "connectionCheck" : CommandLine.arguments.contains("--lifecycle") ? "managementLifecycleCheck" : CommandLine.arguments.contains("--codex-usage") ? "codexUsageProtocolProbe" : CommandLine.arguments.contains("--usage") ? "usageSummaryProbe" : CommandLine.arguments.contains("--actions") ? "managementActionsSmoke" : CommandLine.arguments.contains("--smoke") ? "managementSmoke" : CommandLine.arguments.contains("--capabilities") ? "managementCheck" : "managementProbe"

@@ -1,50 +1,78 @@
 # Qoder 接入说明
 
-## 结论：接哪一条
+## 接入范围
 
-Qoder 有三条对外开放的接口，另有一条只给自己客户端用的私有通道：
+App 同时提供两个独立 Provider，不能把“本机 CLI 可用”当作“在线账号已登录”。
 
-| 通道 | 是否公开 | 我们的处理 |
+| Provider | 通道 | 状态 |
 | --- | --- | --- |
-| Agent SDK 协议（本机 `qodercli`，标准输入输出上的 JSON 行消息加控制请求） | 公开，有完整文档 | **已接入**。作为"本机 Agent"运行，复用本机登录 |
-| Cloud Agents API（`api.qoder.com`，个人访问令牌 PAT，REST 加 SSE） | 公开，面向云端 Agent 任务 | 未接入。它是另一类产品（云端沙箱里跑的企业 Agent），和手机端看到的云端任务相关，可以后续单独接 |
-| ACP（Agent Client Protocol） | 公开 | 按既定原则不做，直接对接各家自己的协议 |
-| 手机端 / 网页端远程控制（`qoder.com/m/sessions`） | **不公开**：同账号登录加设备授权，没有给第三方的接口文档 | 不接入。逆向私有协议容易随版本失效，也违反"只接开放协议" |
+| `qoder` | 本机 `qodercli` 官方 Agent SDK，stdin/stdout JSON Lines | 已接入 |
+| `qoder-web` | `qoder.com/m` 同源 REST/SSE，WebKit 仅用于登录 | 已接入；属于未公开协议，可能随 Qoder 服务端调整 |
+
+Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。在线 Provider 也不是网页客户端或 WebView 聊天界面：登录完成后，会话、消息、审批、事件流和额度全部由原生代码处理。
+
+## 本机 Qoder CLI
+
+- 复用 `ClaudeClient`，只替换品牌、会话存储和启动参数。
+- 启动参数：`--print --output-format stream-json --input-format stream-json --session-mirror --permission-prompt-tool stdio --include-partial-messages`；新建或续聊分别追加 `--session-id <id>`、`--resume <id>`。
+- 默认以完全访问启动（`--permission-mode bypass_permissions`），可在设置中关闭或追加参数、环境变量。运行中切换权限时控制请求的取值是 `default`、`acceptEdits`、`auto`、`dontAsk`、`bypassPermissions`（驼峰写法，下划线写法会报错）。
+- 从 `~/.qoder/projects/<项目>/<会话>.jsonl` 和旁边的 `<会话>/state.json` 跨项目读取会话；删除时移到废纸篓。
+- `qodercli login` 输出设备授权 URL，App 打开浏览器并等待 CLI 退出状态。
+- 支持正文、思考、工具调用及参数增量、`can_use_tool` 审批、中断、模型与权限切换、斜杠命令和 Skills。
+- `authentication_failed` 会结束当前 turn 并提示登录，不会一直保持“正在连接”。
 
 官方资料：
 - SDK 工作方式：<https://docs.qoder.com/cli/sdk/how-it-works>
-- 输入模式与流式输出：<https://docs.qoder.com/cli/sdk/input-modes>、<https://docs.qoder.com/cli/sdk/streaming-output>
+- 输入与流式输出：<https://docs.qoder.com/cli/sdk/input-modes>、<https://docs.qoder.com/cli/sdk/streaming-output>
 - 审批与用户输入：<https://docs.qoder.com/cli/sdk/user-input>
-- 会话控制：<https://docs.qoder.com/cli/sdk/session-control>
+- 会话控制与存储：<https://docs.qoder.com/cli/sdk/session-control>、<https://docs.qoder.com/cli/sessions>
 - 鉴权：<https://docs.qoder.com/cli/sdk/authentication>
-- 会话存储位置：<https://docs.qoder.com/cli/sessions>
-- 远程控制（手机端）：<https://docs.qoder.com/cli/remote-control>
 
-## 实现方式
+## Qoder 在线
 
-- 协议和 Claude Agent SDK 同一族，所以 `Qoder` 直接复用 `ClaudeClient`（`src/core/claude.ts`），只是把名称、设备别名和启动参数做成可配置。
-- 启动参数取自官方 SDK 实际使用的组合：`--print --output-format stream-json --input-format stream-json --session-mirror --permission-prompt-tool stdio --include-partial-messages`，再按新建或续聊追加 `--session-id <id>` 或 `--resume <id>`（Swift 侧 `LocalRuntime` 的前缀加 TS 侧 `sessionArgs`）。
-- 会话列表和历史从官方文档写明的 `~/.qoder/projects/<项目>/<会话>.jsonl` 读取（`native/macos/QoderSessions.swift`）；标题和时间优先取旁边的 `<会话>/state.json`。删除是移到废纸篓。
-- 登录走 `qodercli login`：它会打印一个 `qoder.com/device/...` 的授权链接并等待浏览器确认。App 在设置里显示这个链接，授权完成后自动同步（`src/native/service.ts` 的 `qoderLogin`）。
-- 初始化消息里的 `slash_commands` 和 `skills` 映射为技能；模型列表为空时用当前模型（默认 `auto`）占位。
-- 没登录时 CLI 会返回 `authentication_failed`，界面提示"Qoder CLI 未登录，请在设置里登录后重试"，不会卡在"正在连接"。
+### 登录与设备
 
-## 支持的能力
+- `QoderWeb.swift` 使用持久 `WKWebsiteDataStore` 直接打开 `https://qoder.com/m/sessions`，由官网处理登录跳转。Cookie 只从该 Store 读取。
+- 界面始终区分“Qoder 本机”（`qoder`）和“Qoder 在线”（`qoder-web`）：账号卡片、侧边栏、新建会话、聊天标题、手机筛选与额度列表均独立显示。
+- 原生请求仅允许 `https://qoder.com/api/v1/` 和 `/api/v2/`，拒绝路径穿越和其他 origin。
+- 用户关闭登录窗口时，App 再检查一次账号状态。确认登录并注册或复用移动设备后，App 关闭设置、打开「Qoder 在线」会话列表，随后刷新在线环境。已连接的账号也可从设置点「查看在线会话」。
+- 请求携带 `X-Qoder-Mobile-Device-Id` 和对应的 `qoder_mobile_device_id` Cookie；普通接口使用 `X-Qoder-Remote-Api-Version: 4`，remote/qcloud 接口和事件流使用 `6`。
+- 通知设置用的 `/mobile/me/devices/{id}/bind` 不属于登录前置条件；设备注册成功后即可使用原生协议。HTTP 200 中的 `errorCode + errorMessage` 也按失败处理，网络错误不会被吞成“未连接”。
+- 退出会关闭事件流、清理 Provider 状态和设备注册信息，并只删除本 App WebKit Store 中的 Qoder Cookie。
 
-| 能力 | 状态 |
-| --- | --- |
-| 列出本机 CLI 会话、读取历史 | 支持（按项目目录存储，跨项目一起列出） |
-| 新建会话、流式输出（正文、思考、工具参数增量） | 支持 |
-| 审批（`can_use_tool`）、中断（`interrupt`）、切换权限模式 | 支持 |
-| 切换模型 | 支持协议（`set_model`），模型列表依赖 CLI 登录后返回 |
-| 技能（斜杠命令与 Skills） | 支持 |
-| 删除会话 | 支持（移到废纸篓） |
-| 用量 | 取 `result` 里的 `usage`、`total_cost_usd`、`total_credits` |
-| MCP 状态查询 | 不支持（CLI 没有对应的控制请求，界面显示为空） |
-| 远程控制守护进程、云端任务 | 未接入 |
+### 会话与实时协议
 
-## 验证
+- 环境：`GET /api/v1/remote/environments`，并合并 legacy remote-control 设备。服务端标记为 `type: cloud` 的环境显示为「Qoder 云端」，默认的 `default` 显示为「Qoder 云端（默认）」。自定义云环境名称会跟在标签后面。
+- 会话：按环境查询 `/api/v1/remote/sessions`，排除归档，按最近结束时间分页；模型和权限来自会话 `external_metadata`。
+- 历史：读取事件日志后按 sequence 重建对话。遇到只有状态事件的页面会继续向前读取，直到找到消息或翻到末页。桌面端可能只通过 SSE 通知历史已同步，客户端收到历史通知、发现序号缺口或重连时，会从 REST 补读消息。
+- 新建：先建立本地 `draft:` 会话，首次发送时创建远端会话；服务层收到真实 session ID 后迁移 Hub、Pool 和当前选中项。
+- 消息：`POST /api/v1/remote/sessions/{id}/events`；支持文本、图片和文本附件。
+- 实时：`/api/v1/remote/sessions/{id}/events/stream?from_sequence_num=...`，使用原生 SSE。空行分帧，多行 `data:` 拼接，跨网络分片保留 carry；按 event key 和 sequence 去重。
+- 断线从最后 sequence 重连，退避从 1 秒指数增长至最多 30 秒；没有监听者时不重连。原生流使用唯一令牌隔离旧连接，并可取消尚未完成的连接。
+- 控制：`set_model`、`set_permission_mode`、`set_plan_mode`、`interrupt`。
+- 审批与问题使用网页端真实的 `outcome / allowed / payload` 响应结构，而不是本机 CLI 的 `behavior / updatedInput`。
 
-- `tests/qoder.test.ts`：启动参数与设备别名；初始化消息映射技能和模型；未登录时的失败提示。
-- 实机：设置里出现"Qoder"一行，点"登录 Qoder…"后弹出授权链接。
-- 未完成端到端对话验证：本机 `qodercli` 尚未登录，需要先在 App 里完成一次浏览器授权。
+## 额度与用量
+
+三者保持独立，不能互相替代：
+
+1. **对话 token 用量**：本机和在线都从实际 Agent SDK 风格消息读取 `message.usage`，统一计算 input/output/cache，记录 ID 带真实 Provider 前缀，避免同会话 ID 冲突。上下文窗口占用不计入消费。
+2. **在线账号 Credits**：读取 `/api/v2/me/usages/big_model_credits`，分别展示套餐、加油包及接口实际返回的共享 Credits；数字字符串会归一化，重置时间支持秒和毫秒。
+3. **套餐信息**：读取 `/api/v1/me/userplan`，只展示真实返回的套餐名。
+
+缺失字段保持未知，不伪造 0 余额。`QuotaStore` 只维护额度清单，用户打开或显式刷新时读取；失败保留旧快照并显示错误，不做后台额度轮询。同一在线账号的多个环境共享一个 `QoderClient`，并发 Credits 请求通过 in-flight task 去重，也不按设备累加余额。
+
+## 验证边界
+
+已自动验证：
+
+- 本机 CLI resume 参数、本机设备名称、Skills、斜杠命令和未登录失败。
+- 在线 SSE 分片与多行 data、跨事件正文/思考/工具参数、控制请求解决、环境过滤、运行状态、模型能力、设备注册复用。
+- 首次消息创建远端会话、审批负载、历史分页、事件与用量去重、按最后 sequence 重连。
+- Credits 数字字符串、套餐/加油包分离、缺失数据、同账号请求去重，以及本地/在线用量记录隔离。
+- 本机/在线 Provider 名称与筛选隔离；登录恢复覆盖未登录、HTTP 200 API 错误和网络失败，通知绑定不参与登录。
+- 全量 `npm test`、`npm run typecheck`、`npm run lint` 和 macOS Release 构建。
+
+真实账号已验证登录恢复、环境发现、会话首页、历史读取及 Credits 余额读取。尚待验证的操作包括真实会话中的消息收发、中断与审批、新会话 ID 迁移，以及余额数值与官网的一致性。
+
+macOS 上的 `tests/qoder-native.test.ts` 使用 JavaScriptCore 和本地 HTTP 事件流验证按环境列会话、分页、UTF-8 分片与 SSE 空行分帧。构建后可用可执行文件的 `--management-probe --qoder` 参数单独检查 Qoder 在线。它沿用 App 的账号恢复流程（首次可能登记设备），检查各在线环境的会话首页和账号 Credits，并通过聊天订阅读取一个会话，分别报告轮次数和有正文的用户消息、助手消息总数。未登录会返回 `{"signedIn":false}`。

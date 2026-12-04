@@ -1,28 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import type { ListGrouping } from './presentation';
-type ViewPreferences = { grouping: ListGrouping; pins: string[] };
-const empty = (): ViewPreferences => ({ grouping: 'merged', pins: [] });
-export function useListPreferences(hostID?: string) {
-  const [value, setValue] = useState<ViewPreferences>(empty), [loaded, setLoaded] = useState('');
-  const writing = useRef(Promise.resolve());
+
+// How the conversation list is shown on this phone, kept per paired Mac.
+type ViewPreferences = { grouping: ListGrouping; scope: string; running: boolean; unread: boolean };
+const empty = (): ViewPreferences => ({ grouping: 'recent', scope: 'all', running: false, unread: false });
+export function useListPreferences(hostId: string) {
+  const [value, setValue] = useState(empty);
   useEffect(() => {
     let cancelled = false;
-    if (hostID) void SecureStore.getItemAsync('phone-view-' + hostID).then(raw => {
-      if (cancelled) return;
-      try { const parsed = JSON.parse(raw || '{}'); setValue({ grouping: ['merged', 'device', 'project'].includes(parsed.grouping) ? parsed.grouping : 'merged', pins: Array.isArray(parsed.pins) ? parsed.pins.filter((id: unknown) => typeof id === 'string').slice(0,12) : [] }); } catch { /* Invalid view preferences do not affect pairing. */ }
-      setLoaded(hostID);
-    }).catch(() => { if (!cancelled) setLoaded(hostID); });
+    void SecureStore.getItemAsync('phone-list-' + hostId).then(raw => {
+      if (cancelled || !raw) return;
+      try { const v = JSON.parse(raw); setValue({ grouping: ['recent', 'device', 'project'].includes(v.grouping) ? v.grouping : 'recent', scope: typeof v.scope === 'string' ? v.scope : 'all', running: v.running === true, unread: v.unread === true }); } catch { /* cosmetic */ }
+    }).catch(() => {});
     return () => { cancelled = true; };
-  }, [hostID]);
-  const change = (next: ViewPreferences) => {
-    if (!hostID || loaded !== hostID) return;
-    const raw = JSON.stringify(next);
-    if (raw.length > 1800 || next.pins.length > 12) throw new Error('最多置顶 12 个对话，请先取消一个置顶。');
-    setValue(next);
-    writing.current = writing.current.catch(() => {}).then(() => SecureStore.setItemAsync('phone-view-' + hostID, raw));
-    // Preferences are cosmetic; a failed write should not disconnect the account.
-    void writing.current.catch(() => {});
-  };
-  return { ...(loaded === hostID ? value : empty()), ready: !!hostID && loaded === hostID, setGrouping: (grouping: ListGrouping) => change({ ...value, grouping }), togglePin: (id: string) => change({ ...value, pins: value.pins.includes(id) ? value.pins.filter(v => v !== id) : [...value.pins, id] }) };
+  }, [hostId]);
+  const set = useCallback((patch: Partial<ViewPreferences>) => setValue(prev => {
+    const next = { ...prev, ...patch };
+    void SecureStore.setItemAsync('phone-list-' + hostId, JSON.stringify(next)).catch(() => {});
+    return next;
+  }), [hostId]);
+  return { ...value, set };
 }

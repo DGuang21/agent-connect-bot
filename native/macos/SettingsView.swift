@@ -70,6 +70,9 @@ struct ConnectionsView: View {
                     SettingsToggleRow(title: "允许读取设备与对话", detail: "列出已接入设备、搜索并读取已连接的对话。", isOn: Binding(get: { model.aiEnabled }, set: { model.saveAI(enabled: $0, tasks: model.aiTasks) }))
                     SettingsToggleRow(title: "允许下发新任务", detail: "新建任务、查询进度与结果。工具审批仍由你确认。", isOn: Binding(get: { model.aiTasks }, set: { model.saveAI(enabled: model.aiEnabled, tasks: $0) })).disabled(!model.aiEnabled).opacity(model.aiEnabled ? 1 : 0.5)
                 }.settingsCard()
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsToggleRow(title: "对话内调度（所有 Agent）", detail: "每个对话的 Agent 都能请求查看设备、读取其他对话，或把任务派给别的 Agent。查询自动执行，派任务前会在对话里请你确认。远程 Agent 同样可用。", isOn: Binding(get: { model.preferences["textDispatch"] as? Bool ?? true }, set: { model.action("saveSettings", ["textDispatch": $0]) }))
+                }.settingsCard()
                 VStack(alignment: .leading, spacing: 12) {
                     Text("连接信息").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                     HStack(spacing: 10) {
@@ -196,6 +199,12 @@ struct LocalAgentRow: View {
     let agent: LocalAgent
     @State private var path = ""
     @State private var advanced = false
+    @State private var fullAccess = true
+    @State private var args = ""
+    @State private var environment = ""
+    @State private var launchError: String?
+    @State private var saving = false
+    private var dirty: Bool { path != agent.path || fullAccess != agent.fullAccess || args != agent.argsText || environment != agent.environmentText }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
@@ -212,23 +221,94 @@ struct LocalAgentRow: View {
                 if let error = device.error { Text(error).font(.caption).foregroundStyle(.orange) }
                 DeviceDescriptionEditor(device: device).environment(model)
             }
-                if agent.id == "qoder" {
-                    // `qodercli login` prints a device-authorization link and waits for the browser.
-                    if let login = model.loginPrompt, login.provider == "qoder" {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("在浏览器里完成 Qoder 授权，完成后自动同步").font(.caption)
-                            HStack {
-                                Button("打开授权页面") { if let url = URL(string: login.url) { NSWorkspace.shared.open(url) } }.buttonStyle(.borderedProminent).controlSize(.small)
-                                Button("取消") { model.action("cancelLogin"); model.loginPrompt = nil }.controlSize(.small)
-                            }
+            if agent.id == "qoder" {
+                // `qodercli login` prints a device-authorization link and waits for the browser.
+                if let login = model.loginPrompt, login.provider == "qoder" {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("在浏览器里完成 Qoder 授权，完成后自动同步").font(.caption)
+                        HStack {
+                            Button("打开授权页面") { if let url = URL(string: login.url) { NSWorkspace.shared.open(url) } }.buttonStyle(.borderedProminent).controlSize(.small)
+                            Button("取消") { model.action("cancelLogin"); model.loginPrompt = nil }.controlSize(.small)
                         }
-                    } else {
-                        HStack { Spacer(); Button("登录 Qoder…") { model.accountBusy = "qoder"; model.action("login", ["provider": "qoder"]) }.controlSize(.small).disabled(!agent.installed) }
                     }
+                } else {
+                    HStack { Spacer(); Button("登录 Qoder 本机…") { model.accountBusy = "qoder"; model.action("login", ["provider": "qoder"]) }.controlSize(.small).disabled(!agent.installed) }
                 }
-            DisclosureGroup("可执行文件", isExpanded: $advanced) {
-                HStack { TextField("自动发现，或填写绝对路径", text: $path).textFieldStyle(.roundedBorder); Button("保存") { model.saveLocal(agent.id, enabled: agent.enabled, path: path) } }.padding(.top, 8)
-            }.font(.caption).foregroundStyle(.secondary)
-        }.settingsCard(padding: 16).onAppear { path = agent.path }
+            }
+            Rectangle().fill(DS.hairline).frame(height: 0.5)
+            // Full access is the only switch here; everything else lives in the launch panel below.
+            HStack(alignment: .center, spacing: 12) {
+                Image(systemName: fullAccess ? "lock.open" : "lock").font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(fullAccess ? Color.orange : DS.textMuted).frame(width: 28, height: 28)
+                    .background((fullAccess ? Color.orange : Color.primary).opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("完全访问").font(.system(size: 13, weight: .medium))
+                    Text(fullAccess ? "不弹审批、不进沙箱，Agent 可直接改文件、执行命令" : "按 Agent 自己的规则逐项请你确认").font(.system(size: 11.5)).foregroundStyle(DS.textMuted)
+                }
+                Spacer(minLength: 8)
+                if fullAccess != agent.fullAccess, !advanced { Button(saving ? "保存中…" : "保存", action: save).controlSize(.small).disabled(saving) }
+                Toggle("完全访问", isOn: $fullAccess).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            launchPanel
+            if let launchError, !advanced { Label(launchError, systemImage: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(.orange) }
+        }.settingsCard(padding: 16).onAppear(perform: load).onChange(of: agent.fullAccess) { _, _ in load() }.onChange(of: agent.extraArgs) { _, _ in load() }.onChange(of: agent.environment) { _, _ in load() }
+    }
+    private func load() { path = agent.path; fullAccess = agent.fullAccess; args = agent.argsText; environment = agent.environmentText }
+    private var customised: Bool { !agent.extraArgs.isEmpty || !agent.environment.isEmpty }
+    /// Collapsed: one line with the command summary. Expanded: labelled fields and the exact command.
+    private var launchPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { withAnimation(.easeOut(duration: 0.16)) { advanced.toggle() } } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted)
+                        .frame(width: 28, height: 28).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("启动方式").font(.system(size: 13, weight: .medium)).foregroundStyle(Color.primary.opacity(0.88))
+                        Text(customised ? "已自定义 · \(agent.extraArgs.count) 个参数 · \(agent.environment.count) 个环境变量" : "默认参数").font(.system(size: 11.5)).foregroundStyle(DS.textMuted)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(DS.textFaint).rotationEffect(.degrees(advanced ? 90 : 0))
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("启动方式").accessibilityValue(advanced ? "已展开" : "已收起")
+            if advanced {
+                VStack(alignment: .leading, spacing: 14) {
+                    field("可执行文件", hint: "留空则自动查找") { TextField("自动发现", text: $path).textFieldStyle(.plain).font(.system(size: 12.5, design: .monospaced)) }
+                    field("附加参数", hint: "像在终端里一样书写，支持引号") { TextField("例如 --model sonnet --add-dir ~/notes", text: $args).textFieldStyle(.plain).font(.system(size: 12.5, design: .monospaced)) }
+                    field("环境变量", hint: "每行一个 KEY=VALUE") {
+                        TextEditor(text: $environment).font(.system(size: 12.5, design: .monospaced)).scrollContentBackground(.hidden).frame(height: 56)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("实际启动命令").font(.system(size: 11.5, weight: .medium)).foregroundStyle(DS.textMuted)
+                        Text(agent.preview(args: args)).font(.system(size: 11.5, design: .monospaced)).lineSpacing(2).textSelection(.enabled).foregroundStyle(Color.primary.opacity(0.75))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                            .background(DS.codeSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.hairline, lineWidth: 0.5))
+                        Text("会话、续聊、输出格式和调度相关的参数由 App 管理，写在这里会被拒绝。").font(.system(size: 11)).foregroundStyle(DS.textFaint)
+                    }
+                    if let launchError {
+                        Label(launchError, systemImage: "exclamationmark.triangle.fill").font(.system(size: 12)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    HStack(spacing: 8) {
+                        Button("恢复默认") { path = ""; fullAccess = true; args = ""; environment = ""; launchError = nil }.buttonStyle(.borderless).foregroundStyle(DS.textMuted)
+                        Spacer()
+                        if dirty { Text("保存后重新连接这个 Agent").font(.system(size: 11)).foregroundStyle(DS.textFaint) }
+                        Button(saving ? "正在保存…" : "保存", action: save).buttonStyle(.borderedProminent).disabled(!dirty || saving)
+                    }.controlSize(.small)
+                }.padding(.top, 14).padding(.leading, 40).transition(.opacity)
+            }
+        }
+    }
+    private func field<Content: View>(_ title: String, hint: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) { Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(DS.textMuted); Text(hint).font(.system(size: 11)).foregroundStyle(DS.textFaint) }
+            content().padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(DS.hairline, lineWidth: 0.5))
+        }
+    }
+    private func save() {
+        saving = true; launchError = nil
+        Task { launchError = await model.saveLocalLaunch(agent, path: path, fullAccess: fullAccess, args: args, environment: environment); saving = false }
     }
 }

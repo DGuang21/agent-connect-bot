@@ -6,22 +6,26 @@ import { codexUsageDescription, parseCodexUsage, type CodexUsageRow } from '../c
 import { artifactPath, checkedArtifact } from '../core/artifacts';
 import { DSHRemoteClient } from '../core/dsh-remote';
 import { ClaudeClient } from '../core/claude';
+import type { ProcessTransport } from '../core/stdio';
+import { QoderClient } from '../core/qoder';
 import { ConversationPool, type CachedConversation, type PooledConversation } from '../core/conversation-pool';
+import { leadingThrottle, type ThrottleState } from '../core/throttle';
 import { BackgroundConnections, warmConversationKeys } from '../core/background-connections';
 import { noCapabilities, type ChatAgent, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget } from '../core/agent';
 import { DispatchJournal } from '../core/dispatch-journal';
+import { localAgentIDs, localAgentSettings, type LocalAgentID } from '../core/local-launch';
+import { TextDispatcher } from '../core/text-dispatch-runner';
+import { handoffPrompt, type HandoffMode } from '../core/handoff';
+import { decorateConversation } from '../core/dispatch-view';
 import { agentTools, TaskDeduplicator } from '../core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
-import type { ProcessTransport } from '../core/stdio';
-import { native, emit, socket } from './platform';
+import { native, emit, socket, qoderStream } from './platform';
 import { CodexClient, type CodexIO } from '../core/codex';
 import { KimiClient, emptyConversation, type Runtime } from '../core/kimi';
-import { AgentHub, providers, type ProviderID, type HubSnapshot, type HubAdapter } from '../core/hub';
+import { AgentHub, providers, visiblePrompt, type ProviderID, type HubSnapshot, type HubAdapter } from '../core/hub';
 import { RelayHost } from '../relay/host';
 import { RequestMeter } from '../core/request-governor';
-import { relayServer } from '../relay/protocol';
 import { RelayWorkspace, shareConversations } from '../relay/workspace';
-import { leadingThrottle, type ThrottleState } from '../core/throttle';
 
 // Counts outgoing HTTP per host and minute; a burst over the limit is reported once.
 const requestMeter = new RequestMeter(120, (host, count) => emit('fatal', { message: `检测到对 ${host} 的请求过于频繁（每分钟 ${count} 次），请检查连接状态` }));
@@ -55,6 +59,8 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => native('claudeSessions'), history: id => native('claudeHistory', { session: id }), manage: (session, action) => native('claudeManage', { session, action }), uuid: base.uuid }),
   // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
   qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => native('qoderSessions'), history: id => native('qoderHistory', { session: id }), manage: (session, action) => native('qoderManage', { session, action }), uuid: base.uuid }),
+  // The web API uses WebKit only for sign-in; native REST/SSE handles everything afterwards.
+  'qoder-web': new QoderClient({ request: async (method, path, body, deviceId) => native('qoderRequest', { method, path, ...(body === undefined ? {} : { body }), ...(deviceId ? { deviceId } : {}) }), stream: qoderStream, load: () => base.load('qoder-web'), save: value => base.save('qoder-web', value), uuid: base.uuid, logout: () => native('qoderLogout') }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
@@ -64,7 +70,16 @@ for (const provider of ['codex', 'codex-local'] as const) {
     if (records.length) emit('usageRecords', { records });
   };
 }
-let preferences: any = {}, chatKey = '';
+let preferences: any = {}, chatKey = '', sideKey = '';
+const pushSide = leadingThrottle(() => {
+  const entry = pool.get(sideKey);
+  if (!entry) return;
+  const c = entry.conversation;
+  emit('sideChat', { key: sideKey, status: entry.status, running: c.turns.some(t => t.status === 'running'),
+    pending: c.interactions.length > 0, error: c.error || '',
+    rows: c.turns.slice(-30).flatMap(t => t.items.filter(i => (i.type === 'user_message' || i.type === 'assistant_message') && i.text)
+      .map(i => ({ id: JSON.stringify([t.turn_id, i.item_id]), role: i.type === 'user_message' ? 'user' : 'assistant', text: i.type === 'user_message' ? visiblePrompt(i.text) : i.text! })).filter(r => r.text)) });
+}, 90, Date.now, { last: 0 });
 const chatThrottle: ThrottleState = { last: 0 }, pushChat = leadingThrottle(publishChat, 40, Date.now, chatThrottle);
 let cacheTimer: ReturnType<typeof setTimeout> | undefined, pendingSummary: HubSnapshot | undefined, summarySavedAt = 0, refreshTimer: ReturnType<typeof setInterval>;
 let warming = false, warmingEnabled = false, recentTimer: ReturnType<typeof setTimeout>;
@@ -88,6 +103,7 @@ const workspaceDiffs = new Map<string, { value: { sha: string; diff: string }; u
 const pool = new ConversationPool((entry, frame) => {
   cacheConversation(entry, frame?.type === 'turn.ended');
   dispatchJournal.event(entry.key, entry.conversation, frame);
+  textDispatch.observe(entry, frame);
   if (frame) {
     const row = hub.snapshot().sessions.find(s => s.id === entry.key);
     if (row) {
@@ -103,6 +119,7 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame?.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) hub.remove(entry.key); else hub.upsert(hub.device(hub.session(entry.key).deviceId), frame.session); }
   if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
   if (entry.key === chatKey) pushChat();
+  if (entry.key === sideKey) pushSide();
 }, 32);
 const nativeSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', snapshot));
 const hub = new AgentHub(clients, snapshot => {
@@ -115,6 +132,10 @@ const hub = new AgentHub(clients, snapshot => {
   const allowed = new Set(snapshot.sessions.map(s => s.id)); pool.reconcile(allowed);
   pool.retain(new Set(snapshot.sessions.filter(s => s.isRunning || s.needsAttention).map(s => s.id)));
   if (warmingEnabled) { background.reconcile(snapshot.devices); void warmRecent(); }
+  if (sideKey && !allowed.has(sideKey)) {
+    emit('sideChat', { key: sideKey, rows: [], running: false, pending: false, status: '', error: '侧边对话已不可用，可以新开一段。' });
+    sideKey = ''; pool.protectSide('');
+  }
   if (chatKey && !allowed.has(chatKey)) { chatKey = ''; publishChat(); }
   if (chatKey && !pool.get(chatKey)) {
     const s = snapshot.sessions.find(s => s.id === chatKey), d = snapshot.devices.find(d => d.id === s?.deviceId);
@@ -123,7 +144,7 @@ const hub = new AgentHub(clients, snapshot => {
 });
 const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand);
 const relay = new RelayHost({
-  load: async () => { const value = await native('load', { provider: 'relay' }); if (value) await native('relayOrigin', { server: value.server, allowLocal: value.allowLocal }); return value; },
+  load: () => native('load', { provider: 'relay' }),
   save: value => native('save', { provider: 'relay', value }),
   request: (url, options) => native('relayHttp', { url, options }), socket: url => socket(url, {}, true),
   changed: state => emit('relay', state), join: peer => relayWorkspace.join(peer), leave: peer => relayWorkspace.leave(peer),
@@ -161,7 +182,8 @@ function publishChat() {
   const entry = pool.get(chatKey);
   const cached = selectedCache?.key === chatKey ? selectedCache.value : undefined;
   const conversation = entry?.loaded || entry?.conversation.turns.length ? entry.conversation : cached?.conversation || emptyConversation();
-  emit('chat', { key: chatKey, status: entry?.status || (chatKey ? '设备离线，上线后会自动连接' : ''), conversation: chatProjection.project(chatKey, conversation), capabilities: entry?.loaded ? entry.capabilities : cached?.capabilities || entry?.capabilities || noCapabilities() });
+  const shown = textDispatch.pending(chatKey).length ? { ...conversation, interactions: [...conversation.interactions, ...textDispatch.pending(chatKey)] } : conversation;
+  emit('chat', { key: chatKey, status: entry?.status ? readableError(new Error(entry.status)) : (chatKey ? '设备离线，上线后会自动连接' : ''), conversation: chatProjection.project(chatKey, decorateConversation(shown, deviceLabel)), capabilities: entry?.loaded ? entry.capabilities : cached?.capabilities || entry?.capabilities || noCapabilities() });
 }
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
@@ -193,10 +215,11 @@ async function select(key: string, force = false) {
 async function settings() { relayWorkspace.broadcast('workspace', mobileWorkspace()); emit('settings', { preferences, localAgents: await native('localCatalog'), aiAccess: await native('aiStatus'), dshRemote: dsh.publicConfig }); }
 async function saveSettings(p: any) {
   const restart = p.localAgent?.id as ProviderID | undefined;
-  if (restart && !['codex-local', 'claude', 'qoder'].includes(restart)) throw new Error('未知本机 Agent');
-  if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: { enabled: !!p.localAgent.enabled, path: p.localAgent.path || '' } }; }
+  if (restart && !localAgentIDs.includes(restart as LocalAgentID)) throw new Error('未知本机 Agent');
+  if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: localAgentSettings(restart as LocalAgentID, p.localAgent, preferences.localAgents?.[restart]) }; }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
+  if (typeof p.textDispatch === 'boolean') preferences.textDispatch = p.textDispatch;
   await native('preferencesSave', preferences);
   if (restart) { hub.forget(restart); clients[restart].suspend?.(); await hub.restore(); void hub.refresh(true); }
   await settings();
@@ -208,10 +231,9 @@ function rearm(provider?: string, device?: string) {
   if (provider === 'codex' || provider === 'kimi') hub.unblock(provider); else if (!provider) hub.unblock();
 }
 const loginFlows = new Map<string, any>(); let loginGeneration = 0;
-/// `qodercli login` prints a device-authorization URL and waits for the browser;
-/// there is no polling API, so the prompt is driven by the process's output.
+/// `qodercli login` prints a device-authorization URL and waits for the browser.
 let qoderLoginProcess: ProcessTransport | undefined;
-async function qoderLogin(generation: number) {
+async function qoderLocalLogin(generation: number) {
   qoderLoginProcess?.close();
   const transport = qoderLoginProcess = await processTransport('qoder', undefined, ['login']);
   transport.onText = line => { const url = line.match(/https:\/\/qoder\.com\/device\/[^\s]+/); if (url && generation === loginGeneration) emit('login', { provider: 'qoder', code: '', url: url[0] }); };
@@ -223,9 +245,16 @@ async function qoderLogin(generation: number) {
   };
   return null;
 }
-async function login(provider: 'kimi' | 'codex' | 'qoder') {
+/// WebKit handles sign-in only; native REST/SSE takes over after /api/v1/me succeeds.
+async function qoderWebLogin(generation: number) {
+  await native('qoderLoginOpen');
+  if (generation !== loginGeneration) void native('qoderLoginClose').catch(() => {});
+  return null;
+}
+async function login(provider: 'kimi' | 'codex' | 'qoder' | 'qoder-web') {
   const generation = ++loginGeneration;
-  if (provider === 'qoder') return qoderLogin(generation);
+  if (provider === 'qoder') return qoderLocalLogin(generation);
+  if (provider === 'qoder-web') return qoderWebLogin(generation);
   const client = remote[provider], flow = await client.beginLogin(); loginFlows.set(provider, flow);
   emit('login', { provider, code: flow.user_code, url: flow.verification_uri_complete || flow.verification_uri });
   let interval = Math.max(5, Number(flow.interval) || 5) * 1000;
@@ -340,6 +369,36 @@ async function restoreDispatch() {
   for (const [key, row] of saved) if (!['codex', 'kimi'].includes(row.provider)) clients[row.provider]?.configureDispatch?.(row.session, await dispatchServers(key));
 }
 
+// The source only needs to be read. When its host refuses a live connection (another client
+// holds the Codex thread), the loaded or cached transcript is enough to brief the new Agent.
+async function handoffSource(key: string) {
+  const live = pool.get(key);
+  // What is already on screen (loaded or restored from cache) is enough; never wait on a host that refuses.
+  if (live?.loaded || live?.conversation.turns.length) return live.conversation;
+  return pool.ready(open(key), 8000).then(e => e.conversation, async error => {
+    const cached = await native<CachedConversation | null>('conversationCacheRead', { key }).catch(() => null);
+    if (cached?.conversation?.turns?.length) return cached.conversation;
+    throw new Error('读取不到原对话：' + readableError(error));
+  });
+}
+/** "Qoder 本机 · 本机" for a device ID an Agent wrote; unknown IDs stay as written. */
+function deviceLabel(deviceId: string) {
+  const d = hub.snapshot().devices.find(x => x.id === deviceId);
+  if (!d) return deviceId;
+  const agent = providers.find(p => p.id === d.provider)?.name || d.provider;
+  return agent + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name.replace(/\.local$/, ''));
+}
+/** Side chats opened on another Agent carry the main conversation in their first message. */
+const handoffContext = new Map<string, { from: string; mode: HandoffMode }>();
+// Plan B: Agents write `agent-connect` blocks; the client runs them and replies with results.
+const textDispatch = new TextDispatcher({
+  enabled: key => preferences.textDispatch !== false && !preferences.dispatchSessions?.[key],
+  run: (key, request) => aiTool(request.action, request.args, true, key),
+  reply: async (key, text) => { const e = await pool.ready(open(key)); await e.client.send(e.device, e.session, text, base.uuid()); },
+  changed: key => { if (key === chatKey) publishChat(); },
+  persist: rows => { preferences.textDispatchHandled = rows; void native('preferencesSave', preferences).catch(() => {}); },
+  describe: deviceId => { const d = hub.snapshot().devices.find(x => x.id === deviceId); return d ? { device_name: d.name, provider: d.provider } : undefined; },
+});
 const required = (v: any, label: string, max = 200000) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error('Invalid ' + label); return v; };
 async function aiTool(name: string, a: any, internal = false, source = "") {
   const snapshot = hub.snapshot();
@@ -369,7 +428,7 @@ async function aiTool(name: string, a: any, internal = false, source = "") {
         const record = { id: base.uuid(), requestKey, source, deviceId, deviceName: d.name, provider: d.provider, cwd, prompt, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
-          const s = await clients[d.provider].createSession(d.remoteId, cwd), row = hub.upsert(d, s);
+          const s = await clients[d.provider].createSession(d.remoteId, cwd), row = hub.upsert(d, s.title && s.title !== '新对话' ? s : { ...s, title: prompt.replace(/\s+/g, ' ').slice(0, 80), last_prompt: prompt.slice(0, 240) });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           const entry = await pool.ready(open(row.id));
           await entry.client.send(entry.device, entry.session, prompt, record.id);
@@ -412,7 +471,6 @@ async function createConversation(p: any, focus = true) {
       if (focus) await select(item.id); return item;
 }
 async function command(method: string, p: any) {
-  const provider = p.provider === 'kimi' ? 'kimi' : 'codex';
   switch (method) {
     case 'mcpStatus': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider];
@@ -458,6 +516,29 @@ async function command(method: string, p: any) {
       const entry = await pool.ready(open(s.id), 65000).catch(error => { throw new Error(error.message + '\n' + JSON.stringify(connectionDiagnostics)); });
       await native('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } });
       return { device: d.name, connected: entry.status === '已连接', turns: entry.conversation.turns.length, running: entry.conversation.turns.some(t => t.status === 'running'), background: background.snapshot(), diagnostics: connectionDiagnostics };
+    }
+    case 'qoderHistoryParent': {
+      const session = hub.session(p.key);
+      if (session.provider === 'qoder') return session.remoteId;
+      return session.provider === 'qoder-web' ? (clients['qoder-web'] as QoderClient).localHistoryParent(session.remoteId) : null;
+    }
+    case 'qoderRemoteProbe': {
+      const client = clients['qoder-web'] as QoderClient;
+      if (!await client.restore()) return { signedIn: false };
+      const { devices } = await client.devices();
+      const pages = await Promise.all(devices.filter(d => d.status === 'online').map(async device => ({
+        device, page: await client.sessions(device.device_id),
+      })));
+      const sample = pages.find(p => p.page.items.length);
+      const probe = new ConversationPool(() => {});
+      try {
+        const entry = sample && await probe.ready(probe.open('qoder-probe', client, sample.device.device_id, sample.page.items[0].id, ''));
+        const turns = entry?.conversation.turns ?? [];
+        return { signedIn: true, environments: devices.length, firstPageSessions: pages.reduce((n, p) => n + p.page.items.length, 0),
+          historyRead: entry?.loaded === true, historyTurns: turns.length,
+          textMessages: turns.flatMap(t => t.items).filter(i => ['user_message', 'assistant_message'].includes(i.type) && i.text?.trim()).length,
+          creditBalances: (await client.quota()).balances.length };
+      } finally { probe.closeAll(); }
     }
     case 'managementProbe': {
       const device = hub.snapshot().devices.find(d => d.provider === 'kimi' && d.access === 'ready' && d.status === 'online');
@@ -517,12 +598,12 @@ async function command(method: string, p: any) {
       return result;
     }
     case 'boot':
-      preferences = await native('preferencesLoad'); dispatchJournal.restore(preferences.dispatchTasks || []); await settings();
+      preferences = await native('preferencesLoad'); dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
       if (!p.localOnly) hub.seed(await native<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined); await settings();
       if (!p.localOnly) {
         void restoreDispatch().catch(e => emit('fatal', { message: e.message }));
-        void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: '', qr: '', expiresAt: 0, devices: [] }));
+        void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
       void native('conversationCacheTouch', { keys: [] }).catch(() => {});
@@ -533,11 +614,7 @@ async function command(method: string, p: any) {
     case 'resumeConnections':
       if (warmingEnabled) { remote.codex.nudgeConnections(); remote.kimi.nudgeConnections(); remote.codex.wake(); background.reconcile(hub.snapshot().devices); void hub.refresh(); void warmRecent(); }
       return null;
-    case 'relayConfigure': {
-      try { const server = relayServer(p.server, p.allowLocal === true); await native('relayOrigin', { server, allowLocal: p.allowLocal === true }); await relay.configure(server, p.registrationKey || '', p.allowLocal === true); }
-      catch (error) { const saved = await native('load', { provider: 'relay' }); if (saved) await native('relayOrigin', { server: saved.server, allowLocal: saved.allowLocal }); throw error; }
-      return null;
-    }
+    case 'relayConfigure': await relay.configure(typeof p.registrationKey === 'string' ? p.registrationKey : ''); return null;
     case 'relayPair': relay.pair(); return null;
     case 'relayRevoke': relay.revoke(p.deviceId); return null;
     case 'relayDisable': await relay.disable(); return null;
@@ -570,17 +647,72 @@ async function command(method: string, p: any) {
     case 'aiTool': return aiTool(p.name, p.arguments || {}, false, '');
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': return aiTool(p.name, p.arguments || {}, true, typeof p.source === 'string' ? p.source : '');
+    case 'qoderLoginComplete': {
+      hub.unblock('qoder-web'); await hub.restore(['qoder-web']);
+      const account = hub.snapshot().accounts.find(a => a.id === 'qoder-web');
+      if (!account?.connected) throw new Error(account?.error || 'Qoder 登录后未能恢复账号');
+      emit('login', { provider: 'qoder-web', complete: true });
+      await hub.refresh(true);
+      return null;
+    }
     case 'refresh': rearm(); void hub.refresh(true); return null;
     case 'more': await hub.loadMore(p.devices); return null;
     case 'retryDevice': { const d = hub.snapshot().devices.find(x => x.id === p.id); if (d) rearm(d.provider, d.remoteId); await hub.loadDevice(p.id); return null; }
     case 'select': if (p.force && p.key) { const row = hub.snapshot().sessions.find(x => x.id === p.key), d = row && hub.snapshot().devices.find(x => x.id === row.deviceId); if (d) rearm(d.provider, d.remoteId); } await select(p.key, !!p.force); return null;
+    case 'watchSide': {
+      sideKey = ''; pool.protectSide('');
+      if (!p.key) return null;
+      const entry = open(p.key);
+      sideKey = entry.key; pool.protectSide(sideKey); pushSide(); return null;
+    }
+    case 'createSide': {
+      const parent = hub.session(p.parent), deviceId = typeof p.deviceId === 'string' && p.deviceId ? p.deviceId : parent.deviceId;
+      const item = await createConversation({ deviceId, cwd: parent.cwd, model: deviceId === parent.deviceId ? p.model : undefined }, false);
+      if (deviceId !== parent.deviceId) handoffContext.set(item.id, { from: parent.id, mode: p.mode === 'full' ? 'full' : 'summary' });
+      return item;
+    }
+    case 'handoffPreview': {
+      const from = hub.session(required(p.key, 'key', 1000)), c = await handoffSource(from.id);
+      const source = { title: from.title, agent: hub.device(from.deviceId).name, device: hub.device(from.deviceId).name, cwd: from.cwd, conversationId: from.id };
+      return { turns: c.turns.filter(t => t.items.some(i => i.type === 'user_message')).length, summary: handoffPrompt('summary', source, c).length, full: handoffPrompt('full', source, c).length };
+    }
+    case 'handoff': {
+      // Continue a conversation with another Agent: a new session in the same project, briefed with the old one.
+      const from = hub.session(required(p.key, 'key', 1000)), target = hub.device(required(p.deviceId, 'deviceId', 1000));
+      if (target.id === from.deviceId) throw new Error('已经是这个 Agent');
+      const sourceConversation = await handoffSource(from.id);
+      if (sourceConversation.turns.some(t => t.status === 'running') || sourceConversation.interactions.length) throw new Error('请等当前回复结束、处理完待确认事项后再切换');
+      const mode: HandoffMode = p.mode === 'full' ? 'full' : 'summary';
+      const item = await createConversation({ deviceId: target.id, cwd: from.cwd, model: p.model }, false);
+      const brief = handoffPrompt(mode, { title: from.title, agent: hub.device(from.deviceId).name, device: hub.device(from.deviceId).name, cwd: from.cwd, conversationId: from.id }, sourceConversation, typeof p.text === 'string' ? p.text : '');
+      preferences.handoffs = { ...preferences.handoffs, [item.id]: { from: from.id, mode, at: Date.now() } }; await native('preferencesSave', preferences);
+      const entry = await pool.ready(open(item.id));
+      const sent = await entry.client.send(entry.device, entry.session, textDispatch.prompt(item.id, brief, true), base.uuid()) as any;
+      let key = item.id;
+      if (sent?.session?.id && sent.session.id !== entry.session) { pool.close(item.id); hub.remove(item.id); key = hub.upsert(target, sent.session).id; textDispatch.moved(item.id, key); preferences.handoffs = { ...preferences.handoffs, [key]: preferences.handoffs[item.id] }; delete preferences.handoffs[item.id]; await native('preferencesSave', preferences); }
+      { const row = hub.snapshot().sessions.find(r => r.id === key); if (row && /^新对话$|^Qoder 对话$/.test(row.title)) hub.upsert(target, { id: row.remoteId, title: '接手：' + from.title, cwd: row.cwd, updated_at: new Date().toISOString(), last_prompt: typeof p.text === 'string' ? p.text : '' } as any); }
+      return { key };
+    }
     case 'create': return createConversation(p);
     case 'send': {
       const entry = await pool.ready(open(p.key)), options: SendOptions = p.options || {};
       if (options.goal && !entry.capabilities.goal || options.plan && !entry.capabilities.plan || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
       if (options.permission && !entry.capabilities.permissions?.some(v => v.id === options.permission)) throw new Error('当前 Agent 不支持所选权限');
       for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || a.text == null) throw new Error('当前 Agent 不支持这个附件类型');
-      await entry.client.send(entry.device, entry.session, p.text, p.messageId, options); return null;
+      const side = handoffContext.get(p.key); let text = typeof p.text === 'string' ? p.text : p.text;
+      if (side && typeof text === 'string') { const parent = hub.snapshot().sessions.find(x => x.id === side.from), source = parent && pool.get(parent.id); text = handoffPrompt(side.mode, { title: parent?.title || '主对话', agent: parent ? hub.device(parent.deviceId).name : '', device: parent ? hub.device(parent.deviceId).name : '', cwd: parent?.cwd || '', conversationId: side.from }, source?.conversation || emptyConversation(), text); handoffContext.delete(p.key); }
+      if (typeof text === 'string') text = textDispatch.prompt(p.key, text, !entry.conversation.turns.length); textDispatch.userSent(p.key);
+      const result = await entry.client.send(entry.device, entry.session, text, p.messageId, options) as any;
+      if (result?.session?.id && result.session.id !== entry.session) {
+        const row = hub.session(p.key), device = hub.device(row.deviceId);
+        const wasMain = chatKey === p.key, wasSide = sideKey === p.key;
+        if (wasSide) { sideKey = ''; pool.protectSide(''); }
+        pool.close(p.key); hub.remove(p.key);
+        const created = hub.upsert(device, result.session); textDispatch.moved(p.key, created.id); if (wasMain) await select(created.id);
+        if (wasSide) { sideKey = created.id; pool.protectSide(sideKey); open(sideKey); pushSide(); }
+        return { key: created.id };
+      }
+      return null;
     }
     case 'stop': { const e = open(p.key); await e.client.abort(e.device, e.session); return null; }
     case 'steer': {
@@ -611,20 +743,22 @@ async function command(method: string, p: any) {
       const value = await client.workspaceDiff(d.remoteId, s.cwd, s.remoteId);
       workspaceDiffs.set(s.id, { value, until: Date.now() + 120000 }); return value;
     }
-    case 'answer': { const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); publishChat(); return null; }
+    case 'answer': { if (textDispatch.owns(p.key, p.interaction)) { await textDispatch.answer(p.key, p.interaction, p.body || {}); publishChat(); return null; } const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); publishChat(); return null; }
     case 'older': {
       const e = open(p.key), c = e.conversation; if (!c.turns.length || !c.agentId) return null;
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);
       e.conversation = { ...e.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...e.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) }; cacheConversation(e); publishChat(); return null;
     }
-    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : 'codex');
-    case 'cancelLogin': loginGeneration++; loginFlows.clear(); qoderLoginProcess?.close(); qoderLoginProcess = undefined; await native('cancelAuthorization'); return null;
+    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex');
+    case 'cancelLogin': loginGeneration++; loginFlows.clear(); qoderLoginProcess?.close(); qoderLoginProcess = undefined; await native('cancelAuthorization'); void native('qoderLoginClose').catch(() => {}); return null;
     case 'desktopLogin': await remote.codex.useDesktopLogin(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
     case 'verify': await remote.codex.authorizeDevice(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
     case 'pair': try { return await remote.codex.pair(p.code, p.environmentId || undefined); } finally { rearm('codex'); await hub.refresh(true); }
     case 'logout': {
+      const provider = p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex';
       loginGeneration++; const keys = hub.snapshot().sessions.filter(s => s.provider === provider).map(s => s.id);
-      await remote[provider].logout(); hub.forget(provider); selectedCache = undefined;
+      if (provider === 'qoder-web') await (clients[provider] as QoderClient).logout(); else await remote[provider].logout();
+      hub.forget(provider); selectedCache = undefined;
       await native('conversationCacheRemove', { keys }).catch(() => {});
       emit('usageSources', { provider, replace: true, sources: [] }); return null;
     }
@@ -634,6 +768,13 @@ async function command(method: string, p: any) {
     default: throw new Error('不支持的操作');
   }
 }
+/** Host errors that only make sense to protocol authors, phrased for the person using the app. */
+function readableError(error: unknown) {
+  const message = error instanceof Error ? error.message : '操作失败';
+  if (/thread \S+ already has an active writer/i.test(message)) return '这个 Codex 对话正在另一个 Codex 窗口中打开，这里只能查看。请先在那边关闭它。';
+  if (/session \S+ is archived/i.test(message)) return '这个 Codex 对话已归档，取消归档后才能继续';
+  return message;
+}
 Object.assign(globalThis, { agentDispatch: (id: string, method: string, raw: string) => {
-  void command(method, JSON.parse(raw)).then(result => emit('response', { id, result: result ?? null }), error => emit('response', { id, error: error instanceof Error ? error.message : '操作失败' }));
+  void command(method, JSON.parse(raw)).then(result => emit('response', { id, result: result ?? null }), error => emit('response', { id, error: readableError(error) }));
 } });

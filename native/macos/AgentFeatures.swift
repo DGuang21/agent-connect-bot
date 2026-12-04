@@ -29,7 +29,26 @@ func modelGroupTitle(_ group: String) -> String {
 struct AgentCapabilities: Codable, Equatable {
     var permissions: [AgentOption]?; var images = false; var files = false; var skills: [AgentSkill] = []; var modes: [AgentOption] = []; var models: [AgentOption] = []; var goal = false; var plan = false; var review: Bool?; var steer: Bool?; var rollback: Bool?; var workspaceDiff: Bool?; var note: String?
 }
-struct LocalAgent: Codable, Identifiable { let id: String; let path: String; let installed: Bool; let enabled: Bool }
+struct LocalAgent: Codable, Identifiable {
+    let id: String; let path: String; let installed: Bool; let enabled: Bool
+    var fullAccess: Bool = true; var extraArgs: [String] = []; var environment: [String: String] = [:]
+    var protocolArgs: [String] = []; var accessArgs: [String] = []
+    enum CodingKeys: String, CodingKey { case id, path, installed, enabled, fullAccess, extraArgs, environment, protocolArgs, accessArgs }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id); path = try c.decode(String.self, forKey: .path)
+        installed = try c.decode(Bool.self, forKey: .installed); enabled = try c.decode(Bool.self, forKey: .enabled)
+        fullAccess = try c.decodeIfPresent(Bool.self, forKey: .fullAccess) ?? true
+        extraArgs = try c.decodeIfPresent([String].self, forKey: .extraArgs) ?? []
+        environment = try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:]
+        protocolArgs = try c.decodeIfPresent([String].self, forKey: .protocolArgs) ?? []
+        accessArgs = try c.decodeIfPresent([String].self, forKey: .accessArgs) ?? []
+    }
+    var argsText: String { extraArgs.map(Self.quoted).joined(separator: " ") }
+    var environmentText: String { environment.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n") }
+    func preview(args: String) -> String { ([path.isEmpty ? id : path] + protocolArgs + (fullAccess ? accessArgs : [])).map(Self.quoted).joined(separator: " ") + (args.isEmpty ? "" : " " + args) }
+    static func quoted(_ value: String) -> String { value.isEmpty || value.rangeOfCharacter(from: CharacterSet(charactersIn: " \t\"'\\$`")) != nil ? "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" : value }
+}
 struct DraftAttachment: Identifiable { let id = UUID().uuidString; let name: String; let mime: String; let bytes: Data; let text: String?
     var payload: [String: Any] { var p: [String: Any] = ["id": id, "name": name, "mime": mime, "size": bytes.count]; if let text { p["text"] = text } else { p["data"] = bytes.base64EncodedString() }; return p }
 }
@@ -40,10 +59,15 @@ extension AppModel {
     func descriptionFor(_ id: String) -> String { (preferences["descriptions"] as? [String: String])?[id] ?? "" }
     func saveDescription(_ id: String, _ text: String) { action("saveSettings", ["deviceId": id, "description": text]) }
     func saveLocal(_ id: String, enabled: Bool, path: String) { action("saveSettings", ["localAgent": ["id": id, "enabled": enabled, "path": path]]) }
+    /// Returns the host's validation message, shown beside the launch fields.
+    func saveLocalLaunch(_ agent: LocalAgent, path: String, fullAccess: Bool, args: String, environment: String) async -> String? {
+        do { _ = try await host.call("saveSettings", ["localAgent": ["id": agent.id, "enabled": agent.enabled, "path": path, "fullAccess": fullAccess, "extraArgs": args, "environment": environment]]); return nil }
+        catch { return error.localizedDescription }
+    }
     func saveAI(enabled: Bool, tasks: Bool) { action("saveSettings", ["aiAccess": ["enabled": enabled, "allowTasks": tasks]]) }
     var aiEnabled: Bool { aiAccess["enabled"] as? Bool ?? false }
     var aiTasks: Bool { aiAccess["allowTasks"] as? Bool ?? false }
-    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "qoder", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
+    var brandIDs: [String] { (directAI.profiles.isEmpty && directAI.chats.isEmpty ? [] : ["assistant"]) + ["codex", "kimi", "claude", "qoder", "qoder-web", "deepseek"].filter { id in devices.contains { $0.admitted && Self.brand($0.provider) == id } || ["codex", "kimi"].contains(id) } }
     nonisolated static func brand(_ provider: String) -> String { provider.replacingOccurrences(of: "-local", with: "") }
     func addAttachments() {
         let panel = NSOpenPanel(); panel.allowsMultipleSelection = true; panel.canChooseDirectories = false; panel.prompt = "添加附件"

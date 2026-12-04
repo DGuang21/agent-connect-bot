@@ -123,8 +123,11 @@ extension AppModel {
         if device.remoteId == "localhost" { return "本机" }
         return hostGroups[device.id]?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? device.name.replacingOccurrences(of: ".local", with: "")
     }
+    func deviceGroupID(_ device: RemoteDevice) -> String {
+        device.remoteId == "localhost" ? "local" : "remote:" + groupName(device).lowercased()
+    }
     var deviceGroups: [DeviceGroup] {
-        let grouped = Dictionary(grouping: connectedDevices) { $0.remoteId == "localhost" ? "local" : "remote:" + groupName($0).lowercased() }
+        let grouped = Dictionary(grouping: connectedDevices, by: deviceGroupID)
         return grouped.map { key, devices in DeviceGroup(id: key, name: key == "local" ? "本机" : groupName(devices[0]), local: key == "local", devices: devices.sorted { $0.provider < $1.provider }) }.sorted { $0.local != $1.local ? $0.local : $0.name < $1.name }
     }
     func saveHostGroup(_ id: String, name: String) { hostGroups[id] = name; UserDefaults.standard.set(hostGroups, forKey: "devices.groups") }
@@ -142,6 +145,9 @@ struct ConversationMenu: View {
         Button(model.unreadIDs.contains(item.id) ? "标记为已读" : "标记为未读") { model.markRead(item, read: model.unreadIDs.contains(item.id)) }
         Button("复制 Session ID") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.remoteId, forType: .string) }
         if !item.cwd.isEmpty { Button("复制项目路径") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(item.cwd, forType: .string) } }
+        Divider()
+        Button { model.beginHandoff(.main, item) } label: { Label("换一个 Agent 继续…", systemImage: "arrow.left.arrow.right") }
+            .disabled(model.handoffBlocked(item) != nil).help(model.handoffBlocked(item) ?? "")
         Divider()
         if actions.contains("rename") { Button("重命名…") { model.renameValue = item.title; model.pendingConversationAction = .init(item: item, action: "rename") } }
         if actions.contains("fork") { Button("复制会话（Fork）") { model.performConversationAction(item, "fork") }.disabled(item.isRunning) }

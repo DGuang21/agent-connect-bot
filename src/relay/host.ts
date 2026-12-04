@@ -1,6 +1,7 @@
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
-type HostCredentials = { server: string; hostId: string; token: string; allowLocal: boolean; enabled: boolean };
+// `server` is kept in saved credentials so an identity registered elsewhere is not reused.
+type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; allowLocal?: boolean };
 export type RelayHostState = { server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
@@ -8,7 +9,7 @@ export class RelayHost {
   private peers = new Set<string>();
   private inflight = new Map<string, Set<string>>();
   private generation = 0;
-  private state: RelayHostState = { server: '', enabled: false, connected: false, status: '未启用', qr: '', expiresAt: 0, devices: [] };
+  private state: RelayHostState = { server: relayServer(), enabled: false, connected: false, status: '未启用', qr: '', expiresAt: 0, devices: [] };
   constructor(private io: {
     load(): Promise<HostCredentials | null>; save(value: HostCredentials): Promise<void>;
     request(url: string, options: any): Promise<{ status: number; text: string }>;
@@ -17,9 +18,16 @@ export class RelayHost {
     command(peer: string, method: string, params: any): Promise<any>;
   }) {}
   private publish(values: Partial<RelayHostState>) { this.state = { ...this.state, ...values }; this.io.changed(this.state); }
-  async restore() { this.credentials = (await this.io.load()) || undefined; if (this.credentials) { this.publish({ server: this.credentials.server, enabled: this.credentials.enabled }); if (this.credentials.enabled) this.connect(); } }
-  async configure(input: string, registrationKey: string, allowLocal: boolean) {
-    const server = relayServer(input, allowLocal);
+  async restore() {
+    const saved = (await this.io.load()) || undefined, server = relayServer();
+    // An identity registered on another server cannot authenticate here; registration starts over.
+    this.credentials = saved?.server === server ? saved : undefined;
+    this.publish({ server, enabled: !!this.credentials?.enabled, status: saved && !this.credentials ? '请填写接入密钥，重新接入中转服务器' : this.state.status });
+    if (this.credentials?.enabled) this.connect();
+  }
+  get registered() { return !!this.credentials; }
+  async configure(registrationKey: string) {
+    const server = relayServer();
     let credentials = this.credentials;
     if (!credentials || credentials.server !== server || registrationKey.trim()) {
       if (registrationKey.trim().length < 32) throw new Error('首次接入需要服务器接入密钥（至少 32 位）');
@@ -27,9 +35,9 @@ export class RelayHost {
       const result = JSON.parse(response.text);
       if (response.status !== 201) throw new Error(result.error || '服务器接入失败');
       if (typeof result.hostId !== 'string' || typeof result.token !== 'string') throw new Error('服务器返回了无效凭据');
-      credentials = { server, hostId: result.hostId, token: result.token, enabled: true, allowLocal };
+      credentials = { server, hostId: result.hostId, token: result.token, enabled: true };
     }
-    credentials = { ...credentials, enabled: true, allowLocal };
+    credentials = { server, hostId: credentials.hostId, token: credentials.token, enabled: true };
     await this.io.save(credentials); this.credentials = credentials; this.connect();
   }
   private disconnect() { this.generation++; this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
@@ -44,7 +52,7 @@ export class RelayHost {
     }); transport.start();
   }
   private receive(m: RelayMessage) {
-    if (m.type === 'ticket') this.publish({ qr: pairingLink(this.state.server, m.ticket), expiresAt: m.expiresAt });
+    if (m.type === 'ticket') this.publish({ qr: pairingLink(m.ticket), expiresAt: m.expiresAt });
     if (m.type === 'paired') this.publish({ qr: '', expiresAt: 0 });
     if (m.type === 'devices') this.publish({ devices: m.devices });
     if (m.type === 'error') this.publish({ status: m.error || '中转操作失败' });

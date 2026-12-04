@@ -60,19 +60,30 @@ private struct InlineProse: View {
 }
 // Keep completed paragraphs out of the Markdown parser during streaming and
 // composer edits. Both cost and count are bounded; large tool output is excluded.
-private enum InlineMarkdownCache {
+enum InlineMarkdownCache {
     private final class Entry { let text: AttributedString; init(_ text: AttributedString) { self.text = text } }
     private static let cache: NSCache<NSString, Entry> = { let c = NSCache<NSString, Entry>(); c.countLimit = 512; c.totalCostLimit = 2 * 1024 * 1024; return c }()
-    static func render(_ text: String) -> AttributedString {
-        if let found = cache.object(forKey: text as NSString) { return found.text }
-        var value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    private static let detector = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    static func render(_ text: String, markdown: Bool = true) -> AttributedString {
+        let key = ((markdown ? "md/" : "text/") + text) as NSString
+        if let found = cache.object(forKey: key) { return found.text }
+        var value = markdown ? ((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)) : AttributedString(text)
         // Inline code as in Kimi Code: body colour on a faint fill, monospaced, a touch smaller.
         for run in value.runs where run.inlinePresentationIntent?.contains(.code) == true {
             value[run.range].font = .system(size: DS.Reading.code, design: .monospaced)
             value[run.range].backgroundColor = DS.inlineCode
         }
-        for run in value.runs where run.link != nil { value[run.range].foregroundColor = .agentAccent; value[run.range].underlineStyle = .single }
-        if text.utf8.count < 65536 { cache.setObject(Entry(value), forKey: text as NSString, cost: max(128, text.utf8.count * 8)) }
+        if text.contains("://") || text.localizedCaseInsensitiveContains("www.") {
+            let plain = String(value.characters)
+            for hit in detector.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+                guard let url = hit.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                      let indices = Range(hit.range, in: plain), let range = Range(indices, in: value),
+                      value[range].runs.allSatisfy({ $0.link == nil && $0.inlinePresentationIntent?.contains(.code) != true }) else { continue }
+                value[range].link = url
+            }
+        }
+        for run in value.runs where run.link != nil { value[run.range].foregroundColor = Color(nsColor: .linkColor); value[run.range].underlineStyle = .single }
+        if text.utf8.count < 65536 { cache.setObject(Entry(value), forKey: key, cost: max(128, text.utf8.count * 8)) }
         return value
     }
 }

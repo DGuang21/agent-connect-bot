@@ -47,9 +47,9 @@ export function recordsFromFrame(identity: UsageIdentity, frame: Frame): UsageRe
     // or per-model attribution. Keep it explicitly as an undated snapshot.
     return tokens ? [{ ...base, ...tokens, cacheWrite: count(frame.usage?.total?.cacheWriteInputTokens), id: `codex/${base.session}/snapshot`, kind: 'snapshot' }] : [];
   }
-  if (base.provider === 'claude' && frame.type === 'message.usage') {
+  if (['claude', 'qoder', 'qoder-web'].includes(base.provider) && frame.type === 'message.usage') {
     const tokens = normalizeTokens(frame.usage, 'claude');
-    return tokens && frame.message_id ? [{ ...base, ...tokens, cacheWrite: count(frame.usage?.cache_creation_input_tokens), model: frame.model || base.model, timestamp: time(frame.timestamp), id: `claude/${base.session}/${frame.message_id}`, kind: 'event' }] : [];
+    return tokens && frame.message_id ? [{ ...base, ...tokens, cacheWrite: count(frame.usage?.cache_creation_input_tokens), model: frame.model || base.model, timestamp: time(frame.timestamp), id: `${base.provider}/${base.session}/${frame.message_id}`, kind: 'event' }] : [];
   }
   if (base.provider === 'kimi') {
     const turns = frame.type === 'turns' ? frame.turns || [] : frame.turn ? [frame.turn] : [];

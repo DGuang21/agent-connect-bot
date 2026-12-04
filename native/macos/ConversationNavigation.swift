@@ -1,38 +1,50 @@
 import SwiftUI
 
-struct ConversationScopeMenu: View {
+struct ConversationScopeTitle: View {
     @Environment(AppModel.self) var model
-    private func choice(_ title: String, _ scope: String, symbol: String) -> some View {
+    var body: some View {
+        HStack(spacing: 5) {
+            if model.currentCustomGroup != nil { Image(systemName: "folder") }
+            Text(model.scopeTitle).lineLimit(1)
+        }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            .help(model.scopeTitle).accessibilityIdentifier("conversation-scope-title")
+    }
+}
+
+struct ConversationScopeChoices: View {
+    @Environment(AppModel.self) var model
+
+    private func choice(_ title: String, _ scope: String) -> some View {
         MenuCheck(title, on: (model.scope ?? "all") == scope) { model.browse(scope) }
     }
+
     var body: some View {
-        Menu {
-            choice("全部对话", "all", symbol: "bubble.left.and.bubble.right")
-            choice("进行中", "running", symbol: "waveform")
-            if !model.customGroups.isEmpty { Section("我的分组") { ForEach(model.customGroups) { group in choice(group.name, "group:" + group.id, symbol: "folder") } } }
-            Section("Agent") {
-                ForEach(model.brandIDs, id: \.self) { provider in
-                    choice(model.agentName(provider), "provider:" + provider, symbol: "cpu")
-                }
+        choice("全部对话", "all")
+        choice("进行中", "running")
+        let types = model.brandIDs
+        let additional = Set(model.conversations.map { AppModel.brand($0.provider) }).subtracting(types)
+        Menu("Agent 类型") {
+            ForEach(types + additional.sorted(), id: \.self) { provider in
+                choice(model.agentName(provider), "provider:" + provider)
             }
+        }
+        let hosts = model.deviceGroups
+        Menu("设备") {
             ForEach([true, false], id: \.self) { local in
-                let groups = model.deviceGroups.filter { $0.local == local }
+                let groups = hosts.filter { $0.local == local }
                 if !groups.isEmpty {
                     Section(local ? "本机" : "远程设备") {
-                        ForEach(groups) { group in
-                            choice(group.name, "host:" + group.id, symbol: local ? "laptopcomputer" : "desktopcomputer")
-                        }
+                        ForEach(groups) { group in choice(group.name, "host:" + group.id) }
                     }
                 }
             }
-        } label: {
-            HStack(spacing: 5) {
-                Text(model.scopeTitle).font(.system(size: 12, weight: .medium)).foregroundStyle(Color.primary.opacity(0.45)).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(Color.primary.opacity(0.3))
-            }.padding(.vertical, 5).contentShape(Rectangle())
-        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .fixedSize(horizontal: false, vertical: true).help("切换全部、Agent 或设备的对话")
-            .accessibilityLabel("对话范围：" + model.scopeTitle)
+        }.disabled(hosts.isEmpty)
+        let workspaces = model.workspaceChoices
+        Menu("工作区") {
+            ForEach(workspaces) { workspace in
+                choice(workspace.detail.isEmpty ? workspace.title : workspace.detail, workspace.id)
+            }
+        }.disabled(workspaces.isEmpty)
     }
 }
 

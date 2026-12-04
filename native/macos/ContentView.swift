@@ -10,7 +10,7 @@ extension Color {
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
-    private static let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico", "qoder": "qoder.png"]
+    private static let assets = ["codex": "codex.png", "kimi": "kimi.icns", "claude": "claude.ico", "hermes": "hermes.png", "openclaw": "openclaw.png", "deepseek": "deepseek.ico", "qoder": "qoder.png", "qoder-web": "qoder.png"]
     private static func load(_ name: String) -> NSImage? { Bundle.main.path(forResource: name, ofType: nil).flatMap { NSImage(contentsOfFile: $0) } }
     static let images: [String: NSImage] = assets.compactMapValues { name in load(name).map { trimmed($0) ?? $0 } }
     /// Dark-appearance variants of the marks that ship on a white app-icon plate
@@ -125,7 +125,7 @@ struct AgentMark: View {
                     .background(Color.white.opacity(0.08), in: tile).overlay(tile.strokeBorder(Color.white.opacity(0.1), lineWidth: 0.5))
             } else if let image = BrandIcons.images[brand] { Image(nsImage: image).resizable().interpolation(.high).scaledToFit() }
             else { Image(systemName: brand == "assistant" ? "sparkles" : "cpu").resizable().scaledToFit().padding(size * 0.16).foregroundStyle(Color.agentAccent) }
-        }.frame(width: size, height: size).clipShape(tile).accessibilityLabel(brand)
+        }.frame(width: size, height: size).clipShape(tile).accessibilityLabel(provider == "qoder-web" ? "Qoder 在线" : provider == "qoder" ? "Qoder 本机" : brand)
     }
 }
 struct CountBadge: View {
@@ -159,7 +159,8 @@ struct QuietIconButton: View {
 }
 struct ContentView: View {
     @Environment(AppModel.self) var model
-    private var layoutPrefix: String { model.dualColumnMode ? "rail-" : "" }
+    @State private var automaticallyCollapsed = false
+    private var layoutPrefix: String { model.dualColumnMode ? "unified-" : "" }
     private var sidebar: NativePane {
         model.dualColumnMode
             ? NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environment(model)))
@@ -168,9 +169,9 @@ struct ContentView: View {
     private var conversationList: NativePane {
         NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environment(model)))
     }
-    /// Dual-column mode: rail and list share one pane, so there is no seam between them.
+    /// The unified sidebar can still be resized or collapsed to the utility rail.
     private var navigation: NativePane {
-        NativePane("navigation", minimum: DS.Rail.width + 252, ideal: DS.Rail.width + 300, maximum: DS.Rail.width + 420, content: AnyView(NavigationColumn().environment(model)))
+        NativePane("navigation", minimum: 235, ideal: 260, maximum: 360, content: AnyView(NavigationColumn().environment(model)))
     }
     private var leading: [NativePane] {
         if model.dualColumnMode && !model.compactConversationList { return [navigation] }
@@ -181,7 +182,7 @@ struct ContentView: View {
     /// that stay visible keep their views and nothing is torn down to a blank window.
     private var layout: (id: String, panes: [NativePane]) {
         if model.showingStatistics {
-            return (layoutPrefix + "statistics", [sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environment(model)))])
+            return (layoutPrefix + "statistics", [model.dualColumnMode && !model.compactConversationList ? navigation : sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environment(model)))])
         }
         if let artifact = model.artifact {
             let preview = NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environment(model)))
@@ -195,11 +196,28 @@ struct ContentView: View {
     var body: some View {
         @Bindable var model = model
         let layout = layout
-        NativeColumns(layout: layout.id, panes: layout.panes)
+        GeometryReader { window in
+            let narrow = model.dualColumnMode && model.inspectorOpen && model.selected != nil && !model.showingStatistics && !model.showingNewConversation && model.artifact == nil && window.size.width < 1150
+            NativeColumns(layout: layout.id, panes: layout.panes)
+                .onChange(of: narrow, initial: true) { _, narrow in
+                    if narrow && !model.compactConversationList {
+                        automaticallyCollapsed = true
+                        model.compactConversationList = true
+                    } else if !narrow && automaticallyCollapsed {
+                        automaticallyCollapsed = false
+                        model.compactConversationList = false
+                    }
+                }
+                .onChange(of: model.compactConversationList) { _, compact in
+                    if !compact { automaticallyCollapsed = false }
+                }
+        }
         .frame(minWidth: 960, minHeight: 650)
         .tint(.agentAccent)
         .ignoresSafeArea(.container, edges: .top)
         .background(WindowChrome())
+        .sheet(item: $model.groupEditor) { group in ConversationGroupEditor(group: group).environment(model) }
+        .sheet(item: $model.pendingHandoff) { request in HandoffSheet(request: request).environment(model) }
         .sheet(isPresented: $model.connectionsPresented) { ConnectionsView().environment(model) }
         .sheet(isPresented: $model.showingTerminal) {
             VStack(spacing: 0) {
@@ -253,9 +271,6 @@ struct ContentView: View {
 }
 struct SidebarView: View {
     @Environment(AppModel.self) var model
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("sidebar.agentsExpanded") private var agentsExpanded = true
-    @AppStorage("sidebar.devicesExpanded") private var devicesExpanded = true
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -270,24 +285,8 @@ struct SidebarView: View {
                     SidebarSearchButton()
                     nav("全部对话", "bubble.left.and.bubble.right", "all", model.conversations.count)
                     nav("进行中", "waveform", "running", model.conversations.filter(\.isRunning).count)
-                    sectionHeader("Agent", count: model.brandIDs.count, expanded: $agentsExpanded)
-                    if agentsExpanded {
-                        ForEach(model.brandIDs, id: \.self) { provider in
-                            Button { model.browse("provider:" + provider) } label: {
-                                HStack(spacing: 10) {
-                                    AgentMark(provider: provider, size: 20)
-                                    Text(provider == "deepseek" ? "DeepSeek" : model.agentName(provider)).lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    CountBadge(count: model.conversations.filter { AppModel.brand($0.provider) == provider }.count)
-                                }.font(.system(size: 12)).padding(.horizontal, 10).frame(height: 34)
-                            }.buttonStyle(QuietButtonStyle(selected: !model.showingStatistics && model.scope == "provider:" + provider))
-                        }
-                    }
-                    if !model.connectedDevices.isEmpty {
-                        sectionHeader("设备", count: model.deviceGroups.count, expanded: $devicesExpanded)
-                        if devicesExpanded {
-                            SidebarDeviceGroups()
-                        }
+                    if model.compactConversationList {
+                        HStack { ConversationScopeTitle(); Spacer(); ConversationLayoutMenu() }.padding(.horizontal, 10)
                     }
                 }.padding(.horizontal, 10).padding(.bottom, 16)
             }.scrollIndicators(.hidden)
@@ -319,16 +318,7 @@ struct SidebarView: View {
             }.padding(.horizontal, 10).frame(height: 34)
         }.buttonStyle(QuietButtonStyle(selected: !model.showingStatistics && model.scope == key))
     }
-    private func sectionHeader(_ title: String, count: Int, expanded: Binding<Bool>) -> some View {
-        Button { withAnimation(.easeOut(duration: 0.16)) { expanded.wrappedValue.toggle() } } label: {
-            HStack { Text(title); Spacer(); Text("\(count)").monospacedDigit(); Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(expanded.wrappedValue ? 90 : 0)) }
-                .font(.system(size: 10, weight: .medium)).foregroundStyle(Color.secondary.opacity(0.85)).padding(.horizontal, 10).padding(.top, 21).padding(.bottom, 6).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel((expanded.wrappedValue ? "收起" : "展开") + title)
-    }
-    private func deviceSubtitle(_ device: RemoteDevice) -> String {
-        let description = model.descriptionFor(device.id)
-        return description.isEmpty ? model.agentName(device.provider) + (device.remoteId == "localhost" ? " · 本机" : " · 远程") : description
-    }
+
 }
 struct WindowChrome: NSViewRepresentable {
     final class ChromeView: NSView {
@@ -426,11 +416,10 @@ struct ConversationList: View {
             .help(item.title + "\n" + model.agentName(item.provider) + " · " + model.deviceName(item.deviceId) + (item.cwd.isEmpty ? "" : "\n" + item.cwd))
     }
     var body: some View {
-        @Bindable var model = model
         VStack(spacing: 0) {
             if !embedded {
                 HStack(spacing: 6) {
-                    ConversationScopeMenu()
+                    ConversationScopeTitle()
                     Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary).help("已加载对话")
                     Spacer(minLength: 0)
                     ConversationLayoutMenu()
@@ -438,10 +427,17 @@ struct ConversationList: View {
             }
             if model.filtered.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: model.search.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
-                    Text(model.search.isEmpty ? model.refreshing ? "正在汇集你的对话" : "这里还没有对话" : "没有匹配的对话").font(.headline)
-                    Text(model.search.isEmpty ? "连接 Agent 后，各设备的对话会出现在这里。" : "试试项目名、设备名或其他关键词。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    if model.connectedAccounts == 0 { Button("连接 Agent") { model.connectionsPresented = true }.buttonStyle(.borderedProminent) }
+                    if let group = model.currentCustomGroup, model.search.isEmpty {
+                        Image(systemName: "folder").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
+                        Text(group.conversations.isEmpty ? "分组里还没有对话" : "组内对话尚未加载").font(.headline)
+                        Button("选择对话") { model.groupEditor = group }
+                        if !group.conversations.isEmpty && model.hasMore { Button("加载更多对话", action: model.more) }
+                    } else {
+                        Image(systemName: model.search.isEmpty ? "bubble.left.and.text.bubble.right" : "magnifyingglass").font(.system(size: 32, weight: .light)).foregroundStyle(.tertiary)
+                        Text(model.search.isEmpty ? model.refreshing ? "正在汇集你的对话" : "这里还没有对话" : "没有匹配的对话").font(.headline)
+                        Text(model.search.isEmpty ? "连接 Agent 后，各设备的对话会出现在这里。" : "试试项目名、设备名或其他关键词。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        if model.connectedAccounts == 0 { Button("连接 Agent") { model.connectionsPresented = true }.buttonStyle(.borderedProminent) }
+                    }
                 }.padding(26).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
@@ -452,7 +448,10 @@ struct ConversationList: View {
                             ForEach(entries) { entry in
                                 switch entry {
                                 case let .header(_, title, detail, first):
-                                    Text(title).help(detail).font(.system(size: 11.5)).foregroundStyle(Color.primary.opacity(0.32)).padding(.horizontal, 10).padding(.top, first ? 8 : 18).padding(.bottom, 5)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(title).font(.system(size: 12, weight: .medium))
+                                        if !detail.isEmpty { Text(detail).font(.caption2).lineLimit(1).truncationMode(.middle).help(detail) }
+                                    }.foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, first ? 6 : 14).padding(.bottom, 4)
                                 case let .row(item):
                                     row(item)
                                 }
@@ -479,7 +478,6 @@ struct ConversationList: View {
             }
         }.navigationTitle("").background { if !embedded { Color.workspaceSidebar } }
             .onExitCommand { model.search = "" }
-            .sheet(isPresented: $model.groupManagerPresented) { ConversationGroupManager(conversation: model.groupConversationID) }
     }
 }
 /// Kimi Code's two-line row: the title with time or status on the right, then the
@@ -494,7 +492,7 @@ struct ConversationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13.5, weight: unread ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.title.isEmpty ? "新对话" : item.title).font(.system(size: 13.5, weight: selected ? .semibold : unread ? .medium : .regular)).foregroundStyle(Color.primary.opacity(0.9)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 trailing
             }
             HStack(spacing: 5) {
@@ -503,6 +501,10 @@ struct ConversationRow: View {
                 Spacer(minLength: 0)
             }.font(.system(size: 12)).foregroundStyle(DS.textFaint)
         }.padding(.vertical, 9).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.agentAccent.opacity(0.075) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .leading) {
+                if selected { Capsule().fill(Color.agentAccent).frame(width: 3, height: 21) }
+            }
     }
     @ViewBuilder private var trailing: some View {
         if item.needsAttention { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).font(.system(size: 12)).help("需要处理") }

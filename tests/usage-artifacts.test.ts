@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { codexQuota, kimiQuota, deepseekQuota, QuotaStore } from '../src/core/quota';
+import { codexQuota, codexQuotaAccount, kimiQuota, kimiQuotaAccount, deepseekQuota, qoderQuotaAccount, readAccountQuota, QuotaStore, type AgentQuota } from '../src/core/quota';
 import { artifactPath, checkedArtifact, artifactLimit } from '../src/core/artifacts';
 import { emptyConversation, reduceFrame } from '../src/core/kimi';
 import { claudeContext } from '../src/core/context';
@@ -27,6 +27,61 @@ test('Quota refreshes deduplicate, cache per host, retain failed snapshots and d
   failure = true; await store.refresh(device, true); assert.equal(store.snapshot()[0].status, 'error'); assert.equal(store.snapshot()[0].windows[0].remainingPercent, 60);
   failure = false; const revoked = store.refresh(device, true); store.reconcile([{ ...device, access: 'pairing-required' }]); release!(); await revoked; assert.deepEqual(store.snapshot(), []);
 });
+test('Quota identity comes from the provider and distinguishes separate workspace allowances', () => {
+  const personal = (email: string) => codexQuotaAccount({ account: { type: 'chatgpt', email, planType: 'pro' } });
+  assert.deepEqual(personal(' Sam@example.com '), personal('sam@example.com'));
+  assert.equal(codexQuotaAccount({ account: { type: 'chatgpt', email: 'sam@example.com', planType: 'business' } }), undefined);
+  const business = (workspaceId: string) => codexQuotaAccount({ account: { type: 'chatgpt', email: 'sam@example.com', planType: 'business', workspaceId } });
+  assert.notDeepEqual(business('A'), business('B'));
+  assert.equal(kimiQuotaAccount({ kind: 'error', userInfo: { userId: 'x' } }), undefined);
+  assert.equal(kimiQuotaAccount({ kind: 'ok', userInfo: { userId: '42', name: 'Kim' } })?.name, 'Kim');
+  assert.equal(qoderQuotaAccount({ data: { id: 42 } })?.key, 'id:42');
+  assert.equal(qoderQuotaAccount({ nickname: 'same name' }), undefined);
+});
+
+test('Quota lists show one real reading per account while preserving unknown sources and account changes', async () => {
+  const device = (id: string, provider: HubDevice['provider']): HubDevice =>
+    ({ id, remoteId: id, provider, name: 'Mac', status: 'online', access: 'ready', loading: false });
+  const devices = [device('local', 'codex-local'), device('remote', 'codex'), device('another', 'codex'), device('unknown', 'codex'), device('kimi', 'kimi')];
+  const accounts = ['one', 'one', 'two', '', 'one'];
+  let fail = false;
+  const store = new QuotaStore(async d => {
+    const i = devices.findIndex(item => item.id === d.id);
+    const account = accounts[i] ? { key: accounts[i], name: 'Display' } : undefined;
+    const reading: AgentQuota = { windows: [], source: 'official', balances: [{ label: 'credits', amount: String(10 + i) }] };
+    return readAccountQuota(fail && i === 0 ? Promise.reject(new Error('offline')) : Promise.resolve(reading), Promise.resolve(account));
+  }, () => {});
+  store.reconcile(devices);
+  for (const d of devices) await store.refresh(d, true);
+  assert.equal(store.snapshot().length, 4);
+  const shared = store.snapshot().find(row => row.deviceIds?.length === 2)!;
+  assert.deepEqual(shared.deviceIds, ['local', 'remote']);
+  assert.equal(shared.balances.length, 1);
+  assert.ok(['10', '11'].includes(shared.balances[0].amount));
+  assert.equal(store.snapshot().find(row => row.id === 'unknown')?.accountName, undefined);
+  fail = true;
+  await store.refresh(devices[0], true);
+  assert.equal(store.snapshot().find(row => row.id === shared.id)?.balances[0].amount, '11');
+  accounts[0] = 'new-login';
+  await store.refresh(devices[0], true);
+  const switched = store.snapshot().find(row => row.deviceIds?.includes('local'))!;
+  assert.notEqual(switched.id, shared.id);
+  assert.deepEqual(switched.balances, []);
+  assert.equal(switched.updatedAt, undefined);
+  store.reconcile(devices.slice(1));
+  assert.equal(store.snapshot().some(row => row.deviceIds?.includes('local')), false);
+});
+
+test('All Qoder environments read the same account quota, including an offline environment', async () => {
+  const devices = ['online', 'offline'].map((status, i) => ({ id: 'env' + i, remoteId: String(i), provider: 'qoder-web', name: 'env', status, access: 'ready', loading: false }) as HubDevice);
+  const store = new QuotaStore(async () => ({ source: 'Qoder', account: { key: 'me', name: 'My account' }, windows: [], balances: [{ label: 'Credits', amount: '8' }] }), () => {});
+  store.reconcile(devices);
+  assert.equal(store.snapshot().length, 1);
+  await Promise.all(devices.map(d => store.refresh(d, true)));
+  const [row] = store.snapshot();
+  assert.deepEqual([row.accountName, row.deviceIds?.length, row.balances[0].amount, row.stale], ['My account', 2, '8', false]);
+});
+
 test('Context uses most recent Codex turn, survives unrelated usage updates, never invents a window', () => {
   let chat = reduceFrame(emptyConversation(), { type: 'usage', usage: { total: { totalTokens: 900000 }, last: { totalTokens: 20000 }, modelContextWindow: 200000 } });
   assert.deepEqual(chat.context, { used: 20000, total: 200000 });

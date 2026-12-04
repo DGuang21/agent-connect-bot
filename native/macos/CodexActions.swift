@@ -2,15 +2,16 @@ import SwiftUI
 
 // Stop, steer, review and rollback actions used by the composer and changes panel.
 extension AppModel {
-    var canSteer: Bool { running && capabilities.steer == true && connection == "已连接" && !sending && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSteer: Bool { running && capabilities.steer == true && connection == "已连接" && !sending && (!currentExcerpts.isEmpty || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
     /// Adds an instruction to the running turn. Never retried automatically.
     func steer() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let submitted = draft, excerpts = currentExcerpts
+        let text = ChatExcerpt.prompt(submitted, excerpts: excerpts)
         guard let key = selectedID, canSteer else { return }
         sending = true; error = nil
         Task {
             defer { sending = false }
-            do { _ = try await host.call("steer", ["key": key, "text": text, "messageId": UUID().uuidString]); if selectedID == key, draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" } }
+            do { _ = try await host.call("steer", ["key": key, "text": text, "messageId": UUID().uuidString]); finishSubmittedDraft(key, text: submitted, excerpts: excerpts) }
             catch { self.error = error.localizedDescription }
         }
     }

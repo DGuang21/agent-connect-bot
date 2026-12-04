@@ -1,1 +1,1 @@
-export { RelayNewScreen as default } from '../screens/RelayScreen';
+export { default } from '../mobile/new';

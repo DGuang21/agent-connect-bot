@@ -2,7 +2,12 @@ import SwiftUI
 
 /// One Agent turn laid out like Kimi Code: replies and tool activity in the order
 /// they happened, then the files the turn changed and a quiet action row.
-struct AgentResponseView: View {
+struct AgentResponseView: View, Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.provider == rhs.provider && lhs.running == rhs.running && lhs.revealID == rhs.revealID &&
+        lhs.turnTime == rhs.turnTime && lhs.turnDiff == rhs.turnDiff && lhs.block.items == rhs.block.items
+    }
+    @State private var hovering = false
     let block: ChatBlock
     let provider: String
     let running: Bool
@@ -41,8 +46,8 @@ struct AgentResponseView: View {
                 }
             }
             if !running, case let files = changedFiles, !files.isEmpty { TurnChangesCard(files: files, open: openChanges).padding(.top, 2) }
-            if !running, case let text = replyText, !text.isEmpty { TurnFooter(text: text, finished: finishedAt).padding(.top, -4) }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+            if !running, case let text = replyText, !text.isEmpty { TurnFooter(text: text, finished: finishedAt, hovering: hovering).padding(.top, -4) }
+        }.frame(maxWidth: .infinity, alignment: .leading).onHover { hovering = $0 }
     }
 }
 
@@ -51,18 +56,24 @@ private struct TurnFooter: View {
     @Environment(AppModel.self) var model
     let text: String
     var finished: Date? = nil
+    let hovering: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @FocusState private var focusedButton: String?
     @State private var copied = false
     var body: some View {
         HStack(spacing: 0) {
-            button(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
-            button("quote.bubble", "引用到输入框") { model.reuseMessage(text, quote: true) }
+            Group {
+                button(copied ? "checkmark" : "doc.on.doc", copied ? "已复制" : "复制回复") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string); copied = true }
+                button("bubble.left.and.text.bubble.right", "在侧边追问这条回复") { model.openSideChat(text) }
+                button("quote.bubble", "引用到输入框") { model.reuseMessage(text, quote: true) }
+            }
             if let finished { Text(ChatFormatting.stamp(finished)).font(.system(size: 12)).monospacedDigit().foregroundStyle(DS.textFaint).padding(.leading, 6).help(finished.formatted(date: .complete, time: .standard)) }
         }.padding(.leading, -5)
             .task(id: copied) { if copied { try? await Task.sleep(for: .seconds(1.5)); copied = false } }
     }
     private func button(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(DS.textFaint).frame(width: 26, height: 24).contentShape(Rectangle()) }
-            .buttonStyle(QuietButtonStyle()).help(title).accessibilityLabel(title)
+        Button(action: action) { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(hovering || focusedButton != nil || copied || voiceOver ? DS.textMuted : DS.textFaint.opacity(0.75)).frame(width: 26, height: 24).contentShape(Rectangle()) }
+            .buttonStyle(QuietButtonStyle()).focused($focusedButton, equals: symbol).help(title).accessibilityLabel(title)
     }
 }
 
@@ -107,7 +118,7 @@ private struct ActivityRun: View {
             .onAppear(perform: reveal).onChange(of: revealID) { _, _ in reveal() }
     }
     @ViewBuilder private func step(_ item: ChatMessage) -> some View {
-        if item.type == "assistant_message" { MessageView(item: item, provider: provider, showHeader: false).equatable().chatHighlight(revealID == item.id).id(item.id) }
+        if item.type == "assistant_message" || item.type == "dispatch_result" { MessageView(item: item, provider: provider, showHeader: false).equatable().chatHighlight(revealID == item.id).id(item.id) }
         else { ChatToolRecord(item: item, reveal: revealID == item.id).chatHighlight(revealID == item.id).id(item.id) }
     }
     /// "运行了 2 条命令 · 查看了 1 个文件 · 23s"; while running, "正在运行命令 · 已运行了 1 条命令".
@@ -199,11 +210,11 @@ struct DiffBar: View {
 }
 
 @MainActor func agentDisplayName(_ provider: String) -> String {
-    ["assistant": "Agent Connect", "codex": "Codex", "kimi": "Kimi", "claude": "Claude", "qoder": "Qoder", "hermes": "Hermes", "deepseek": "DeepSeek", "openclaw": "OpenClaw"][AppModel.brand(provider)] ?? "Agent"
+    ["assistant": "Agent Connect", "codex": "Codex", "kimi": "Kimi", "claude": "Claude", "qoder": "Qoder 本机", "qoder-web": "Qoder 在线", "hermes": "Hermes", "deepseek": "DeepSeek", "openclaw": "OpenClaw"][AppModel.brand(provider)] ?? "Agent"
 }
 
 enum ActivityKind: Int, CaseIterable {
-    case thinking, read, search, command, edit, app, web, agent, note, other
+    case thinking, read, search, command, edit, app, web, agent, dispatch, note, other
     func summary(_ count: Int) -> String {
         switch self {
         case .thinking: "思考过程"
@@ -214,6 +225,7 @@ enum ActivityKind: Int, CaseIterable {
         case .app: "操作了 \(count) 次应用"
         case .web: "浏览了 \(count) 个网页"
         case .agent: "调用了 \(count) 次子 Agent"
+        case .dispatch: "Agent Connect 回复了 \(count) 次"
         case .note: "更新了 \(count) 次进度"
         case .other: "执行了 \(count) 次工具调用"
         }
@@ -228,6 +240,7 @@ enum ActivityKind: Int, CaseIterable {
         case .app: "正在操作应用"
         case .web: "正在浏览网页"
         case .agent: "正在协作"
+        case .dispatch: "正在等待 Agent Connect"
         case .note: "正在更新进度"
         case .other: "正在调用工具"
         }
@@ -247,6 +260,7 @@ extension ChatMessage {
         case "plan": return .note
         case "file_change": return .edit
         case "subagent": return .agent
+        case "dispatch_result": return .dispatch
         default:
             let short = name.split(separator: "__").last.map(String.init) ?? name
             if !fileDiffs.isEmpty || Self.editTools.contains(short) { return .edit }
@@ -262,6 +276,7 @@ extension ChatMessage {
     }
     var activityTitle: String {
         switch type {
+        case "dispatch_result": return "Agent Connect 回复"
         case "reasoning": return "思考过程"
         case "file_change": return "编辑"
         case "plan": return "执行计划"
@@ -278,6 +293,7 @@ extension ChatMessage {
             case .app: return "操作应用"
             case .web: return name == "webSearch" || name.lowercased().contains("search") ? "网页搜索" : "打开网页"
             case .agent: return "协作 Agent"
+            case .dispatch: return "Agent Connect 回复"
             case .note: return ["NotifyUser": "汇报进度", "TodoList": "更新待办", "TodoWrite": "更新待办", "update_plan": "更新计划", "contextCompaction": "压缩上下文", "sleep": "等待", "WaitFor": "等待任务", "TaskOutput": "查看后台任务", "TaskStop": "停止后台任务", "TaskList": "查看后台任务"][short] ?? short
             default: return short
             }
@@ -293,6 +309,7 @@ extension ChatMessage {
         case .app: return "display"
         case .web: return "globe"
         case .agent: return "person.2"
+        case .dispatch: return "point.3.connected.trianglepath.dotted"
         case .note: return type == "plan" ? "list.bullet.clipboard" : "checklist"
         case .other: return "wrench.and.screwdriver"
         }

@@ -9,7 +9,7 @@ func jsonObject(_ text: String) throws -> Any { try JSONSerialization.jsonObject
 
 enum AccountStore {
     static func query(_ provider: String) throws -> [String: Any] {
-        guard ["kimi", "codex", "ai-access", "ai-models", "relay", "dsh-remote"].contains(provider) else { throw appError("未知 Agent") }
+        guard ["kimi", "codex", "ai-access", "ai-models", "relay", "dsh-remote", "qoder-web"].contains(provider) else { throw appError("未知 Agent") }
         return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.daguang.agentconnect.accounts", kSecAttrAccount as String: provider, kSecUseDataProtectionKeychain as String: true]
     }
     static func load(_ provider: String) throws -> Any {
@@ -68,6 +68,8 @@ enum AccountStore {
         })
     }
     nonisolated static func url64(_ data: Data) -> String { data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+    /// The only relay this client talks to; there is no user-configurable address.
+    nonisolated static let relayHost = "agent-connect-api.lixapi.cn"
     func call(_ method: String, _ params: [String: Any] = [:]) async throws -> Any {
         let input = try jsonText(params)
         return try await withCheckedThrowingContinuation { continuation in
@@ -105,6 +107,17 @@ enum AccountStore {
             case "processStop": localRuntime.stop(string("processId")); engine.complete(id)
             case "authorize": authorization.start(string("url"), state: string("state")) { result in switch result { case .success(let url): engine.complete(id, url); case .failure(let error): engine.complete(id, NSNull(), error) } }
             case "cancelAuthorization": authorization.cancel(); engine.complete(id)
+            case "qoderLoginOpen":
+                QoderWeb.shared.openLogin(loggedIn: { [weak self] in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        do { _ = try await self.call("qoderLoginComplete") }
+                        catch { self.event?("login", ["provider": "qoder-web", "error": error.localizedDescription]) }
+                    }
+                }, failed: { [weak self] message in self?.event?("login", ["provider": "qoder-web", "error": message]) })
+                engine.complete(id)
+            case "qoderLoginClose": QoderWeb.shared.closeLogin(); engine.complete(id)
+            case "qoderLogout": Task { await QoderWeb.shared.logout(); engine.complete(id) }
             default: throw appError("未知原生操作")
             }
         } catch { engine.complete(id, NSNull(), error) }

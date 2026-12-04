@@ -109,7 +109,7 @@ ACP 的 Skill 选择器展示 Agent 发布的 available_commands（包含技能�
 
 ## 额度、上下文与工件
 
-侧栏左下角默认只显示一行当前设备的额度摘要，点击弹出逐设备概览，浮层底部可进入独立的「设置 → 额度」。5 分钟缓存、并发请求去重，手动刷新可跳过缓存。刷新失败保留上次成功数据并标明失败，未返回数据时显示未知，不合并同账号的多个设备额度。
+侧栏底部的「额度」和「设置 → 额度」按账号展示。同一服务的多个设备确认登录同一账号后，共用一张卡片，显示最近可用的一份额度和设备数。无法确认账号的设备单独收在可展开的列表中。手动刷新可跳过 5 分钟缓存，并发请求会去重。刷新失败时标记上次数据，确认设备已切换账号时清除旧账号的余额。
 
 - Codex Remote / 本机：`account/rateLimits/read`，显示主/次窗口剩余百分比、重置时间及接口提供的额外额度；逐主机配对要求不变。
 - Kimi Remote：主机的 `/api/v1/oauth/usage`，支持 5 小时、7 天、月度窗口和额外用量钱包，以实际返回字段为准。
@@ -138,7 +138,7 @@ Codex 的轻量恢复不保证重放旧对话的用量；未返回用量的闲�
 
 会话右键菜单始终可复制 Session ID、项目路径和标记未读，其余操作按设备能力展示。Codex 接入 archive/delete/fork/name 接口，Fork 设置 `deferGoalContinuation`，避免复制后自动续跑 Goal。Kimi 从主机 OpenAPI 探测动作，并兼容 2.7/2.8 的 Fork 漏报：安装包内原生动作分发器以及远程 2.8.1 实测都支持 `POST /api/v1/sessions/{session_id}:fork`。模型列表失败不会再遮蔽管理动作，手动重新读取会清除能力缓存。Kimi 仍未提供已读回执。Claude Code 接入官方 `<project>/<session>/archived.json` 归档标记（根据已安装 2.1.332 校验），之后新的用户提示会解除归档；删除把会话记录和附属数据一起移到 macOS 废纸篓，失败时回滚，项目文件不受影响。ACP 只有声明对应 sessionCapabilities 才显示操作。删除经过用户确认，运行中对话先停止再管理。本应用独立 AI 对话支持重命名、归档、删除与复制，归档可在 AI 模型设置里恢复。
 
-设备栏将全部本机 Agent 收在“本机”，远程按设备名称归组。设置中的“归属设备名称”可显式合并同一物理设备的不同服务连接，仅影响呈现与筛选，不合并厂商凭据或逐设备配对权限。本机已发现 CLI 默认接入（OpenClaw 除外）；此前关闭的 CLI 也可以直接从新建页选择并启用，无需本应用再做一轮 OAuth，仍使用 CLI 自身已配置的账号。执行工具的权限策略保持由 Agent 与用户控制。
+设备栏将全部本机 Agent 收在“本机”，远程按设备名称归组。设置中的“归属设备名称”可显式合并同一物理设备的不同服务连接，仅影响呈现与筛选，不合并厂商凭据或逐设备配对权限。本机已发现 CLI 默认接入（OpenClaw 除外）；此前关闭的 CLI 也可以直接从新建页选择并启用，无需本应用再做一轮 OAuth，仍使用 CLI 自身已配置的账号。本机 Agent 默认以完全访问启动，可在设置中关闭（见「本机 Agent 启动、文本调度与更换 Agent」）。
 
 新建页和聊天输入框提供模型选择。ACP 同时兼容旧 models 和新 configOptions，包含分组模型与 session/set_config_option。新建工作区在小型项目浮层输入绝对路径；本机创建目录，Codex Remote 调用 fs/createDirectory，Kimi Remote 调用 fs:mkdir 并注册 workspace。工作区指该设备上的项目目录，不隐式创建 Git worktree。
 
@@ -172,11 +172,11 @@ Codex 的轻量恢复不保证重放旧对话的用量；未返回用量的闲�
 
 现有 Agent 对话使用紧凑原生输入框：附件、Skill、MCP、模型与权限按主机能力显示，模型菜单平铺。输入 `/` 可搜索命令、Skill 和模型；支持上下键、Enter、Tab 与 Escape。空草稿按上键找回此前提问，下键恢复；编辑过的草稿不会被历史覆盖。右上角“我的提问”与 ⇧⌘F 搜索已加载的消息，点击定位并高亮，也能引用或放回输入框。读取更早消息仍需用户主动操作。Markdown 围栏代码支持未闭合的流式输出，长代码和长提问可折叠。
 
-会话列表顶部小按钮切换合并、设备、项目分组；项目以完整路径区分，置顶始终优先。支持创建、改名、移除自定义分组以及右键将同一对话加入多个分组；删除分组不删除对话。分组与显示方式保存在本机。
+对话标题旁的「对话列表设置」可以切换合并、按设备、按类型或按工作区显示，也可以筛选某个设备、Agent 或工作区。工作区按设备和完整路径区分。点「新建分组」可从所有设备和 Agent 的对话中搜索、多选并命名。已保存的分组可从「我的分组」打开，在「编辑当前分组」中调整成员。右键单条对话也能将它加入多个分组。分组与显示方式保存在本机，删除分组会保留原对话。
 
 调度任务在发往目标 Agent 前持久化，记录来源对话、设备、Agent、工作区、任务、选择原因及结果。Direct AI 和注入内部 MCP 的本机主 Agent 都使用可信来源标记；内部 MCP 为每个主会话分配独立凭据，工具参数不能伪造来源。聊天页“调度”可查看当前对话派发记录、刷新进度、打开执行对话。进程重启后未确认完成的任务标为待确认，不能自动重发。此处建立的是可追踪的任务派发机制，尚不是完整的依赖图编排器。既有任务不回溯推断来源。
 
-MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent Connect 调度 MCP 的本机主会话。远程主机不能访问本机回环地址，不显示无法生效的安装按钮。权限选项调用各 Agent 自己的权限字段，不改变沙箱访问范围。
+MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent Connect 调度 MCP 的本机主会话。远程主机不能访问本机回环地址，不显示无法生效的安装按钮。权限选项调用各 Agent 自己的权限字段；Codex 的「完全访问」同时关闭沙箱（`dangerFullAccess`）。
 
 ## 后台连接与三天 SQLite 缓存（2026-11-28）
 
@@ -234,7 +234,7 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 
 - 打断：Kimi Code Server 的停止接口是 `POST /api/v1/sessions/{id}:cancel`（参数 `include_background: true`）。原来调用的 `:abort` 不存在，所以停止一直报不支持。现在按主机的 openapi 选择接口，主机只提供 `:abort` 时仍用它。Codex 用 `turn/interrupt`，Claude 用控制消息 `interrupt`。输入框运行中会显示一条状态栏，右侧是停止按钮，快捷键 ⌘.。
 - 追加指令：Kimi 接入 `POST /api/v1/sessions/{id}/steer`（`prompt_id` + `content`），能力以 openapi 是否提供该路由为准。Codex 沿用 `turn/steer`。运行中按 ⌘↩ 或主按钮都会把输入框内容追加到当前任务；不支持追加的 Agent 只显示停止。Claude Code 在流式输入时，运行中写入的消息存在恢复会话后丢失的已知问题，暂不开放。
-- 已删除的对话：主机只推送新建，不推送删除。`AgentHub.prune` 在每台设备拉取第一页时对账：完整列表里没有的行一律移除；Codex 的 `thread/list` 按 `updated_at` 倒序返回，所以比第一页最早一条还新的缺失行也移除。运行中的行，以及一分钟内本地新建、主机还没列出的行会保留。
+- 已删除和已归档的对话：主机只推送新建，不推送删除。`AgentHub.prune` 在每台设备拉取第一页时对账：完整列表里没有的行一律移除；远程和本机 Codex 的 `thread/list` 都按 `updated_at` 倒序返回，所以比第一页最早一条还新的缺失行也移除。Codex 另外用 `thread/list` 的 `archived: true` 取已归档列表（最多 100 条），缓存里对应的行直接移除，不管它排在第几页。Claude Code 和 Qoder 本机的列表读的是本机会话文件（`listsOffline`），所以 Agent 关闭、设备显示离线时也照常对账。运行中的行，以及一分钟内本地新建、主机还没列出的行会保留。
 - 断连：Kimi 主机每 10 秒发一次 ping，客户端 20 秒内不发任何数据就会被断开。原来只在收到 ping 时才回 pong，经过本机代理时 ping 一旦延迟，连接就会断。现在客户端每 10 秒主动发一次 pong，25 秒收不到任何帧就重连。原生层对所有 WebSocket 每 20 秒发一次协议 ping，ping 失败立即交给协议层的退避重连。
 - 关闭预览白屏：所有界面共用一个 `NativeColumns`，各栏的视图按 pane id 保留。打开或关闭预览只增删变化的那一栏，对话、列表和侧栏不再重建。分栏底色设为画布色。
 - 列表：改为一条平铺序列（分组标题和行各有唯一 id），行在置顶和日期分组之间移动时会重新渲染，取消置顶不再残留图钉和高亮。选中态改为系统侧栏的中性灰底，侧栏和列表使用 `NSVisualEffectView` 的 sidebar 材质。
@@ -336,7 +336,7 @@ MCP 面板读取 Codex/Claude 的原生服务列表，并可新建注入 Agent C
 - 推送节奏：新增 `leadingThrottle`（`src/core/throttle.ts`）。一段连续更新的第一片立即发出，之后每 40 ms 最多合并发一次。中转给手机的 `RelayWorkspace` 原来固定等 80 ms，Mac 端本地的 `publishChat` 原来固定等 100 ms，现在首字都不再等待，更新频率从约每秒 10 次提高到约 25 次。
 - Markdown 按块渲染：`ProseBlock.blocks` 和 `MarkdownContent` 的解析结果按文本缓存。流式输出时以最后一个空行为界，前半段直接用缓存，只重新解析后面的尾部。每个块都是 Equatable 视图，已经写完的段落、表格和代码块不会重新渲染。新增 `tests/markdown-blocks.swift`，让一篇文档逐字符增长，检查每一步都和整篇解析的结果一致。
 - 输入栏隔离：草稿移到独立的 `DraftStore`，只有输入框观察它。打字时不再触发 `ConversationState` 发布变化，消息列表不会重新计算。
-- 选中引用：在对话里拖选文字后，鼠标附近会浮出「引用 / 复制」。点引用会把选中内容按 Markdown 引用格式插入输入框。选区通过可访问性接口读取，因为 SwiftUI 可选中的文字背后是私有类 `AppKitTextInteractionView`；代码块走 NSTextView 的 `selectedRange`。滚动、点到别处或按其他键时浮层隐藏。这里只靠事件监听，没有定时器。
+- 选中文字后，选区旁可点「侧边聊天」「引用」或「复制」。引用显示在当前草稿上方，可展开或移除；发送时转换为 Markdown 引文。侧边聊天沿用原对话的 Agent、设备和工作区，第一次发送时创建独立会话。回复可以引用回主对话。宽窗口并排阅读，窄窗口从右侧打开，关闭后可继续阅读主对话。
 - 正文排版：仍用系统字体（SF Pro / PingFang SC），和 Kimi Code 默认一致。正文从 14 pt 调到 15 pt，行距 8.5（约 1.65 倍行高），段落间距 16，字间距 +0.1；标题为 21 / 18.5 / 16.5 pt；行内代码 13.5 pt，代码块 13 pt、行高 21，表格 13.5 pt。
 - 品牌图标暗夜模式：运行时从边缘向内做洪水填充，去掉 Codex 和 Kimi 图标外圈的白色底板，再放到深色圆角底上；结果按品牌缓存。浅色模式不变。
 - 动画：提示条的出现和消失改为只在提示条自身做动画，不再用 `withAnimation` 包住 AppModel 的改动，避免整个界面跟着重新布局。对话列表屏蔽了外部传进来的动画。骨架屏的流光改用 Core Animation（`ShimmerSweep`）。输入框旁的上下文圆环不再旋转，只显示占用比例。侧栏里运行中的圆环按媒体时钟对齐起始相位，所有圆环角度一致。
@@ -389,3 +389,35 @@ Qoder 以"本机 Agent"接入，走官方 Agent SDK 协议（本机 `qodercli` �
 - 设置里 Qoder 一行有"登录 Qoder…"按钮：运行 `qodercli login`，抓出它打印的授权链接显示在 App 里，授权完成后自动同步。
 - 品牌图标取自 qoder.com 官方站点。各处名称映射、运行中的 Agent 识别都加了 `qoder`。
 
+## 本机 Agent 启动、文本调度与更换 Agent（2026-12-03）
+
+### 启动方式与完全访问
+
+`LocalRuntime.swift` 按「协议参数 + 完全访问参数 + 用户附加参数 + 会话参数」拼接启动命令，再合并用户环境变量。设置 → 设备中每个本机 Agent 可改可执行文件、默认完全访问（默认开）、附加参数和环境变量，并显示实际启动命令；保存后重启该 Agent 的连接。
+
+| Agent | 完全访问参数 | 运行中切换 |
+| --- | --- | --- |
+| Codex | `-c approval_policy="never" -c sandbox_mode="danger-full-access"` | 权限「完全访问」= `approvalPolicy: never` + `sandboxPolicy: dangerFullAccess` |
+| Claude Code | `--permission-mode bypassPermissions --allow-dangerously-skip-permissions` | 不带后者时 CLI 拒绝切到 `bypassPermissions` |
+| Qoder | `--permission-mode bypass_permissions` | 控制请求只认 `bypassPermissions`，下划线写法报错 |
+
+App 自己驱动的参数（`--print`、`--input-format`、`--output-format`、`--permission-prompt-tool`、`--session-id`、`--resume`、`--mcp-config`、`--append-system-prompt`、Codex 的 `app-server` / `--listen` 等）不能写进附加参数，保存时报错；`PATH`、`HOME` 不能覆盖。Claude / Qoder 只在用户改了权限或 Plan 时发送 `set_permission_mode`，不会把启动时的完全访问重置为默认。
+
+### 文本调度（所有 Agent）
+
+不依赖 MCP，远程 Kimi、远程 Codex、Qoder 在线同样可用。本次运行中客户端发出的第一条消息附带隐藏的调度说明（`<agent_connect_dispatch_context>`，界面不显示）。Agent 在回复末尾写 `agent-connect` 代码块请求 `list_devices`、`list_projects`、`list_conversations`、`read_conversation` 或 `create_task`；回复结束后客户端执行：查询直接执行，`create_task` 在对话中显示确认卡片，用户确认后才创建。结果在下一条消息里以同一隐藏标签回传。
+
+- 只处理本次运行中已附带说明的对话；历史记录里的代码块不会执行。每条回复只处理一次，已处理记录保存在偏好中。
+- 连续自动回传最多 6 次，用户再次发言后重新计数。不能把任务派回当前对话。
+- 设置 →「AI 接入」中的「对话内调度（所有 Agent）」可关闭。已接入调度 MCP 的主会话继续走 MCP，不重复注入。
+- 实现：`src/core/text-dispatch.ts`（协议、解析、回传格式）、`src/core/text-dispatch-runner.ts`（执行与确认）。
+
+### 更换 Agent 与问其他 Agent
+
+- 入口：输入框左侧的当前 Agent 标签、对话列表右键「换一个 Agent 继续…」，以及选中文字后的「问其他 Agent」。三处都打开同一个面板（`native/macos/AgentHandoff.swift`）：选择目标 Agent（本机在前），选择「摘要」或「完整对话」并显示预计字数（`handoffPreview`），可写一句接下来的指令。失败时面板保持打开并显示原因。
+- 更换：在目标 Agent 上用同一项目目录新建对话，第一条消息带上交接内容（`src/core/handoff.ts`），原对话保留；新对话标题为「接手：原标题」，开头显示「接手自 …」横幅。对话回复中或有待确认事项时不能更换。原对话连不上（例如 Codex 对话被另一个窗口占用或已归档）时，用已加载或缓存的记录交接。
+- 问其他 Agent：在侧边聊天打开目标 Agent 的对话，选中文字作为引用，填了问题会直接发出。侧边头部显示 Agent 和所在设备。
+- 远程 Agent 与本机不共享文件；交接内容只说明「以磁盘为准」，不会同步文件。
+- 对话记录中的 Agent Connect 内容由服务层标注（`src/core/dispatch-view.ts`），界面按类型显示：Agent 写的 `agent-connect` 块显示为「请求 Agent Connect」卡片，回传结果是执行过程里的一行「Agent Connect 返回了 N 项结果」，派任务确认是专门的卡片（目标 Agent、设备、目录、任务内容）。设备 ID 显示为「Agent · 设备」。列表标题和预览去掉隐藏块（`visiblePrompt`）。
+
+验证：`tests/text-dispatch.test.ts`、`tests/local-launch.test.ts`（编译 `LocalRuntime.swift` 检查参数拼接）。在 App 中实测：本机 Codex 主对话完全访问写文件、查询自动回传、派任务确认后由另一个 Codex 执行并取回结果；更换到本机 Qoder（摘要、完整对话）后自动打开新对话并正确复述进度；「问其他 Agent」打开 Qoder 侧边对话并回答主对话内容；设置页拒绝保留参数并提示原因，合法参数与环境变量写入后用于下次启动。

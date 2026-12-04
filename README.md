@@ -6,7 +6,7 @@
 
 ## 手机扫码与服务器中转
 
-新增 Go 中转服务和 Expo UI 原生手机界面（iOS SwiftUI / Android Jetpack Compose）：系统导航、列表、表单及按钮，白灰配色与蓝色操作按钮。在 Mac「设置 → 设备 → 手机访问」生成二维码，手机扫码后浏览已接入设备与对话、发送消息、新建对话及处理审批。支持撤销手机授权与断线恢复；Mac 需保持运行。使用 `npm run relay:dev` 启动本地服务，或 `npm run relay:preview` 保留公网演示连接和手机开发服务。完整配置、验证与功能边界见 [relay.md](docs/relay.md)。以下历史交付记录中的“移动端暂停”描述适用于此前版本。
+手机 App（Expo，iOS 为 SwiftUI / UIKit 原生控件，Android 为 Jetpack Compose）是 Mac 的从端：在 Mac「设置 → 设备 → 手机访问」启用中转并生成二维码，手机扫码后即可浏览已接入的 Agent 与对话，发送消息、附件和模型等选项，处理审批，新建与管理对话。所有流量只经 `https://agent-connect-api.lixapi.cn` 中转（部署在 `txgz` 的 Docker 容器），客户端不提供自定义地址。中转、部署与验证见 [relay.md](docs/relay.md)，手机端结构见 [mobile-refinement.md](docs/mobile-refinement.md)。
 
 ## 界面与流程
 
@@ -49,7 +49,7 @@ npm run package:mac
 
 UI 完全由 SwiftUI / AppKit 绘制。已实测的 TypeScript 协议适配器打包到应用，通过进程内 JavaScriptCore 执行；HTTP / WebSocket 使用原生 URLSession。应用包不包含 Electron 或 Node 运行时；HTML/SVG 工件使用系统 WebKit 静态预览。结构、扩展接口和数据存储见 [native-macos.md](docs/native-macos.md)。
 
-旧 Expo / Electron 界面及脚本保留在仓库中；`desktop:legacy`、`package:mac:legacy` 为旧版命令。旧版记录见 [legacy-client.md](docs/legacy-client.md)，其构建说明和限制不代表当前原生 Mac 版。移动端本轮未修改或交付。
+旧 Electron 界面（`desktop/`）不再随 Expo 构建；其记录见 [legacy-client.md](docs/legacy-client.md)，不代表当前原生 Mac 版。
 
 ## 实测记录 · 2026-11-27
 

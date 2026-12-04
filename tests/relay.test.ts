@@ -25,15 +25,14 @@ function fixture() {
   return { agent, hub, workspace, events, streams, counts: () => ({ subscriptions, closed, pages, sent }) };
 }
 
-test('Pairing accepts only the app scheme and HTTPS, with explicit private-network development opt-in', () => {
+test('Pairing links carry only a ticket and every client uses the fixed relay server', () => {
   const ticket = 'x'.repeat(43);
-  assert.deepEqual(parsePairingLink(pairingLink('https://relay.example.com', ticket)), { server: 'https://relay.example.com', ticket });
+  assert.equal(relayServer(), 'https://agent-connect-api.lixapi.cn');
+  assert.deepEqual(parsePairingLink(pairingLink(ticket)), { ticket });
+  assert.deepEqual(parsePairingLink(`agent-connect://connect?server=${encodeURIComponent('https://agent-connect-api.lixapi.cn')}&ticket=${ticket}`), { ticket });
+  assert.throws(() => parsePairingLink(`agent-connect://connect?server=${encodeURIComponent('https://evil.example')}&ticket=${ticket}`), /未知服务器/);
   assert.throws(() => parsePairingLink('https://evil.example/connect?ticket=' + ticket));
-  assert.throws(() => relayServer('https://user:password@relay.example.com'));
-  assert.throws(() => relayServer('https://relay.example.com/path'));
-  assert.throws(() => relayServer('http://example.com', true));
-  assert.throws(() => relayServer('http://192.168.1.10:8787'));
-  assert.equal(relayServer('http://192.168.1.10:8787', true), 'http://192.168.1.10:8787');
+  assert.throws(() => parsePairingLink('agent-connect://connect?ticket=short'));
 });
 
 test('Phones select independently, share a desktop subscription and cannot invoke privileged RPC', async () => {

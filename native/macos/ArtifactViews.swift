@@ -158,6 +158,9 @@ struct ArtifactPreviewView: View {
                 if artifact.data != nil { iconButton("arrow.down.to.line", "另存为…", action: save) }
             }.padding(.horizontal, 12).frame(height: 40).background(Color(nsColor: .textBackgroundColor).opacity(0.5))
             Divider().opacity(0.5)
+            ScrollView { ArtifactHistoryRows().padding(.horizontal, 14).padding(.vertical, 8) }
+                .frame(height: min(180, 40 + max(20, CGFloat(model.childHistoryItems.count) * 44)))
+            Divider()
             canvas
             HStack(spacing: 5) {
                 Image(systemName: "desktopcomputer").font(.system(size: 10))
@@ -167,6 +170,7 @@ struct ArtifactPreviewView: View {
                 if let data = artifact.data { Text("· " + ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)).monospacedDigit() }
             }.font(.system(size: 10)).foregroundStyle(.tertiary).padding(.horizontal, 16).frame(height: 30)
         }.frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .windowBackgroundColor))
+            .historyNavigation(parent: model.selectedID ?? "", leading: model.artifactExpanded ? DS.trafficLightInset : 12)
     }
     private var canvas: some View {
         GeometryReader { geometry in

@@ -60,7 +60,8 @@
 | `GET /api/v1/models` | 模型列表 | 支持 | `kimiModels()` | |
 | `POST /api/v1/models/{tail}` | 设默认模型 | 未支持 | — | 会话内切模型走 prompts |
 | `GET /api/v1/oauth/usage` | 额度 | 支持 | `quota()` | |
-| `GET /api/v1/oauth/userinfo` / `region` / `auth` / `meta` / `healthz` | 账号与健康信息 | 未支持 | — | |
+| `GET /api/v1/oauth/userinfo` | 识别设备登录的账号 | 支持 | `quota()` | 按用户 ID 合并同一 Kimi 账号的额度 |
+| `GET /api/v1/oauth/region` / `auth` / `meta` / `healthz` | 区域与健康信息 | 未支持 | — | |
 | `/api/v1/oauth/login`、`logout` | 主机端登录 | 未支持 | — | 登出会关闭远程控制，不应远程调用 |
 | `/api/v1/providers*`、`/api/v1/catalog/*` | 模型供应商管理 | 未支持 | — | 主机管理功能 |
 | `GET /api/v1/workspaces` / `POST` | 工作区 | 支持（创建） | `createWorkspace()` | 先 `fs:mkdir` 再登记 |

@@ -1,1 +1,1 @@
-export { default } from '../screens/RelayConnectScreen';
+export { default } from '../mobile/connect';

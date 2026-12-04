@@ -34,7 +34,42 @@ enum ClientPreferences {
     }
     static func catalog() -> [[String: Any]] {
         let settings = ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:]
-        return agents.filter { $0 != "deepseek" }.map { id in ["id": id, "path": executable(id) ?? "", "installed": executable(id) != nil, "enabled": settings[id]?["enabled"] as? Bool ?? true] }
+        return agents.filter { $0 != "deepseek" }.map { id in
+            let saved = settings[id] ?? [:]
+            return ["id": id, "path": executable(id) ?? "", "installed": executable(id) != nil, "enabled": saved["enabled"] as? Bool ?? true,
+                    "fullAccess": saved["fullAccess"] as? Bool ?? true, "extraArgs": saved["extraArgs"] as? [String] ?? [], "environment": saved["environment"] as? [String: String] ?? [:],
+                    "protocolArgs": protocolArgs[id] ?? [], "accessArgs": accessArgs[id] ?? []]
+        }
+    }
+    /// Flags the stream protocol depends on; user arguments may not replace them.
+    static let protocolArgs: [String: [String]] = [
+        "codex-local": ["app-server"],
+        "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
+        "qoder": ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--session-mirror", "--permission-prompt-tool", "stdio", "--include-partial-messages"],
+    ]
+    /// Full access at launch. Claude only accepts `bypassPermissions` later when started with the allow flag.
+    static let accessArgs: [String: [String]] = [
+        "codex-local": ["-c", "approval_policy=\"never\"", "-c", "sandbox_mode=\"danger-full-access\""],
+        "claude": ["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"],
+        "qoder": ["--permission-mode", "bypass_permissions"],
+    ]
+    static let reservedArgs: [String: Set<String>] = [
+        "codex-local": ["app-server", "--listen"],
+        "claude": ["--print", "-p", "--input-format", "--output-format", "--permission-prompt-tool", "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--include-partial-messages", "--verbose", "--mcp-config", "--append-system-prompt"],
+        "qoder": ["--print", "-p", "--input-format", "--output-format", "--permission-prompt-tool", "--session-id", "--resume", "-r", "--continue", "-c", "--fork-session", "--include-partial-messages", "--session-mirror", "--mcp-config", "--append-system-prompt"],
+    ]
+    static func reservedArgument(_ agent: String, _ args: [String]) -> String? {
+        args.first { (reservedArgs[agent] ?? []).contains($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? $0) }
+    }
+    static func launchArgs(_ agent: String, session: [String]) -> [String] {
+        let saved = (ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:])[agent] ?? [:]
+        let access = saved["fullAccess"] as? Bool ?? true ? accessArgs[agent] ?? [] : []
+        let extra = saved["extraArgs"] as? [String] ?? []
+        return (protocolArgs[agent] ?? []) + access + (reservedArgument(agent, extra) == nil ? extra : []) + session
+    }
+    static func launchEnvironment(_ agent: String) -> [String: String] {
+        let saved = (ClientPreferences.load()["localAgents"] as? [String: [String: Any]] ?? [:])[agent] ?? [:]
+        return (saved["environment"] as? [String: String] ?? [:]).filter { key, _ in !key.isEmpty && key.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil && !["PATH", "HOME"].contains(key) }
     }
     func start(_ p: [String: Any]) throws -> String {
         let agent = p["agent"] as? String ?? "", cwd = p["cwd"] as? String ?? FileManager.default.homeDirectoryForCurrentUser.path
@@ -49,12 +84,14 @@ enum ClientPreferences {
         } else {
             guard agent != "deepseek", let program = Self.executable(agent) else { throw appError("DSH 请通过已运行的远程服务接入") }
             child.process.executableURL = URL(fileURLWithPath: program)
-            let prefix = ["codex-local": ["app-server"], "claude": ["--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"], "qoder": ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--session-mirror", "--permission-prompt-tool", "stdio", "--include-partial-messages"]][agent]!
-            child.process.arguments = prefix + (p["args"] as? [String] ?? [])
+            let session = p["args"] as? [String] ?? []
+            child.process.arguments = session == ["login"] ? (Self.protocolArgs[agent] ?? []) + session : Self.launchArgs(agent, session: session)
         }
         child.process.currentDirectoryURL = URL(fileURLWithPath: cwd)
         var env = ProcessInfo.processInfo.environment; env["PATH"] = Self.searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? ""); env["NO_COLOR"] = "1"; env["TERM"] = "dumb"
-        env.removeValue(forKey: "CLAUDECODE"); child.process.environment = env
+        env.removeValue(forKey: "CLAUDECODE")
+        if !remoteClient { env.merge(Self.launchEnvironment(agent)) { _, custom in custom } }
+        child.process.environment = env
         child.process.standardInput = child.input; child.process.standardOutput = child.output; child.process.standardError = child.errors
         child.output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData

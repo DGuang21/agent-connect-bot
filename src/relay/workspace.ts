@@ -1,6 +1,7 @@
 import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent, type SendOptions } from '../core/agent';
 import type { AgentHub, HubSnapshot } from '../core/hub';
 import { emptyConversation, reduceFrame, type Conversation, type Frame } from '../core/kimi';
+import { ChatSync, SnapshotSync } from './sync';
 import { leadingThrottle } from '../core/throttle';
 
 type Shared = { conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
@@ -50,25 +51,36 @@ export function shareConversations<T extends ChatAgent>(client: T): T {
 export type WorkspaceMethod = 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
-type Reader = { capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string> };
+// `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
+type Reader = { capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
 export class RelayWorkspace {
   private readers = new Map<string, Reader>();
   constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge) {}
-  join(peer: string) { this.leave(peer); this.readers.set(peer, { capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set() }); this.event(peer, 'snapshot', this.hub.snapshot()); }
+  join(peer: string) { this.leave(peer); this.readers.set(peer, { capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.hub.snapshot()); }
   leave(peer: string) { const r = this.readers.get(peer); this.readers.delete(peer); if (r) { r.generation++; clearTimeout(r.timer); r.stop?.(); } }
   snapshot(snapshot: HubSnapshot) {
     for (const [peer, r] of this.readers) {
-      this.event(peer, 'snapshot', snapshot);
+      this.list(peer, r, snapshot);
       if (r.key && !snapshot.sessions.some(s => s.id === r.key)) this.select(peer, '');
       else if (r.key && !r.stop && snapshot.devices.some(d => d.id === this.hub.session(r.key).deviceId && d.status === 'online' && d.access === 'ready')) this.select(peer, r.key);
     }
   }
   private reader(peer: string) { const value = this.readers.get(peer); if (!value) throw new Error('手机连接已失效'); return value; }
   broadcast(event: string, data: any) { for (const peer of this.readers.keys()) this.event(peer, event, data); }
-  private publish(peer: string, r: Reader) { this.event(peer, 'chat', { key: r.key, status: r.status, conversation: r.conversation, capabilities: r.capabilities }); }
+  private list(peer: string, r: Reader, snapshot: HubSnapshot) {
+    if (!r.delta) { this.event(peer, 'snapshot', snapshot); return; }
+    const patch = r.list.next(snapshot); if (patch) this.event(peer, 'sessions', patch);
+  }
+  private publish(peer: string, r: Reader) {
+    if (!r.delta) { this.event(peer, 'chat', { key: r.key, status: r.status, conversation: r.conversation, capabilities: r.capabilities }); return; }
+    // Status and capabilities are small; the transcript itself goes as a patch.
+    const head = JSON.stringify([r.key, r.generation, r.status, r.capabilities]), patch = r.chat.next(r.conversation);
+    if (head === r.sent && !patch) return;
+    r.sent = head; this.event(peer, 'chat.patch', { key: r.key, generation: r.generation, status: r.status, capabilities: r.capabilities, patch });
+  }
   private select(peer: string, key: string) {
     const r = this.reader(peer); r.stop?.(); r.stop = undefined; clearTimeout(r.timer); r.timer = undefined;
-    const generation = ++r.generation; r.key = key; r.uploads.clear(); r.capabilities = noCapabilities(); r.conversation = emptyConversation(); r.status = '正在连接'; this.publish(peer, r);
+    const generation = ++r.generation; r.key = key; r.uploads.clear(); r.capabilities = noCapabilities(); r.conversation = emptyConversation(); r.status = '正在连接'; r.chat.reset(); this.publish(peer, r);
     if (!key) return;
     const s = this.hub.session(key), d = this.hub.device(s.deviceId);
     if (d.access !== 'ready') throw new Error('请先在 Mac 完成这台主机的配对');
@@ -95,6 +107,12 @@ export class RelayWorkspace {
     // access, never account tokens, keychain operations or arbitrary native RPC.
     switch (method) {
       case 'snapshot': return this.hub.snapshot();
+      // Phones that understand patches opt in; `sync` also recovers from a missed base.
+      case 'sync': {
+        r.delta = true; r.list.reset(); const list = r.list.next(this.hub.snapshot());
+        if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
+        return list;
+      }
       case 'workspace': return this.bridge ? this.bridge('workspace', {}) : { descriptions: {}, workspaces: [], dispatchTasks: [], features: [] };
       case 'quotas': if (this.bridge) return this.bridge('quotas', { refresh: p.refresh === true }); throw new Error('Client 尚未开放额度中转');
       case 'deviceOptions': case 'createWorkspace': case 'describeDevice': {
@@ -125,7 +143,7 @@ export class RelayWorkspace {
         try { if (this.bridge) return await this.bridge('create', { deviceId: d.id, cwd, model: p.model == null ? undefined : str('model', 200), dispatch: p.dispatch === true });
           const session = await this.client(d.provider).createSession(d.remoteId, cwd); return this.hub.upsert(d, session); } finally { r.busy.delete('create'); }
       }
-      case 'send': case 'stop': case 'answer': case 'older': case 'attachment': break;
+      case 'send': case 'steer': case 'stop': case 'answer': case 'older': case 'attachment': break;
       default: throw new Error('手机端不支持此操作，请在 Mac 中管理账号与连接');
     }
     const key = str('key'); if (!key || r.key !== key) throw new Error('请先打开目标会话');
@@ -162,10 +180,16 @@ export class RelayWorkspace {
         if (!text.trim() && !options.attachments?.length) throw new Error('消息不能为空');
         if (options.goal && !caps.goal || options.plan && !caps.plan || options.skill && !caps.skills.some(v => v.name === options.skill!.name && v.path === options.skill!.path)) throw new Error('当前 Agent 不支持所选能力');
         for (const [value, choices] of [[options.permission, caps.permissions], [options.model, caps.models], [options.mode, caps.modes]] as const) if (value && !choices?.some(v => v.id === value)) throw new Error('当前 Agent 不支持所选选项');
+        if (options.effort != null) { const efforts = caps.models.find(v => v.id === (options.model || r.conversation.model))?.efforts || caps.models.flatMap(v => v.efforts || []); if (typeof options.effort !== 'string' || !efforts.includes(options.effort)) throw new Error('当前模型不支持所选思考强度'); }
         if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
         for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || typeof a.text !== 'string')) throw new Error('当前 Agent 不支持这个附件类型');
         await client.send(d.remoteId, s.remoteId, text, messageId, options);
         for (const id of p.attachmentIds || []) r.uploads.delete(id);
+      }
+      if (method === 'steer') {
+        if (!r.capabilities.steer || !client.steer) throw new Error('该 Agent 不支持运行中追加指令');
+        const text = str('text', 100000); if (!text.trim()) throw new Error('消息不能为空');
+        await client.steer(d.remoteId, s.remoteId, text, str('messageId', 100));
       }
       if (method === 'stop') await client.abort(d.remoteId, s.remoteId);
       if (method === 'answer') {

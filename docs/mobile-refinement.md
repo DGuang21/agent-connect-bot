@@ -1,39 +1,24 @@
-# Expo 手机端与现有 relay
+# 手机端（Expo）
 
-本轮仅维护 Expo 路由、手机 UI、手机连接状态与对应测试。未修改 macOS client、relay 服务、桌面 Agent adapter 或 workspace RPC。
+手机端是 Expo SDK 58 应用，只作为 Mac 客户端的从端，代码在 `src/mobile/`，路由在 `src/app/`。中转协议、配对与部署见 [relay.md](relay.md)。
 
-## 当前已实现
+## 界面
 
-- 扫码或粘贴一次性配对链接，SecureStore 保存配对；默认服务为 `https://agent-connect-api.lixapi.cn`。
-- 全部 / 进行中列表，系统搜索，Agent / 设备筛选，合并 / 设备 / 项目分组。长按置顶，偏好按配对主机保存在手机。
-- 同一 Mac 的 `localhost` Agent 合并为设备 / 项目分组；远程设备仍按协议设备 ID 隔离。
-- 原生导航、列表、输入框与审批卡片；系统深浅色主题。
-- 回复 Markdown、横向表格、代码块与全屏代码查看；连续工具记录折叠、输入 / 输出切换。
-- 提问历史搜索、定位、引用和再次编辑；搜索范围只包括已加载内容。
-- 输入 `/` 打开手机快捷操作：history、latest、new、devices。不是 Agent 自身的 Skill / MCP 命令。
-- 选择在线 Agent 与现有工作区创建对话；可带草稿，创建后由用户确认发送。
-- 任务计划与上下文比例在上游提供数据时显示；审批与交互问题使用现有 answer RPC。
+- 导航用 Expo Router 原生 Stack（UINavigationController）：系统大标题、`Stack.SearchBar`、`Stack.Toolbar` 按钮与菜单。iOS 26 上底部工具栏放搜索与新建，标题栏按钮为 Liquid Glass。
+- 会话列表、设置、新建对话、对话信息用 `@expo/ui`：iOS 是 SwiftUI List / Form / Picker / Menu / Toggle / Gauge，Android 是 Jetpack Compose。平台差异放在 `*.ios.tsx` 文件里，例如 `src/mobile/ui/session-row.ios.tsx`、`composer-menu.ios.tsx`、`form.ios.tsx`。
+- 聊天正文用 FlatList 与系统 Text（Dynamic Type、长按系统操作表），输入框在 `expo-glass-effect` 的 GlassView 中；模型、思考强度、权限等选项是 SwiftUI Menu。
+- 颜色全部用 `PlatformColor` 语义色（`src/mobile/theme.ts`），随深浅色和高对比度切换；图标用 `expo-symbols`（SF Symbols / Material Symbols，`src/mobile/icon-types.ts`）。触感反馈用 `expo-haptics`。
 
-## 连接与缓存
+## 状态与性能
 
-在 App 前台复用一个 relay WebSocket，页面导航不会重新建连。当前订阅会随对话切换，手机不会同时向所有 Agent 新建会话订阅。iOS 挂起 App 后由系统限制后台运行，回到前台自动恢复连接。
+`src/relay/context.tsx` 把中转状态放在外部 store，页面用 `useRelayState(selector)` 按需订阅；选择结果按状态缓存，派生数组不会触发重复渲染。草稿在 `DraftStore` 中，输入只刷新当前聊天。中转增量同步（`src/relay/sync.ts`）保留未变化的轮次对象，`transcriptRows` 按轮次缓存行，流式回复只重绘正在进行的轮次。
 
-最近打开内容采用有界**内存缓存**：最多 12 个会话、合计约 300 万 JSON 字符、最长 3 天。切换时先显示缓存，再接受远端权威快照；空的连接中帧不会抹掉缓存内容。不是 SQLite 或跨进程历史持久化，不会扫描 Agent 历史文件。
+手机不缓存对话正文；断开或 Mac 离线时清空远端内容，重连后重新订阅。列表的分组与筛选按配对的 Mac 保存在 SecureStore。
 
-缓存和离线内容不保留可操作的审批。发送需要当前会话在线且完成同步。配对撤销时清除内容；重新配对时清除旧草稿和未确认发送状态。重复选择已连接会话不会重复请求；快照版本保护避免旧请求覆盖新推送。
+## 原生配置
 
-## 现有后端边界
-
-已对接：snapshot、refresh、more、retryDevice、select、create、send、stop、answer、older。
-
-现有 workspace RPC 没有开放 models、附件上传、Skill / MCP 选择、权限策略切换、归档 / 删除 / fork、工作区创建、用量统计与文件读取。因此手机不展示这些无效操作，也不修改桌面协议去补齐。代码块预览可用；远程文件或 HTML 工件预览需要后端进一步开放文件能力。
+`app.json` 与 `plugins/with-relay-development.cjs` 生成原生配置：相机（扫码）、相册与拍照（附件）权限，禁止明文 HTTP。`ios/` 由 `npx expo prebuild` 生成，不手改；新增原生模块后需要 `pod install` 并重新构建开发包。
 
 ## 验证
 
-`npm run lint`、`npm run typecheck`、`npm test`（100 项通过），以及 iOS JavaScript 导出均已通过。iOS 原生 Debug 构建成功，已安装至 Agent Connect Relay 模拟器；确认安装重启后恢复原配对与分组偏好，浅色、深色正文和原生导航栏随系统同步切换。
-
-使用已部署公网 relay 和隔离的演示 host 验证配对、设备列表、历史、实时消息、创建会话、审批、选择隔离、撤销和重连。iOS 模拟器验证列表分组、手机消息往返、审批、提问再次编辑、斜杠菜单、新建对话、设备状态检查与软件键盘布局。演示 Agent 回包不是对用户真实 Agent 的端到端验证。
-
-真实 Agent 沿用 Mac「设置 → 设备 → 手机访问」生成的二维码配对。模拟器演示配对不会把用户的真实 Agent 自动绑定到手机。
-
-主题的原生配置通过 `app.json` 和 Expo Prebuild 生成。旧开发包若固定浅色，需要重新构建安装，单独热更新 JavaScript 无法更新 Info.plist；参见 [Expo 主题配置](https://docs.expo.dev/develop/user-interface/color-themes/)。
+`npm test`、`npm run lint`、`npm run typecheck`、`npm run relay:smoke`。界面在 iOS 模拟器开发构建中检查，流式渲染用 `relay:preview` 的 `SIGUSR2` 演示回复。Android 端只做了类型检查，没有设备验证。
