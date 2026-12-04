@@ -70,7 +70,7 @@ struct SidebarSearchButton: View {
                     Spacer(minLength: 0)
                     Text("⌘F").font(.system(size: 11)).foregroundStyle(Color.primary.opacity(0.3))
                 }.foregroundStyle(model.search.isEmpty ? DS.textMuted : Color.agentAccent)
-                    .padding(.horizontal, 13).frame(height: 34)
+                    .padding(.horizontal, 12).frame(height: Floating.control)
                     .contentShape(Capsule()).glassCapsule()
             }
         }.buttonStyle(QuietButtonStyle(bare: !compact))

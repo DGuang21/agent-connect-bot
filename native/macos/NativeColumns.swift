@@ -88,6 +88,8 @@ struct NativeColumns: NSViewControllerRepresentable {
                     } else {
                         let host = NSHostingView(rootView: AnyView(pane.content.tint(.agentAccent)))
                         host.safeAreaRegions = []
+                        // Floating panels cast soft shadows past their pane; clipping cut them into seams.
+                        host.clipsToBounds = false
                         host.sizingOptions = []
                         host.setFrameSize(NSSize(width: pane.ideal, height: height))
                         let child = NSViewController(); child.view = host

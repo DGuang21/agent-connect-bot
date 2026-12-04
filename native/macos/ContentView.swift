@@ -148,8 +148,8 @@ struct QuietButtonStyle: ButtonStyle {
         let pressed: Bool
         @State private var hovering = false
         var body: some View {
-            content.background(selected && !bare ? DS.rowSelection : Color.primary.opacity(pressed ? 0.07 : hovering ? 0.035 : 0), in: RoundedRectangle(cornerRadius: bare ? 9 : 11, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: bare ? 9 : 11, style: .continuous)).onHover { hovering = $0 }
+            content.background(selected && !bare ? DS.rowSelection : Color.primary.opacity(pressed ? 0.07 : hovering ? 0.035 : 0), in: RoundedRectangle(cornerRadius: bare ? 9 : 10, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: bare ? 9 : 10, style: .continuous)).onHover { hovering = $0 }
         }
     }
 }
@@ -457,13 +457,13 @@ struct ConversationList: View {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(title).font(.system(size: 11, weight: .medium))
                                         if !detail.isEmpty { Text(detail).font(.caption2).lineLimit(1).truncationMode(.middle).help(detail) }
-                                    }.foregroundStyle(DS.textFaint).padding(.horizontal, 11).padding(.top, first ? 6 : 18).padding(.bottom, 4)
+                                    }.foregroundStyle(DS.textFaint).padding(.horizontal, 8).padding(.top, first ? 4 : 16).padding(.bottom, 4)
                                 case let .row(item):
                                     row(item)
                                 }
                             }
                             if model.hasMore { Button(action: model.more) { Text("加载更多对话").font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(14) }.buttonStyle(QuietButtonStyle()) }
-                        }.padding(.horizontal, 8).padding(.top, topInset).padding(.bottom, 16 + bottomInset)
+                        }.padding(.horizontal, Floating.content - 4).padding(.top, topInset).padding(.bottom, Floating.gap + bottomInset)
                             // Refreshes, pins and status changes land without animation: an animated
                             // transaction arriving from elsewhere would otherwise animate the layout
                             // of every loaded row. Row-level `.animation(_:value:)` still applies.
@@ -510,8 +510,8 @@ struct ConversationRow: View {
                 Spacer(minLength: 4)
                 status
             }
-        }.padding(.vertical, 9).padding(.horizontal, 11).frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.agentAccent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }.padding(.vertical, 9).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .background(selected ? Color.agentAccent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
     /// Fixed 12 pt box: a spinner, a dot or nothing never changes the row height.
     private var status: some View { statusMark.frame(width: 12, height: 12) }

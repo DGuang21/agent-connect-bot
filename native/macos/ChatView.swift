@@ -38,7 +38,7 @@ struct ChatDetail: View {
     private var headerLeading: CGFloat {
         if windowControls { return DS.trafficLightInset }
         if model.dualColumnMode && model.compactConversationList { return DS.trafficLightInset - DS.Rail.width }
-        return 16
+        return Floating.content
     }
     @State private var followsBottom = true
     @State private var showHistory = false
@@ -145,7 +145,7 @@ struct ChatDetail: View {
                     Image(systemName: "ellipsis").font(.system(size: 13, weight: .medium)).foregroundStyle(DS.textMuted).frame(width: 26, height: 26).contentShape(Rectangle())
                 }.menuStyle(.button).buttonStyle(QuietButtonStyle()).menuIndicator(.hidden).fixedSize().help("对话操作")
                 if model.connection != "已连接" { StatusPill(text: model.connection.isEmpty ? "正在连接" : model.connection, color: .orange, spinning: model.connection.contains("连接")).lineLimit(1) }
-            }.padding(.leading, 14).padding(.trailing, 4).frame(height: 36).glassCapsule().layoutPriority(1)
+            }.padding(.leading, Floating.content + 2).padding(.trailing, 4).frame(height: Floating.control + 4).glassCapsule().layoutPriority(1)
             Spacer(minLength: 8)
             HStack(spacing: 2) {
             ViewThatFits(in: .horizontal) {
@@ -180,8 +180,8 @@ struct ChatDetail: View {
                 }.buttonStyle(QuietButtonStyle()).help(pending > 0 ? "\(pending) 个文件有改动 · 改动、终端、工件与调度 ⌥⌘I" : "改动、终端、工件与调度 ⌥⌘I")
                     .accessibilityLabel("打开检查器").keyboardShortcut("i", modifiers: [.command, .option])
             }
-            }.padding(.horizontal, 5).frame(height: 36).glassCapsule()
-        }.padding(.leading, headerLeading).padding(.trailing, 12).frame(height: DS.headerHeight).windowDragArea()
+            }.padding(.horizontal, 4).frame(height: Floating.control + 4).glassCapsule()
+        }.padding(.leading, headerLeading).padding(.trailing, Floating.content).frame(height: DS.headerHeight).windowDragArea()
     }
     private func transcript(_ selected: AgentConversation) -> some View {
         VStack(spacing: 0) {

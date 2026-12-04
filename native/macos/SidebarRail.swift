@@ -38,6 +38,8 @@ struct SidebarRail: View {
 /// The conversation list scrolls independently of its scope controls and utility footer.
 struct NavigationColumn: View {
     @Environment(AppModel.self) var model
+    /// Title row (traffic lights) + gap + search + gap + scope row + gap: where the first row starts.
+    private var listTop: CGFloat { Floating.gap + Floating.control + Floating.gap + 24 + Floating.gap / 2 }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
@@ -49,15 +51,26 @@ struct NavigationColumn: View {
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("侧栏操作")
                 HeaderIconButton(symbol: "sidebar.left", title: "收起对话列表 ⌘\\") { model.compactConversationList = true }
-            }.padding(.leading, DS.trafficLightInset - (Color.liquidGlass ? 8 : 0)).padding(.trailing, 10).frame(height: DS.headerHeight - (Color.liquidGlass ? 16 : 0)).windowDragArea()
+            }.padding(.leading, DS.trafficLightInset - (Color.liquidGlass ? Floating.inset : 0)).padding(.trailing, Floating.content - 6)
+                .frame(height: DS.headerHeight - (Color.liquidGlass ? Floating.inset : 0)).windowDragArea()
             if !Color.liquidGlass { Rectangle().fill(DS.hairline).frame(height: 0.5) }
-            // The list scrolls under both floating bars, so their glass has content to refract.
-            ConversationList(embedded: true, topInset: 80, bottomInset: 64).frame(maxHeight: .infinity)
+            // The list scrolls under both bars, so their glass has content to refract.
+            ConversationList(embedded: true, topInset: listTop + Floating.gap, bottomInset: Floating.control + 8 + Floating.content).frame(maxHeight: .infinity)
+                // Rows fade out as they pass under search and the scope line, with no tinted band.
+                .mask {
+                    VStack(spacing: 0) {
+                        // Nothing shows behind search and the scope line; scrolled rows fade in over the
+                        // 12 pt below it, so the first visible row never touches the scope line.
+                        Color.clear.frame(height: listTop + 4)
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 16)
+                        Color.black
+                    }
+                }
                 .overlay(alignment: .top) {
-                    VStack(spacing: 8) {
-                        HStack(spacing: 6) {
+                    VStack(spacing: Floating.gap) {
+                        HStack(spacing: Floating.gap) {
                             SidebarSearchButton()
-                            Button(action: model.newConversation) { Image(systemName: "square.and.pencil").font(.system(size: 13, weight: .medium)).foregroundStyle(model.showingNewConversation ? Color.agentAccent : DS.textMuted).frame(width: 34, height: 34).contentShape(Circle()) }
+                            Button(action: model.newConversation) { Image(systemName: "square.and.pencil").font(.system(size: 13, weight: .medium)).foregroundStyle(model.showingNewConversation ? Color.agentAccent : DS.textMuted).frame(width: Floating.control, height: Floating.control).contentShape(Circle()) }
                                 .buttonStyle(CapsuleHoverStyle()).glassCapsule().help("新建对话 ⌘N").accessibilityLabel("新建对话")
                         }
                         HStack(spacing: 4) {
@@ -65,15 +78,8 @@ struct NavigationColumn: View {
                             Text(model.filtered.count.formatted()).font(.system(size: 11)).monospacedDigit().foregroundStyle(DS.textFaint)
                             Spacer(minLength: 4)
                             ConversationLayoutMenu()
-                        }.padding(.leading, 6).padding(.trailing, -2)
-                    }.padding(.horizontal, 10).padding(.top, 2).padding(.bottom, 14)
-                        // Like Telegram's header: search and scope sit on the canvas and rows fade out
-                        // beneath them; the glass tab bar at the bottom is where the list shows through.
-                        .background {
-                            Rectangle().fill(.ultraThinMaterial)
-                                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-                                .allowsHitTesting(false)
-                        }
+                        }.frame(height: 24).padding(.leading, 4)
+                    }.padding(.horizontal, Floating.content).padding(.top, Floating.gap).padding(.bottom, Floating.gap)
                 }
                 .overlay(alignment: .bottom) {
                     HStack(spacing: 2) {
@@ -82,7 +88,7 @@ struct NavigationColumn: View {
                         SidebarQuotaView(inFooter: true)
                         Button { model.connectionsPresented = true } label: { SidebarUtilityLabel(title: "设置", symbol: "gearshape") }
                             .buttonStyle(CapsuleHoverStyle()).help("设置 ⌘,")
-                    }.padding(4).glassCapsule().padding(.horizontal, 12).padding(.bottom, 12)
+                    }.padding(4).glassCapsule().padding(.horizontal, Floating.content).padding(.bottom, Floating.content)
                 }
         }.liquidSidebar()
     }
@@ -95,10 +101,18 @@ struct WindowBackdrop: View {
 }
 
 /// Floating-panel geometry shared by the glass sidebar, the side chat and the inspector, so every
-/// raised surface has the same corner, inset and edge.
+/// raised surface has the same corner, inset and edge. All values sit on the 4 pt grid of the
+/// macOS sidebar: 8 pt from the window and between panels, 12 pt from a panel edge to its content,
+/// and inner corners one step smaller than the panel's (16 → 10 → capsule).
 enum Floating {
-    static let radius: CGFloat = 18
+    static let radius: CGFloat = 16
     static let inset: CGFloat = 8
+    /// Panel edge to content: search field, scope row, list rows and footer all share this line.
+    static let content: CGFloat = 12
+    /// Search field, icon buttons and the scope row.
+    static let control: CGFloat = 32
+    /// Vertical gap between stacked controls.
+    static let gap: CGFloat = 8
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
 }
 
@@ -126,10 +140,10 @@ extension View {
         if #available(macOS 26, *) {
             // No drop shadow: the column's pane clips it at its right edge, which drew a hard seam
             // beside the chat. The glass itself separates the column from the canvas.
-            // Liquid Glass draws its own soft edge shadow; the trailing margin is wide enough for it
-            // to fade out inside this pane, so the pane edge never cuts it into a seam.
+            // The same 8 pt margin on every side as the other panels. The pane does not clip, so the
+            // glass edge shadow fades over the canvas instead of being cut into a seam.
             self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
-                .padding(.leading, Floating.inset).padding(.vertical, Floating.inset).padding(.trailing, 16)
+                .padding(Floating.inset)
                 // The margin around the glass is the chat's own white, so the gap beside the column
                 // is space, not a grey seam (the split view and window behind it are grey).
                 .background(Color.workspaceCanvas.ignoresSafeArea())
@@ -143,7 +157,7 @@ struct SidebarUtilityLabel: View {
     let title: String, symbol: String
     var body: some View {
         Label(title, systemImage: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: 34).contentShape(Capsule())
+            .frame(maxWidth: .infinity, minHeight: Floating.control).contentShape(Capsule())
     }
 }
 
