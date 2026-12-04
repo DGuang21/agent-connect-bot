@@ -9,11 +9,6 @@ extension Color {
     static let workspaceList = workspaceSidebar
     /// The conversation column floats as a Liquid Glass panel on macOS 26 and later.
     static var liquidGlass: Bool { if #available(macOS 26, *) { true } else { false } }
-    /// The window backdrop the glass panels sit on: a quiet wash of the accent violet at the top
-    /// left into a cool blue at the bottom right. Light enough that text never sits on it directly.
-    static let backdropTop = Color.adaptive(0xF4F3F9, 0x151419)
-    static let backdropMiddle = Color.adaptive(0xF6F6F9, 0x131316)
-    static let backdropBottom = Color.adaptive(0xF2F4F8, 0x121418)
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {

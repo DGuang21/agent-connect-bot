@@ -270,11 +270,9 @@ struct ChatDetail: View {
                 ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
             }
         }.frame(maxWidth: .infinity)
-            // The transcript is a sheet of paper on the coloured backdrop: rounded, lifted, white.
-            .background(Color.workspaceCanvas, in: Floating.shape)
-            .clipShape(Floating.shape)
-            .shadow(color: .black.opacity(0.04), radius: 18, y: 6)
-            .padding(.vertical, Floating.inset).padding(.horizontal, 4)
+            // The transcript is the window's own surface; only the side panels float over it,
+            // so there is no second edge to form a seam beside the glass column.
+            .background(Color.workspaceCanvas)
     }
     private func scheduleFollow(_ key: String, _ proxy: ScrollViewProxy) {
         guard followsBottom, !selectingText, model.sideParent == nil, followTask == nil else { return }

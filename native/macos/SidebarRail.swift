@@ -88,20 +88,10 @@ struct NavigationColumn: View {
     }
 }
 
-/// The colour behind every pane: a soft diagonal wash with two blurred colour pools, so the
-/// glass panels have something to refract and the window is not a flat white sheet.
+/// The colour behind every pane: the chat's canvas, so every gap between floating panels is the
+/// same white as the chat and no grey shows through the split view.
 struct WindowBackdrop: View {
-    var body: some View {
-        ZStack {
-            LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
-            GeometryReader { area in
-                Circle().fill(Color.agentAccent.opacity(0.07)).frame(width: 520, height: 520).blur(radius: 140)
-                    .position(x: 140, y: 120)
-                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.05)).frame(width: 620, height: 620).blur(radius: 160)
-                    .position(x: area.size.width - 80, y: area.size.height - 60)
-            }
-        }.ignoresSafeArea().allowsHitTesting(false)
-    }
+    var body: some View { Color.workspaceCanvas.ignoresSafeArea().allowsHitTesting(false) }
 }
 
 /// Floating-panel geometry shared by the glass sidebar, the side chat and the inspector, so every
@@ -115,9 +105,10 @@ enum Floating {
 extension View {
     /// A raised panel inside the canvas: solid surface, rounded, hairline edge and a soft shadow.
     func floatingPanel(_ fill: Color = DS.panel) -> some View {
+        // A close, soft shadow that stays inside the inset, so the pane never clips it into a line.
         self.background(fill.opacity(Color.liquidGlass ? 0.86 : 1), in: Floating.shape)
             .background(.ultraThinMaterial, in: Floating.shape).clipShape(Floating.shape)
-            .shadow(color: .black.opacity(0.05), radius: 18, y: 6)
+            .shadow(color: .black.opacity(0.06), radius: 4, y: 1)
             .padding(Floating.inset)
     }
     /// Glass capsule for floating controls (selection bar, header pills), Liquid Glass on macOS 26.
@@ -133,9 +124,15 @@ extension View {
     /// over a white canvas read as a grey slab. Earlier systems keep the solid sidebar.
     @ViewBuilder func liquidSidebar() -> some View {
         if #available(macOS 26, *) {
+            // No drop shadow: the column's pane clips it at its right edge, which drew a hard seam
+            // beside the chat. The glass itself separates the column from the canvas.
+            // Liquid Glass draws its own soft edge shadow; the trailing margin is wide enough for it
+            // to fade out inside this pane, so the pane edge never cuts it into a seam.
             self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
-                .shadow(color: .black.opacity(0.05), radius: 18, y: 6)
-                .padding(.leading, Floating.inset).padding(.vertical, Floating.inset).padding(.trailing, 4)
+                .padding(.leading, Floating.inset).padding(.vertical, Floating.inset).padding(.trailing, 16)
+                // The margin around the glass is the chat's own white, so the gap beside the column
+                // is space, not a grey seam (the split view and window behind it are grey).
+                .background(Color.workspaceCanvas.ignoresSafeArea())
         } else {
             self.background(Color.workspaceSidebar)
         }
