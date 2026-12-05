@@ -457,7 +457,7 @@ struct ConversationRow: View {
                 status
             }
         }.padding(.vertical, 9).padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .background(selected ? Color.agentAccent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(selected ? DS.rowSelected : .clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
     /// Fixed 12 pt box: a spinner, a dot or nothing never changes the row height.
     private var status: some View { statusMark.frame(width: 12, height: 12) }

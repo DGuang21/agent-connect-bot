@@ -43,6 +43,8 @@ enum DS {
     static let hairline = Color.primary.opacity(0.08)
     static let strongLine = Color.primary.opacity(0.13)
     static let selection = Color.agentAccent.opacity(0.12)
+    /// Selected conversation row: the accent at 12% on light glass, 24% on dark glass where 12% vanishes.
+    static let rowSelected = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(Color.agentAccent).withAlphaComponent(0.24) : NSColor(Color.agentAccent).withAlphaComponent(0.12) })
     /// Transcript text selection, the system blue the web clients use (Kimi Code: rgba(23,131,255,.35)).
     static let textSelection = Color(red: 0.09, green: 0.51, blue: 1.0)
     static let rowSelection = Color.primary.opacity(0.06)

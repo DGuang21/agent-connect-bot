@@ -63,6 +63,9 @@ struct NavigationColumn: View {
                         Color.clear.frame(height: listTop + 4)
                         LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 16)
                         Color.black
+                        // Rows fade out under the footer bar instead of peeking out beneath it.
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                        Color.clear.frame(height: Floating.control + 8 + Floating.content - 8)
                     }
                 }
                 .overlay(alignment: .top) {
@@ -129,6 +132,9 @@ struct ChatPaper: View {
 /// The light rim laid over Liquid Glass edges, centred on the edge so it covers the glass's own dark
 /// outline: near-white at the top, softer toward the bottom.
 enum GlassRim {
+    /// Glass tint: a whisper of white on the light backdrop, a smoky dark on the dark one, so the
+    /// column reads as a layer of the window rather than a grey board in dark mode.
+    static let tint = Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 0.08, alpha: 0.55) : NSColor(white: 1, alpha: 0.18) })
     static let gradient = LinearGradient(colors: [Color.adaptive(0xFFFFFF, 0x3A3A44).opacity(0.95), Color.adaptive(0xFFFFFF, 0x2A2A32).opacity(0.7)], startPoint: .top, endPoint: .bottom)
 }
 
@@ -177,7 +183,7 @@ extension View {
             // glass edge shadow fades over the canvas instead of being cut into a seam.
             // The glass rim reads as a dark line on a light backdrop; a light rim (bright at the top,
             // fading down) sits over it, so the edge is a soft highlight instead of a grey stroke.
-            self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
+            self.glassEffect(.regular.tint(GlassRim.tint), in: Floating.shape)
                 .overlay(Floating.shape.stroke(GlassRim.gradient, lineWidth: 2).allowsHitTesting(false))
                 .padding(Floating.inset)
         } else {
