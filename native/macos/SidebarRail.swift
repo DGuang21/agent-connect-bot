@@ -100,9 +100,9 @@ struct WindowBackdrop: View {
         ZStack {
             LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
             GeometryReader { area in
-                Circle().fill(Color.agentAccent.opacity(0.14)).frame(width: 520, height: 520).blur(radius: 130).position(x: 120, y: 100)
-                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.10)).frame(width: 640, height: 640).blur(radius: 150)
-                    .position(x: area.size.width - 60, y: area.size.height - 40)
+                Circle().fill(Color.agentAccent.opacity(0.07)).frame(width: 520, height: 520).blur(radius: 140).position(x: 140, y: 120)
+                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.05)).frame(width: 620, height: 620).blur(radius: 160)
+                    .position(x: area.size.width - 80, y: area.size.height - 60)
             }
         }.ignoresSafeArea().allowsHitTesting(false)
     }
@@ -124,6 +124,12 @@ struct ChatPaper: View {
                 }
         }.ignoresSafeArea().allowsHitTesting(false)
     }
+}
+
+/// The light rim laid over Liquid Glass edges, centred on the edge so it covers the glass's own dark
+/// outline: near-white at the top, softer toward the bottom.
+enum GlassRim {
+    static let gradient = LinearGradient(colors: [Color.adaptive(0xFFFFFF, 0x3A3A44).opacity(0.95), Color.adaptive(0xFFFFFF, 0x2A2A32).opacity(0.7)], startPoint: .top, endPoint: .bottom)
 }
 
 /// Floating-panel geometry shared by the glass sidebar, the side chat and the inspector, so every
@@ -155,6 +161,7 @@ extension View {
     @ViewBuilder func glassCapsule() -> some View {
         if #available(macOS 26, *) {
             self.glassEffect(.regular.interactive(), in: Capsule())
+                .overlay(Capsule().stroke(GlassRim.gradient, lineWidth: 1.5).allowsHitTesting(false))
                 .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
         }
         else { self.background(.regularMaterial, in: Capsule()).overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)).shadow(color: .black.opacity(0.12), radius: 8, y: 3) }
@@ -168,7 +175,10 @@ extension View {
             // beside the chat. The glass itself separates the column from the canvas.
             // The same 8 pt margin on every side as the other panels. The pane does not clip, so the
             // glass edge shadow fades over the canvas instead of being cut into a seam.
+            // The glass rim reads as a dark line on a light backdrop; a light rim (bright at the top,
+            // fading down) sits over it, so the edge is a soft highlight instead of a grey stroke.
             self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
+                .overlay(Floating.shape.stroke(GlassRim.gradient, lineWidth: 2).allowsHitTesting(false))
                 .padding(Floating.inset)
         } else {
             self.background(Color.workspaceSidebar)
