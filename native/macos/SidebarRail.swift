@@ -99,22 +99,31 @@ struct NavigationColumn: View {
 /// The colour behind every pane: a diagonal wash with two blurred colour pools. The glass column
 /// refracts it, and the chat fades into it at its edges, so the two never meet at a hard boundary.
 struct WindowBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
-            GeometryReader { area in
-                Circle().fill(Color.agentAccent.opacity(0.07)).frame(width: 520, height: 520).blur(radius: 140).position(x: 140, y: 120)
-                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.05)).frame(width: 620, height: 620).blur(radius: 160)
-                    .position(x: area.size.width - 80, y: area.size.height - 60)
-            }
-        }.ignoresSafeArea().allowsHitTesting(false)
+        // Dark mode is one flat surface: a tinted wash and colour pools only read as smudges there.
+        if scheme == .dark { Color.workspaceCanvas.ignoresSafeArea().allowsHitTesting(false) }
+        else {
+            ZStack {
+                LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+                GeometryReader { area in
+                    Circle().fill(Color.agentAccent.opacity(0.07)).frame(width: 520, height: 520).blur(radius: 140).position(x: 140, y: 120)
+                    Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.05)).frame(width: 620, height: 620).blur(radius: 160)
+                        .position(x: area.size.width - 80, y: area.size.height - 60)
+                }
+            }.ignoresSafeArea().allowsHitTesting(false)
+        }
     }
 }
 
 /// The chat's paper: white in the reading area, fading into the backdrop over its outer edges,
 /// so the glass column beside it sits on one continuous surface instead of against a white slab.
 struct ChatPaper: View {
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
+        if scheme == .dark { Color.workspaceCanvas.ignoresSafeArea().allowsHitTesting(false) } else { paper }
+    }
+    private var paper: some View {
         GeometryReader { area in
             let fade = min(64, area.size.width * 0.08)
             Color.workspaceCanvas
