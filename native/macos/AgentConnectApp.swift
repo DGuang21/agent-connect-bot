@@ -15,9 +15,6 @@ struct AgentConnectApp: App {
             .commands {
                 CommandGroup(replacing: .newItem) { Button("新建对话", action: model.newConversation).keyboardShortcut("n", modifiers: .command) }
                 CommandGroup(replacing: .appSettings) { Button("设置…") { model.connectionsPresented = true }.keyboardShortcut(",", modifiers: .command) }
-                CommandGroup(after: .sidebar) {
-                    Button(model.dualColumnMode ? "展开完整侧栏" : "切换双栏模式") { model.setDualColumnMode(!model.dualColumnMode) }.keyboardShortcut("s", modifiers: [.command, .option])
-                }
                 CommandMenu("对话") {
                     Button("搜索对话") { model.browse("all"); model.compactConversationList = false; model.focusSearch = true }.keyboardShortcut("f", modifiers: .command)
                     Button(model.compactConversationList ? "显示对话列表" : "收起对话列表") { model.compactConversationList.toggle() }.keyboardShortcut("\\", modifiers: .command)

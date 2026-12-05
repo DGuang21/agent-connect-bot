@@ -40,8 +40,6 @@ struct AppearanceSettingsView: View {
                     }.buttonStyle(HoverLift()).accessibilityLabel("外观：" + item.title)
                 }
             }.settingsCard()
-            SettingsSectionHeader(title: "布局")
-            SettingsToggleRow(title: "双栏模式", detail: "左侧统一显示对话与常用入口，右侧显示内容。快捷键 ⌥⌘S", isOn: Binding(get: { model.dualColumnMode }, set: { model.setDualColumnMode($0) })).settingsCard()
             SettingsSectionHeader(title: "统计页主题", detail: "统计页有专属配色，跟随上面的主题切换，数据和统计口径不变。")
             HStack(spacing: 12) {
                 themeNote("sun.max", "浅色 · PULSE", "柔和彩色的能量仪表与消耗轨迹。", .orange)

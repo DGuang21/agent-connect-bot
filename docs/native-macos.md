@@ -6,7 +6,7 @@
 
 | 层 | 文件 | 职责 |
 | --- | --- | --- |
-| 原生界面 | `native/macos/ContentView.swift`、`ChatView.swift`、`ConnectionsView.swift` | 三栏导航、统一收件箱、NSTextView 输入、历史、审批、连接与新建流程 |
+| 原生界面 | `native/macos/ContentView.swift`、`ChatView.swift`、`ConnectionsView.swift` | 玻璃对话栏加对话区（可收起为图标栏）、统一收件箱、NSTextView 输入、历史、审批、连接与新建流程 |
 | 界面状态 | `native/macos/AppModel.swift` | 筛选 / 搜索、选中会话、草稿、原生命令与错误展示 |
 | 原生能力 | `native/macos/ProtocolHost.swift`、`DeviceAuthorization.swift` | MainActor 上的 JavaScriptCore、URLSession HTTP / WSS、Keychain、浏览器授权回调 |
 | 协议编排 | `src/native/service.ts`、`platform.ts` | 进程内 RPC、订阅当前会话、合并流式事件、60 秒刷新元数据 |
@@ -432,7 +432,7 @@ App 自己驱动的参数（`--print`、`--input-format`、`--output-format`、`
 - 对话列表面板是透明液态玻璃（`glassEffect(.clear)`），面板内外都是对话区的底色，只靠玻璃边缘和浅阴影分层。搜索框、新建按钮和底部的用量栏浮在列表上，列表从它们下面滚过；顶部有渐隐，滚动的行不会和「全部对话」一行叠在一起。行高约 50 pt，标题 13.5 pt，分组之间留 18 pt。
 - 子 Agent：消息里是一行「子 Agent · 描述 · 状态 ›」，点击在右侧打开子 Agent 面板（`SubagentPane`，和侧边聊天共用位置，开一个会关另一个）。面板顶部是任务名、模型和状态，下面一句概括，再往下是折叠的任务原文、一行一条的工具步骤和结果。运行中每 3 秒刷新。宿主把任务放在 JSON 里（`description`、`prompt`、`model`）时会拆开显示；Kimi 结果开头的 `agent_id:`、`status:`、`[summary]` 等记账行不显示。输入框上方「当前进度」旁有「子 Agent」按钮，显示运行数 / 总数；只有一个时直接打开面板，多个时先弹出列表。
 - 输入框控件放不下时，Agent 和权限只剩图标（`ViewThatFits`），对话区最小 560 pt，检查器先让出宽度，不会再把右侧栏挤出窗口。只剩调度块或空白的回复不渲染，也不占间距。输入框上方有 28 pt 渐隐。
-- 配色：窗口底色就是对话区的白色（`WindowBackdrop`）；玻璃列表四周的边距也铺这层白色（分栏和窗口本身是灰色，透出来会成一条缝）。列表不带额外投影；液态玻璃自带一圈柔和的边缘阴影，所以玻璃右侧留 16 pt，让它在分栏内淡完，分栏边界不会把它切成一条缝。对话区不再单独做成卡片，列表和对话区之间的间隙与对话区同色，不会形成一条缝；列表是带白色微染的液态玻璃（`glassEffect(.regular.tint(...))`）；顶栏胶囊用可交互玻璃；侧边聊天、子 Agent 和检查器是半透明白底叠 `ultraThinMaterial` 的浮层。各面板只靠间隙和 5% 的柔和阴影分层，不画描边和分隔线；面板标题下也没有分隔线。选中的对话行和用户消息气泡带一点主题紫。分栏背景在 macOS 26 上透明，底色由 SwiftUI 绘制。
+- 配色：窗口底色是淡紫到淡蓝的斜向渐变（`WindowBackdrop`，`backdropTop/Middle/Bottom`），左上和右下各有一团模糊的光斑。对话区是一张白纸（`ChatPaper`），左右边缘 64 pt 内渐变到 35% 不透明，与底色连成一片，玻璃列表和对话区之间没有硬边。顶栏下和输入框上方的文字用遮罩淡出，不画白色色带。列表不带额外投影；液态玻璃自带一圈柔和的边缘阴影，所以玻璃右侧留 16 pt，让它在分栏内淡完，分栏边界不会把它切成一条缝。对话区不再单独做成卡片，列表和对话区之间的间隙与对话区同色，不会形成一条缝；列表是带白色微染的液态玻璃（`glassEffect(.regular.tint(...))`）；顶栏胶囊用可交互玻璃；侧边聊天、子 Agent 和检查器是半透明白底叠 `ultraThinMaterial` 的浮层。各面板只靠间隙和 5% 的柔和阴影分层，不画描边和分隔线；面板标题下也没有分隔线。选中的对话行和用户消息气泡带一点主题紫。分栏背景在 macOS 26 上透明，底色由 SwiftUI 绘制。
 - 回复正文（标题、段落、引用、列表）合成一个只读 `NSTextView`（`SelectableProse`），可以跨段落、跨列表项连续拖选，双击选词、三击选段、Shift 点击扩展，选区是一整片 28% 不透明度的蓝色。列表用悬挂缩进，换行后对齐第一行文字。表格和分隔线仍是 SwiftUI 块。属性字符串按内容和明暗模式缓存。
 - 对话区宽度变化（打开或关闭侧边聊天、子 Agent、检查器）时：停在最新消息的读者会被带回底部；选中文字的浮条先隐藏，宽度稳定 0.25 秒后按选区的新位置重新出现，选区没了就不再出现。
 - 选中文字：正文选中色是网页同款蓝色（`DS.textSelection`），不跟紫色主题色。选中后的菜单按 Kimi Code 网页的 `.sab` 菜单做：白底、圆角 10 pt、三层菜单阴影，按钮依次是引用、追问、问其他 Agent 和复制，菜单宽度按按钮实际测量。
@@ -440,3 +440,4 @@ App 自己驱动的参数（`--print`、`--input-format`、`--output-format`、`
 - Codex：对话正被另一个 Codex 窗口写入时，`thread/resume` 返回 `already has an active writer`。现在照常用 `thread/turns/list` 显示历史，状态仍为「已连接」，能力里带 `readOnly`，输入框换成「只能查看」的提示；这个错误不再触发整台主机的退避，其他对话不受影响。
 - Claude Code 和 Qoder 本机：CLI 在设置里关闭，或项目目录已不存在时，对话从本地记录打开为只读，并说明原因。
 - WebSocket：原生层的套接字改用单独的 `URLSession`，不再继承 HTTP 的 `timeoutIntervalForResource = 90`。原来每个 Kimi 和 Codex 套接字都会在打开 90 秒后被系统结束，Kimi 对话每隔约 90 秒显示一次「连接中断，自动重连」。
+- 只保留一种布局：玻璃对话栏加对话区，⌘\ 收起为图标栏。旧的三栏布局（`SidebarView`、`dualColumnMode`、⌥⌘S 和设置页的「双栏模式」开关）已删除；旧偏好 `layout.dualColumn` 不再读取。

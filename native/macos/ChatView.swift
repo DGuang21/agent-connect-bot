@@ -37,7 +37,7 @@ struct ChatDetail: View {
     /// Clears the traffic lights when the chat starts under them (preview open, or only the 56 pt rail beside it).
     private var headerLeading: CGFloat {
         if windowControls { return DS.trafficLightInset }
-        if model.dualColumnMode && model.compactConversationList { return DS.trafficLightInset - DS.Rail.width }
+        if model.compactConversationList { return DS.trafficLightInset - DS.Rail.width }
         return Floating.content
     }
     @State private var followsBottom = true
@@ -238,10 +238,16 @@ struct ChatDetail: View {
                 // transcript oscillates while scrolled to the bottom. New output is followed
                 // explicitly below, at most once per frame.
                 .initialBottomAnchor()
-                .overlay(alignment: .top) {
-                    header(selected)
-                        .background(alignment: .top) { LinearGradient(colors: [Color.workspaceCanvas, Color.workspaceCanvas.opacity(0.85), Color.workspaceCanvas.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: DS.headerHeight + 16).allowsHitTesting(false) }
+                // Text fades out under the floating header and above the composer (a mask, not a
+                // painted band), so the paper's soft edges and the backdrop stay continuous.
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: DS.headerHeight + 12)
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                    }
                 }
+                .overlay(alignment: .top) { header(selected) }
                 .overlay(alignment: .bottom) { if !followsBottom && !model.messages.isEmpty { Button { followsBottom = true; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) } } label: { Image(systemName: "chevron.down").font(.system(size: 14, weight: .semibold)).foregroundStyle(.secondary).frame(width: 38, height: 38).contentShape(Circle()).glassCapsule() }.buttonStyle(.plain).help("回到最新消息").padding(.bottom, 12).transition(.opacity.combined(with: .scale(scale: 0.9))) } }
                 // Opening or closing a side panel rewraps every paragraph and changes the content height;
                 // a reader at the latest message stays there instead of drifting into older text.
@@ -259,9 +265,6 @@ struct ChatDetail: View {
                                                    blocksChanged: trackBlocks, selectionChanged: { followTask?.cancel(); followTask = nil; selectingText = false; followsBottom = true; jumpID = nil; highlightedID = nil; showHistory = false; shownBlocks = Self.blockPage },
                                                    jump: { jump(to: $0, proxy) }, appear: { scheduleFollow(selected.id, proxy) }))
             }
-            // Text fades out into the composer instead of being cut at its edge.
-            LinearGradient(colors: [Color.workspaceCanvas.opacity(0), Color.workspaceCanvas], startPoint: .top, endPoint: .bottom)
-                .frame(height: 28).padding(.top, -28).allowsHitTesting(false)
             if let reason = model.capabilities.readOnly {
                 Label(reason, systemImage: "eye").font(.system(size: 13)).foregroundStyle(DS.textMuted)
                     .padding(.horizontal, 16).frame(height: 40).background(.regularMaterial, in: Capsule()).overlay(Capsule().strokeBorder(DS.hairline))
@@ -270,9 +273,7 @@ struct ChatDetail: View {
                 ComposerView(draftStore: model.draftStore, showHistory: { showHistory = true }, previousQuestion: { navigateQuestion(-1) }, nextQuestion: { navigateQuestion(1) }).environment(model).environment(model.chat)
             }
         }.frame(maxWidth: .infinity)
-            // The transcript is the window's own surface; only the side panels float over it,
-            // so there is no second edge to form a seam beside the glass column.
-            .background(Color.workspaceCanvas)
+            .background(Color.liquidGlass ? AnyView(ChatPaper()) : AnyView(Color.workspaceCanvas))
     }
     private func scheduleFollow(_ key: String, _ proxy: ScrollViewProxy) {
         guard followsBottom, !selectingText, model.sideParent == nil, followTask == nil else { return }

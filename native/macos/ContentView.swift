@@ -9,6 +9,10 @@ extension Color {
     static let workspaceList = workspaceSidebar
     /// The conversation column floats as a Liquid Glass panel on macOS 26 and later.
     static var liquidGlass: Bool { if #available(macOS 26, *) { true } else { false } }
+    /// The window backdrop: a soft violet wash at the top left into a cool blue at the bottom right.
+    static let backdropTop = Color.adaptive(0xEFEDFA, 0x17151F)
+    static let backdropMiddle = Color.adaptive(0xF6F6FB, 0x131318)
+    static let backdropBottom = Color.adaptive(0xEAF1FB, 0x10151D)
     static func agent(_ id: String) -> Color { AppModel.brand(id) == "kimi" ? Color(red: 0.16, green: 0.43, blue: 0.89) : Color.agentAccent }
 }
 @MainActor enum BrandIcons {
@@ -162,36 +166,29 @@ struct QuietIconButton: View {
 struct ContentView: View {
     @Environment(AppModel.self) var model
     @State private var automaticallyCollapsed = false
-    private var layoutPrefix: String { model.dualColumnMode ? "unified-" : "" }
+    private let layoutPrefix = "unified-"
+    /// The icon rail the conversation column collapses to (⌘\\).
     private var sidebar: NativePane {
-        model.dualColumnMode
-            ? NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environment(model)))
-            : NativePane("sidebar", minimum: 176, ideal: 192, maximum: 240, content: AnyView(SidebarView().environment(model)))
+        NativePane("sidebar", minimum: DS.Rail.width, ideal: DS.Rail.width, maximum: DS.Rail.width, content: AnyView(SidebarRail().environment(model)))
     }
-    private var conversationList: NativePane {
-        NativePane("list", minimum: 252, ideal: model.dualColumnMode ? 310 : 290, maximum: 420, content: AnyView(ConversationList().environment(model)))
-    }
-    /// The unified sidebar can still be resized or collapsed to the utility rail.
+    /// The glass conversation column; resizable, or collapsed to the rail.
     private var navigation: NativePane {
         NativePane("navigation", minimum: 235, ideal: 260, maximum: 360, content: AnyView(NavigationColumn().environment(model)))
     }
-    private var leading: [NativePane] {
-        if model.dualColumnMode && !model.compactConversationList { return [navigation] }
-        return [sidebar] + (model.compactConversationList ? [] : [conversationList])
-    }
+    private var leading: [NativePane] { model.compactConversationList ? [sidebar] : [navigation] }
     private var chatPane: NativePane { NativePane("chat", minimum: 380, ideal: 778, content: AnyView(ChatDetail().environment(model).environment(model.chat))) }
     /// One `NativeColumns` for every screen: only the pane list changes, so panes
     /// that stay visible keep their views and nothing is torn down to a blank window.
     private var layout: (id: String, panes: [NativePane]) {
         if model.showingStatistics {
-            return (layoutPrefix + "statistics", [model.dualColumnMode && !model.compactConversationList ? navigation : sidebar, NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environment(model)))])
+            return (layoutPrefix + "statistics", [leading[0], NativePane("statistics", minimum: 700, ideal: 1068, content: AnyView(TokenDashboard(store: model.statistics).environment(model)))])
         }
         if let artifact = model.artifact {
             let preview = NativePane("artifact", minimum: 420, ideal: 650, contentKey: artifact.id.uuidString + "/\(artifact.data?.count ?? -1)/" + (artifact.error ?? "") + artifact.mime, content: AnyView(ArtifactPreviewView(artifact: artifact).id(artifact.id).environment(model)))
             return (model.artifactExpanded ? "artifact-focus" : "artifact", (model.artifactExpanded ? [] : [chatPane]) + [preview])
         }
         if model.showingNewConversation {
-            return (layoutPrefix + "compose", (model.dualColumnMode ? leading : [sidebar]) + [NativePane("compose", minimum: model.dualColumnMode ? 540 : 640, ideal: 1068, content: AnyView(NewConversationView().environment(model)))])
+            return (layoutPrefix + "compose", leading + [NativePane("compose", minimum: 540, ideal: 1068, content: AnyView(NewConversationView().environment(model)))])
         }
         return (layoutPrefix + (model.compactConversationList ? "focused-chat" : "conversations"), leading + [chatPane])
     }
@@ -199,7 +196,7 @@ struct ContentView: View {
         @Bindable var model = model
         let layout = layout
         GeometryReader { window in
-            let narrow = model.dualColumnMode && model.inspectorOpen && model.selected != nil && !model.showingStatistics && !model.showingNewConversation && model.artifact == nil && window.size.width < 1150
+            let narrow = model.inspectorOpen && model.selected != nil && !model.showingStatistics && !model.showingNewConversation && model.artifact == nil && window.size.width < 1150
             NativeColumns(layout: layout.id, panes: layout.panes)
                 .background(WindowBackdrop())
                 .onChange(of: narrow, initial: true) { _, narrow in
@@ -271,57 +268,6 @@ struct ContentView: View {
         } message: { Text(model.pendingConversationAction?.action == "delete" ? (model.pendingConversationAction?.item.provider == "claude" ? "会话记录和附属数据将一起移到 macOS 废纸篓。项目文件不会被删除。" : "这会调用对应 Agent 的删除接口，可能无法恢复。项目文件不会被删除。") : "名称将同步到对应 Agent。") }
         .task { await model.start() }
     }
-}
-struct SidebarView: View {
-    @Environment(AppModel.self) var model
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: "bubble.left.and.bubble.right.fill").font(.system(size: 15)).foregroundStyle(Color.agentAccent)
-                    .frame(width: 28, height: 28).background(Color.agentAccent.opacity(0.085), in: RoundedRectangle(cornerRadius: 8))
-                Text("Agent Connect").font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Button(action: model.newConversation) { Image(systemName: "square.and.pencil").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.agentAccent).frame(width: 29, height: 29).background(Color.agentAccent.opacity(0.085), in: RoundedRectangle(cornerRadius: 9)) }.buttonStyle(.plain).help("新建对话 ⌘N").accessibilityLabel("新建对话 ⌘N")
-            }.padding(.horizontal, 12).padding(.top, 36).padding(.bottom, 14)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    SidebarSearchButton()
-                    nav("全部对话", "bubble.left.and.bubble.right", "all", model.conversations.count)
-                    nav("进行中", "waveform", "running", model.conversations.filter(\.isRunning).count)
-                    if model.compactConversationList {
-                        HStack { ConversationScopeTitle(); Spacer(); ConversationLayoutMenu() }.padding(.horizontal, 10)
-                    }
-                }.padding(.horizontal, 10).padding(.bottom, 16)
-            }.scrollIndicators(.hidden)
-            VStack(spacing: 7) {
-                Divider().opacity(0.55).padding(.bottom, 4)
-                SidebarQuotaView().environment(model)
-                SidebarStatisticsButton(store: model.statistics).environment(model)
-                Button { model.showingTerminal = true } label: {
-                    HStack(spacing: 8) { Image(systemName: "terminal").font(.system(size: 13)); Text("本机终端").font(.system(size: 12, weight: .medium)); Spacer(minLength: 4); Text("⌃`").font(.system(size: 10)).foregroundStyle(.tertiary) }
-                        .foregroundStyle(.secondary).padding(.horizontal, 10).frame(height: 34)
-                }.buttonStyle(QuietButtonStyle()).help("打开本机终端 ⌃`").accessibilityLabel("本机终端")
-                HStack(spacing: 6) {
-                    Circle().fill(model.onlineDevices.isEmpty ? Color.secondary : Color.green.opacity(0.7)).frame(width: 5, height: 5)
-                    Text("\(model.onlineDevices.count) 个 Agent 在线").font(.system(size: 10)).foregroundStyle(Color.secondary.opacity(0.8))
-                    if model.refreshing { ProgressView().controlSize(.mini) }
-                    Spacer()
-                    QuietIconButton(symbol: "rectangle.lefthalf.inset.filled", title: "切换双栏模式 ⌥⌘S") { model.setDualColumnMode(true) }
-                    QuietIconButton(symbol: "gearshape", title: "设置") { model.connectionsPresented = true }
-                }.padding(.leading, 10)
-            }.padding(.horizontal, 12).padding(.bottom, 10)
-        }.background(Color.workspaceSidebar)
-    }
-    private func nav(_ title: String, _ symbol: String, _ key: String, _ count: Int) -> some View {
-        Button { model.browse(key) } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 14)).frame(width: 20).foregroundStyle(model.scope == key ? Color.agentAccent : Color.secondary)
-                Text(title).font(.system(size: 12, weight: !model.showingStatistics && model.scope == key ? .semibold : .regular))
-                Spacer(); CountBadge(count: count)
-            }.padding(.horizontal, 10).frame(height: 34)
-        }.buttonStyle(QuietButtonStyle(selected: !model.showingStatistics && model.scope == key))
-    }
-
 }
 struct WindowChrome: NSViewRepresentable {
     final class ChromeView: NSView {

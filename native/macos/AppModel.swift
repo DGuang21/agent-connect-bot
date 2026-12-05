@@ -193,7 +193,6 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
     struct FilterKey: Equatable { let conversations: [AgentConversation]; let scope: String?; let query: String; let groups: [String: Set<String>]; let devices: [RemoteDevice]; let descriptions: [String: String]; let hostGroups: [String: String] }
     var focusSearch = false
     var compactConversationList = false
-    private(set) var dualColumnMode = UserDefaults.standard.object(forKey: "layout.dualColumn") as? Bool ?? true
     var inspectorOpen = UserDefaults.standard.bool(forKey: "chat.inspector") {
         didSet { UserDefaults.standard.set(inspectorOpen, forKey: "chat.inspector") }
     }
@@ -455,13 +454,6 @@ struct LoginPrompt { let provider: String; let code: String; let url: String }
         if selected?.provider != "qoder-web" { select(nil) }
         artifact = nil; artifactExpanded = false
         browse("provider:qoder-web")
-    }
-    func setDualColumnMode(_ enabled: Bool) {
-        guard dualColumnMode != enabled else { return }
-        dualColumnMode = enabled
-        UserDefaults.standard.set(enabled, forKey: "layout.dualColumn")
-        compactConversationList = false
-        if enabled { scope = "all"; search = "" }
     }
     func newConversation() {
         showingStatistics = false

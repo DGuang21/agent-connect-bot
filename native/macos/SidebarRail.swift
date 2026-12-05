@@ -28,7 +28,7 @@ struct SidebarRail: View {
                 SidebarRailButton(title: "用量", symbol: "chart.xyaxis.line", selected: model.showingStatistics) { model.artifact = nil; model.showingStatistics = true }
                 SidebarRailButton(title: "本机终端 ⌃`", symbol: "terminal", selected: model.showingTerminal) { model.showingTerminal = true }
                 RailGap()
-                SidebarRailButton(title: "展开完整侧栏 ⌥⌘S", symbol: "sidebar.left") { model.setDualColumnMode(false) }
+                SidebarRailButton(title: "显示对话列表 ⌘\\", symbol: "sidebar.left") { model.compactConversationList = false }
                 SidebarRailButton(title: "设置 ⌘,", symbol: "gearshape") { model.connectionsPresented = true }
             }.frame(width: DS.Rail.width).padding(.bottom, 14)
         }.frame(maxWidth: .infinity).background(Color.workspaceSidebar)
@@ -47,7 +47,6 @@ struct NavigationColumn: View {
                 Menu {
                     Button("本机终端", systemImage: "terminal") { model.showingTerminal = true }
                     Button("管理设备", systemImage: "desktopcomputer") { model.settingsTab = "devices"; model.connectionsPresented = true }
-                    Button("展开完整侧栏", systemImage: "sidebar.left") { model.setDualColumnMode(false) }
                 } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("侧栏操作")
                 HeaderIconButton(symbol: "sidebar.left", title: "收起对话列表 ⌘\\") { model.compactConversationList = true }
@@ -94,10 +93,37 @@ struct NavigationColumn: View {
     }
 }
 
-/// The colour behind every pane: the chat's canvas, so every gap between floating panels is the
-/// same white as the chat and no grey shows through the split view.
+/// The colour behind every pane: a diagonal wash with two blurred colour pools. The glass column
+/// refracts it, and the chat fades into it at its edges, so the two never meet at a hard boundary.
 struct WindowBackdrop: View {
-    var body: some View { Color.workspaceCanvas.ignoresSafeArea().allowsHitTesting(false) }
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.backdropTop, .backdropMiddle, .backdropBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+            GeometryReader { area in
+                Circle().fill(Color.agentAccent.opacity(0.14)).frame(width: 520, height: 520).blur(radius: 130).position(x: 120, y: 100)
+                Circle().fill(Color(red: 0.22, green: 0.56, blue: 0.98).opacity(0.10)).frame(width: 640, height: 640).blur(radius: 150)
+                    .position(x: area.size.width - 60, y: area.size.height - 40)
+            }
+        }.ignoresSafeArea().allowsHitTesting(false)
+    }
+}
+
+/// The chat's paper: white in the reading area, fading into the backdrop over its outer edges,
+/// so the glass column beside it sits on one continuous surface instead of against a white slab.
+struct ChatPaper: View {
+    var body: some View {
+        GeometryReader { area in
+            let fade = min(64, area.size.width * 0.08)
+            Color.workspaceCanvas
+                .mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.black.opacity(0.35), .black], startPoint: .leading, endPoint: .trailing).frame(width: fade)
+                        Color.black
+                        LinearGradient(colors: [.black, .black.opacity(0.35)], startPoint: .leading, endPoint: .trailing).frame(width: fade)
+                    }
+                }
+        }.ignoresSafeArea().allowsHitTesting(false)
+    }
 }
 
 /// Floating-panel geometry shared by the glass sidebar, the side chat and the inspector, so every
@@ -144,9 +170,6 @@ extension View {
             // glass edge shadow fades over the canvas instead of being cut into a seam.
             self.glassEffect(.regular.tint(Color.white.opacity(0.18)), in: Floating.shape)
                 .padding(Floating.inset)
-                // The margin around the glass is the chat's own white, so the gap beside the column
-                // is space, not a grey seam (the split view and window behind it are grey).
-                .background(Color.workspaceCanvas.ignoresSafeArea())
         } else {
             self.background(Color.workspaceSidebar)
         }
