@@ -1,4 +1,5 @@
 import desktopStyles from './settings.css';
+import sidebarStyles from './sidebar.css';
 import { registerDesktopSettings } from './settings.jsx';
 import React, { useState } from 'react';
 import { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection';
@@ -127,7 +128,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles;
+    style.textContent = desktopStyles + sidebarStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
 import { SessionSource } from '../dsh-plugin/host.mjs';
 import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
+import { agentSections, deriveNodes, matches, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
 
 const row = {
   id: 'kimi-1',
@@ -653,4 +654,33 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   source.index.devices[0].status = 'offline';
   await assert.rejects(dispatchDraft(ctx, source, input), /离线/);
   assert.equal(callLog.length, 1);
+});
+
+test('Sidebar sections put DSH, then local Agents, then each remote device, newest session first', () => {
+  const remote = (id: string, provider: string, device: string, updatedAt: number, extra = {}) => ({
+    id, title: id, updatedAt, cwd: '/w/' + id, agentAvailable: true,
+    projectionValues: { agentConnectOrigin: { provider, agent: provider, device, id: provider + '@' + device, local: device === '本机' } },
+    ...extra,
+  });
+  const byId: Record<string, any> = {
+    a: remote('a', 'codex', 'm1', 10),
+    b: remote('b', 'kimi', 'Mac.local', 30),
+    c: remote('c', 'codex', 'm1', 50),
+    d: { id: 'd', title: 'native', updatedAt: 20, cwd: '/w/d' },
+    e: remote('e', 'claude', '本机', 5),
+    f: { id: 'f', title: 'sub', updatedAt: 99, origin: 'subagent' },
+    g: { id: 'g', blank: true, updatedAt: 1 },
+  };
+  const list = { ids: Object.keys(byId), byId };
+  const statuses = new Map([['a', { running: true }]]);
+  const nodes = deriveNodes(list, statuses, [], [], undefined);
+  assert.deepEqual(nodes.map((n: any) => n.id).sort(), ['a', 'b', 'c', 'd', 'e']);
+  const groups = agentSections(nodes);
+  assert.deepEqual(groups.map((g: any) => [g.label, g.device]), [['DSH', '本机'], ['claude', '本机'], ['codex', 'm1'], ['kimi', 'Mac']]);
+  assert.deepEqual(groups[2].nodes.map((n: any) => n.id), ['c', 'a']);
+  const running = nodes.filter((n: any) => matches(n, { scope: 'all', status: ['running'], archived: false }, undefined));
+  assert.deepEqual(running.map((n: any) => n.id), ['a']);
+  const day = 86400000, now = Date.parse('2026-12-11T12:00:00');
+  const dated = deriveNodes({ ids: ['x', 'y', 'z'], byId: { x: { id: 'x', updatedAt: now - 3600000 }, y: { id: 'y', updatedAt: now - day }, z: { id: 'z', updatedAt: now - 40 * day } } }, new Map(), [], [], undefined);
+  assert.deepEqual(timeSections(dated, now).map((s: any) => [s.key, s.nodes.map((n: any) => n.id)]), [['today', ['x']], ['yesterday', ['y']], ['older', ['z']]]);
 });

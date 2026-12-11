@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { draftTarget } from './draft-client.mjs';
 import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { brandIcon, shortDevice } from './brand.mjs';
 
@@ -175,6 +176,7 @@ export function AgentChoice({ draft, load }) {
   const selection = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState('');
   const [catalog, setCatalog] = useState();
+  const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
   const root = useRef(null),
     projectSeat = useRef(null);
@@ -191,10 +193,21 @@ export function AgentChoice({ draft, load }) {
       },
     );
     return () => controller.abort();
-  }, [load, menu]);
+  }, [load, menu, revision]);
   const devices = catalog?.devices || [];
   const online = devices.filter((d) => d.online);
   const picked = devices.find((d) => d.id === selection.deviceId);
+  const queued = useSyncExternalStore(draftTarget.subscribe, draftTarget.get);
+  useEffect(() => {
+    if (!queued || !catalog || selection.sending) return;
+    draftTarget.set(null);
+    // The catalog may predate the device coming online; reload it for the label.
+    setRevision((n) => n + 1);
+    if (queued.dsh) return draft.select({});
+    const device = devices.find((d) => d.id === queued.deviceId);
+    const cwd = queued.cwd || device?.projects[0];
+    draft.select(cwd ? { deviceId: queued.deviceId, cwd } : { deviceId: queued.deviceId, cwd: '', manual: true });
+  }, [queued, catalog, devices, draft, selection.sending]);
   const remote = !!selection.deviceId;
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);

@@ -1,4 +1,5 @@
 import { registerSidebar } from './sidebar.jsx';
+import { NATIVE_LIST, registerAgentSidebar } from './agent-sidebar.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
 import React, { useEffect, useState, useRef, useSyncExternalStore } from 'react';
 import {
@@ -749,6 +750,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   void refresh().catch(() => {});
   ctx.on('connection/reset', () => void refresh().catch(() => {}));
   registerSidebar(ctx, extend, rpc);
+  registerAgentSidebar(ctx);
   // Session rows follow cove: an idle row leads with its Agent's mark (DSH keeps
   // its own status dot while a turn runs or waits), and trails the device it runs on.
   ctx.slots.inject('sidebar.session.row.leading', () =>
@@ -815,6 +817,16 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
               run: () => edit({ action: 'mode', mode: value }),
             })),
             { id: 'manage', label: '管理分组…', separatorBefore: true, run: manage },
+            {
+              id: 'list',
+              label: localStorage.getItem(NATIVE_LIST) === '1' ? '改用 Agent Connect 列表' : '改用 DSH 原生列表',
+              separatorBefore: true,
+              run: () => {
+                if (localStorage.getItem(NATIVE_LIST) === '1') localStorage.removeItem(NATIVE_LIST);
+                else localStorage.setItem(NATIVE_LIST, '1');
+                location.reload();
+              },
+            },
           ],
         },
       ],

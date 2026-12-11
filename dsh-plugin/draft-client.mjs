@@ -5,6 +5,21 @@ function currentSession(ctx) {
   return Object.values(ctx.sessions.list.getSnapshot().byId).find((s) => s.retainedBy?.mainView);
 }
 
+// A sidebar Agent section starts a conversation on that Agent: the next
+// new-session hero adopts the queued destination once its catalog is loaded.
+let queued = null;
+const queueListeners = new Set();
+export const draftTarget = {
+  get: () => queued,
+  subscribe(fn) {
+    queueListeners.add(fn);
+    return () => queueListeners.delete(fn);
+  },
+  set(target) {
+    queued = target;
+    for (const fn of queueListeners) fn();
+  },
+};
 export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
   const drafts = new Map();
   function draftOf(id) {
@@ -64,6 +79,17 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
     if (imported(request.workspaceId) && !draft.get().sending) {
       const { preset } = await rpc('targets', { workspace: request.workspaceId }).catch(() => ({}));
       if (preset) draft.select(preset);
+    }
+    const target = draftTarget.get();
+    if (target && !draft.get().sending) {
+      draftTarget.set(null);
+      draft.select(
+        target.dsh
+          ? {}
+          : target.cwd
+            ? { deviceId: target.deviceId, cwd: target.cwd }
+            : { deviceId: target.deviceId, cwd: '', manual: true },
+      );
     }
     draft.group = request.workspaceId?.startsWith('agent-connect-view/agent-connect-group-')
       ? request.workspaceId.slice('agent-connect-view/'.length)

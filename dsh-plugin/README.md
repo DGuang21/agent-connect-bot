@@ -3,12 +3,12 @@
 适用于 Apple Silicon Mac 上的 DeepSeek Harness 桌面版 0.2.2-rc.5。安装到日常使用的桌面配置，在项目根目录运行
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/release/dsh-agent-connect-0.4.23.tgz"
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/release/dsh-agent-connect-0.4.29.tgz"
 ```
 
 重新打开 DeepSeek Harness。展开左侧的设备和项目，选择会话即可用 DSH 的聊天页继续。配对、历史缓存、分页、连接复用和实时回复沿用 Agent Connect 的协议实现。
 
-- 侧栏默认「自定义优先」：先列自定义分组，再按项目列出所有 Agent 的会话。同名的 DSH 工作区和远程项目合成一组，项目按最近活跃排序，没有项目目录的会话归入「其他对话」。会话行空闲时显示 Agent 图标，运行或等待时显示 DSH 的状态点，时间后是设备名。右键侧栏分组或在设置「对话分组」可改为按项目或按设备；会话菜单「移到分组」保存归属。
+- 侧栏的会话区由插件替换（`agent-sidebar.jsx`），外观和行高沿用 DSH 原生列表。默认按 Agent 分区：DSH、本机其他 Agent、各远程设备的 Agent 依次排列，位置固定；分区内按最后更新时间排序，折叠后显示数量和汇总状态，分区上的「+」用该 Agent 和它最近的项目新建对话。顶部「全部对话」可只看某个 Agent，筛选菜单可按进行中、等待处理、有新回复过滤，或改为按时间、按项目分组。筛选菜单和工作区右键「对话分组」里都可以改回 DSH 原生列表；原生列表下自定义分组、项目合并、Agent 图标和设备名照旧生效。
 - 新会话打开 DSH 默认新对话页。右侧的 Agent 选择器列出当前 DSH 和在线 Agent，选中 Agent 时自动带上它最近的项目；旁边的项目选择器只列这个 Agent 的项目，可搜索或粘贴路径。从侧栏的项目分组新建，会自动选中最近在该项目工作的 Agent。选定远程 Agent 后，DSH 自己的工作区、预设、分支、模型和访问模式暂时隐藏；首条消息通过原有 create_task 调度，写入任务记录并打开目标对话。
 - 插件只在你打开会话时才连接对应 Agent，不预先恢复对话，避免 Codex 把未打开的会话刷新为刚更新。
 - 工作区和 GitHub PR 使用 DSH 内置插件「变更请求与工作树」。在 DSH 的插件管理中启用后，从会话标题栏的分支图标打开。Kimi 支持「未提交」视图，Codex 显示相对远程基准的差异。GitHub 登录与评审由 DSH 的 GitHub provider 和本机 gh 处理。本轮文件改动仍可从聊天里的 DSH 变更卡打开。
