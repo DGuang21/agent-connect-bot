@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Input, Menu, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
 import { brandIcon, shortDevice } from './brand.mjs';
 
 const leaf = (path) => path?.split('/').filter(Boolean).at(-1) || path;
@@ -9,14 +9,133 @@ const Mark = ({ provider, size = 16 }) => (
 const menuLabel = (name, detail) => (
   <span className="ac-menu-label">
     <span>{name}</span>
-    {detail && (
-      <span className="ac-item-secondary" title={detail}>
-        {detail}
-      </span>
-    )}
+    {detail && <span className="ac-item-secondary">{detail}</span>}
   </span>
 );
-const choiceId = (deviceId, cwd) => JSON.stringify([deviceId, cwd || '']);
+const tilde = (path) => String(path || '').replace(/^\/Users\/[^/]+(?=\/|$)/, '~');
+const parent = (path) => String(path || '').replace(/\/+$/, '').replace(/\/[^/]*$/, '') || '/';
+const isPath = (text) => /^(\/|~\/)/.test(text.trim());
+const Glyph = ({ d }) => (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+const SEARCH = 'M7 12.5a5.5 5.5 0 1 1 0-11 5.5 5.5 0 0 1 0 11ZM14.5 14.5l-3.6-3.6';
+const CHECK = 'M3 8.5l3.2 3L13 4.5';
+
+// Projects of the chosen Agent, newest first. The query matches project names
+// and paths only; an absolute path offers itself as a project.
+function projectRows(device, query) {
+  const q = query.trim().toLowerCase();
+  const rows = device.projects
+    .filter((cwd) => !q || leaf(cwd).toLowerCase().includes(q) || cwd.toLowerCase().includes(q))
+    .map((cwd) => ({ key: cwd, choice: { cwd }, title: leaf(cwd), detail: tilde(parent(cwd)) }));
+  if (isPath(query)) rows.unshift({ key: 'path', choice: { cwd: query.trim() }, title: '使用 ' + tilde(query.trim()), detail: '输入的路径' });
+  else if (!q) rows.push({ key: 'manual', choice: { cwd: '', manual: true }, title: '其他路径…', quiet: true });
+  return rows;
+}
+
+function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const [place, setPlace] = useState(null);
+  const panel = useRef(null),
+    input = useRef(null);
+  const rows = projectRows(device, query);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const r = anchor.current?.getBoundingClientRect();
+      if (!r) return;
+      const width = Math.min(360, window.innerWidth - 16),
+        left = Math.min(Math.max(8, r.left), window.innerWidth - width - 8);
+      const below = window.innerHeight - r.bottom - 16,
+        above = r.top - 16,
+        down = below >= 280 || below >= above;
+      const maxHeight = Math.max(180, Math.min(420, down ? below : above));
+      setPlace({ left, width, maxHeight, ...(down ? { top: r.bottom + 6 } : { bottom: window.innerHeight - r.top + 6 }) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [anchor]);
+  useEffect(() => {
+    input.current?.focus();
+    const away = (e) => {
+      if (!panel.current?.contains(e.target) && !anchor.current?.contains(e.target)) onClose();
+    };
+    const esc = (e) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      anchor.current?.focus();
+    };
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', esc, true);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('keydown', esc, true);
+    };
+  }, [anchor, onClose]);
+  useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    panel.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
+  const onKeyDown = (e) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const n = rows.length;
+      if (n) setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : n - 1)) % n);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const row = rows[Math.min(active, rows.length - 1)];
+      if (row) onPick(row.choice);
+    }
+  };
+  return (
+    <div ref={panel} className="ac-popover" role="dialog" aria-label="选择项目" style={place || { visibility: 'hidden' }}>
+      <label className="ac-search">
+        <Glyph d={SEARCH} />
+        <input
+          ref={input}
+          value={query}
+          placeholder={'搜索 ' + device.agent + ' 的项目，或粘贴路径'}
+          aria-label="搜索项目"
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+        />
+      </label>
+      <div className="ac-options" role="listbox" aria-label="项目">
+        {rows.map((row, i) => {
+          const picked = !row.choice.manual && !selection.manual && row.choice.cwd === selection.cwd;
+          return (
+            <div
+              key={row.key}
+              className={'ac-opt' + (row.quiet ? ' ac-opt-quiet' : '')}
+              role="option"
+              aria-selected={picked}
+              data-active={i === active ? '' : undefined}
+              onPointerMove={() => i !== active && setActive(i)}
+              onClick={() => onPick(row.choice)}
+            >
+              <span className="ac-opt-text">
+                <span className="ac-opt-title">{row.title}</span>
+                {row.detail && <span className="ac-opt-detail">{row.detail}</span>}
+              </span>
+              {picked && (
+                <span className="ac-opt-check">
+                  <Glyph d={CHECK} />
+                </span>
+              )}
+            </div>
+          );
+        })}
+        {!rows.length && <div className="ac-opt-empty">没有匹配的项目，可以粘贴绝对路径</div>}
+      </div>
+    </div>
+  );
+}
 
 // The hero row's workspace chip, Agent preset, branch and worktree options only
 // apply to DSH itself. While a remote Agent is the destination they are hidden,
@@ -54,10 +173,11 @@ function useHeroRow(root, remote) {
 
 export function AgentChoice({ draft, load }) {
   const selection = useSyncExternalStore(draft.subscribe, draft.get);
-  const [open, setOpen] = useState(false);
+  const [menu, setMenu] = useState('');
   const [catalog, setCatalog] = useState();
   const [error, setError] = useState('');
-  const root = useRef(null);
+  const root = useRef(null),
+    projectSeat = useRef(null);
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).then(
@@ -71,106 +191,89 @@ export function AgentChoice({ draft, load }) {
       },
     );
     return () => controller.abort();
-  }, [load, open]);
+  }, [load, menu]);
   const devices = catalog?.devices || [];
+  const online = devices.filter((d) => d.online);
   const picked = devices.find((d) => d.id === selection.deviceId);
   const remote = !!selection.deviceId;
   useHeroRow(root, remote);
-  const online = devices.filter((d) => d.online);
-  const previous = devices.find((d) => d.id === catalog?.previous?.deviceId && d.online);
-  const choices = new Map([['dsh', {}]]);
-  const items = [
-    { id: 'dsh', label: menuLabel('当前 DSH', '在本机 DSH 中运行'), icon: <Mark provider="deepseek" /> },
+  const close = useCallback(() => setMenu(''), []);
+  // Choosing an Agent also chooses where it last worked; the project seat changes it.
+  function chooseAgent(id) {
+    setMenu('');
+    if (id === 'dsh') return draft.select({});
+    const device = devices.find((d) => d.id === id);
+    if (!device) return;
+    if (device.id === selection.deviceId) return;
+    const cwd = device.projects[0];
+    draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true });
+  }
+  function chooseProject(choice) {
+    setMenu('');
+    draft.select({ deviceId: selection.deviceId, cwd: choice.cwd, ...(choice.manual && { manual: true }) });
+  }
+  const agentItems = [
+    { id: 'dsh', label: menuLabel('当前 DSH', '本机'), icon: <Mark provider="deepseek" /> },
+    ...(online.length ? [{ id: 'sep', type: 'separator' }] : []),
+    ...online.map((d) => ({ id: d.id, label: menuLabel(d.agent, shortDevice(d.device)), icon: <Mark provider={d.provider} /> })),
+    ...(!online.length
+      ? [{ id: 'status', label: error || (catalog ? '暂无在线 Agent' : '正在读取…'), disabled: true }]
+      : []),
   ];
-  if (previous && catalog.previous.cwd) {
-    const id = 'previous';
-    choices.set(id, { deviceId: previous.id, cwd: catalog.previous.cwd });
-    items.push({
-      id,
-      label: menuLabel('上次 · ' + previous.agent, shortDevice(previous.device) + ' / ' + leaf(catalog.previous.cwd)),
-      icon: <Mark provider={previous.provider} />,
-    });
-  }
-  for (const d of online) {
-    items.push({ id: 'sep:' + d.id, type: 'separator' });
-    items.push({ id: 'head:' + d.id, type: 'label', text: d.agent + ' · ' + shortDevice(d.device) });
-    for (const cwd of d.projects.slice(0, 8)) {
-      const id = choiceId(d.id, cwd);
-      choices.set(id, { deviceId: d.id, cwd });
-      items.push({ id, label: menuLabel(leaf(cwd), cwd), icon: <Mark provider={d.provider} /> });
-    }
-    const manual = choiceId(d.id, '');
-    choices.set(manual, { deviceId: d.id, cwd: '', manual: true });
-    items.push({
-      id: manual,
-      label: d.projects.length ? '其他项目路径…' : '输入项目路径…',
-      icon: <Mark provider={d.provider} />,
-    });
-  }
-  if (!online.length)
-    items.push({ id: 'status', label: error || (catalog ? '暂无在线 Agent' : '正在读取…'), disabled: true });
-  function choose(id) {
-    setOpen(false);
-    const choice = choices.get(id);
-    if (!choice) return;
-    if (!choice.deviceId) return draft.select({});
-    draft.select({
-      deviceId: choice.deviceId,
-      cwd: choice.cwd,
-      ...(choice.manual && { manual: true }),
-      ...(id === 'previous' && { previous: true }),
-    });
-  }
-  const selectedId = !remote
-    ? 'dsh'
-    : selection.previous
-      ? 'previous'
-      : choiceId(selection.deviceId, selection.manual ? '' : selection.cwd);
-  const title = remote
-    ? [picked?.agent, picked?.device, selection.cwd].filter(Boolean).join(' · ')
-    : '在本机 DSH 中运行';
   return (
     <div className="ac-toolbar" ref={root}>
       <Menu
         dense
         portal
         align={remote ? 'start' : 'end'}
-        open={open}
-        onClose={() => setOpen(false)}
-        selectedId={selectedId}
+        open={menu === 'agent'}
+        onClose={close}
+        selectedId={selection.deviceId || 'dsh'}
         anchor={
           <button
-            className="ac-seat ac-destination"
+            className="ac-seat"
             type="button"
-            title={title}
-            aria-label="选择执行位置"
+            title={remote && picked ? picked.agent + ' · ' + picked.device : '在本机 DSH 中运行'}
+            aria-label="选择执行 Agent"
             aria-haspopup="menu"
-            aria-expanded={open}
+            aria-expanded={menu === 'agent'}
             disabled={selection.sending}
-            onClick={() => setOpen(!open)}
+            onClick={() => setMenu(menu === 'agent' ? '' : 'agent')}
           >
             <Mark provider={remote ? picked?.provider : 'deepseek'} />
-            <span>
-              {remote ? (
-                <>
-                  <b>{picked ? picked.agent + ' · ' + shortDevice(picked.device) : '已离线的 Agent'}</b>
-                  {selection.cwd && <span className="ac-seat-project"> / {leaf(selection.cwd)}</span>}
-                </>
-              ) : (
-                '当前 DSH'
-              )}
-            </span>
+            <span>{remote ? (picked ? picked.agent + ' · ' + shortDevice(picked.device) : 'Agent 已离线') : '当前 DSH'}</span>
             <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
           </button>
         }
-        items={items}
-        onSelect={choose}
+        items={agentItems}
+        onSelect={chooseAgent}
       />
+      {remote && picked && (
+        <button
+          ref={projectSeat}
+          className="ac-seat"
+          type="button"
+          title={selection.cwd}
+          aria-label="选择项目"
+          aria-haspopup="dialog"
+          aria-expanded={menu === 'project'}
+          disabled={selection.sending}
+          onClick={() => setMenu(menu === 'project' ? '' : 'project')}
+        >
+          <IconFolderCloseRegular size={15} aria-hidden="true" />
+          <span>{selection.manual ? '其他路径' : leaf(selection.cwd) || '选择项目'}</span>
+          <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
+        </button>
+      )}
+      {menu === 'project' && picked && (
+        <ProjectPopover anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
+      )}
       {remote && selection.manual && (
         <Input
           className="ac-manual-path"
           aria-label="目标设备上的项目路径"
-          placeholder="项目绝对路径"
+          placeholder="项目绝对路径，例如 ~/project/app"
+          autoFocus
           value={selection.cwd || ''}
           disabled={selection.sending}
           onChange={(e) => draft.select({ ...selection, cwd: e.target.value })}

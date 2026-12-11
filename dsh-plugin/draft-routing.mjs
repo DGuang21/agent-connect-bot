@@ -21,11 +21,13 @@ export function workspaceTarget(source, workspaceId) {
     : { deviceId: row.deviceId, cwd: '', manual: true };
 }
 
+const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !== '/';
+
 export function draftTargets(source, previousId) {
   const devices = source.index.devices
     .filter((d) => d.access === 'ready')
     .map((d) => {
-      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && r.cwd?.startsWith('/'));
+      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd));
       rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       return {
         id: d.id,
