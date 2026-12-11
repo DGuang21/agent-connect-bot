@@ -82,7 +82,9 @@ const pushSide = leadingThrottle(() => {
 }, 90, Date.now, { last: 0 });
 const chatThrottle: ThrottleState = { last: 0 }, pushChat = leadingThrottle(publishChat, 40, Date.now, chatThrottle);
 let cacheTimer: ReturnType<typeof setTimeout> | undefined, pendingSummary: HubSnapshot | undefined, summarySavedAt = 0, refreshTimer: ReturnType<typeof setInterval>;
-let warming = false, warmingEnabled = false, recentTimer: ReturnType<typeof setTimeout>;
+// Inside DSH the host opens conversations on demand. Warming would resume Codex
+// threads nobody opened, and Codex then reports them as just updated.
+let warming = false, warmingEnabled = false, hostedByDSH = false, recentTimer: ReturnType<typeof setTimeout>;
 let selectedCache: { key: string; value: CachedConversation } | undefined;
 const chatProjection = new NativeChatProjection();
 const cacheWrites = new Map<string, ReturnType<typeof setTimeout>>();
@@ -159,7 +161,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
   }
 });
 async function warmRecent() {
-  if (warming || !warmingEnabled) return;
+  if (warming || !warmingEnabled || hostedByDSH) return;
   warming = true;
   try {
     const keys = warmConversationKeys(hub.snapshot(), preferences.recentConversations || [], chatKey);
@@ -617,6 +619,7 @@ async function command(method: string, p: any) {
         if (!p.dshPlugin) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
+      hostedByDSH = p.dshPlugin === true;
       void native('conversationCacheTouch', { keys: [] }).catch(() => {});
       void hub.refresh();
       clearInterval(refreshTimer);

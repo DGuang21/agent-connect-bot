@@ -367,3 +367,111 @@
     font-size: 12px;
   }
 }
+
+/* Sidebar session rows: Agent mark in the leading cell, device tag after the time. */
+.ac-row-agent {
+  display: block;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  flex: none;
+  pointer-events: none;
+}
+.ac-row-device {
+  flex: none;
+  max-width: 44px;
+  margin-left: 4px;
+  padding: 0 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 999px;
+  background: var(--dsw-alias-fill-l1);
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Sidebar list, after cove: sessions sit under their project behind a guide
+   rail aligned with the project's folder icon, the open session reads as a
+   raised card, and projects are spaced apart. DSH's own class names keep a
+   stable suffix (e.g. "_sessionRow"); only the presentation changes. */
+[data-sidebar-list-area] [class*='_groupSection'] + [class*='_groupSection'] {
+  margin-top: 6px;
+}
+[data-sidebar-list-area] [class*='_groupSection'] [class*='_projectRow'] [class*='_title'] {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+[data-sidebar-list-area] [class*='_groupSection'] [class*='_sessionRow'] {
+  --dsh-workspace-indent: 12px;
+  height: 30px;
+  background-image: linear-gradient(var(--dsw-alias-border-l2), var(--dsw-alias-border-l2));
+  background-repeat: no-repeat;
+  background-size: 1px 100%;
+  background-position: 16px 0;
+}
+[data-sidebar-list-area] [class*='_groupSection'] [class*='_sessionRow'] [class*='_title'] {
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+}
+[data-sidebar-list-area] [class*='_sessionRow'][class*='_selected'] {
+  background-color: var(--dsw-alias-bg-layer-1);
+  box-shadow:
+    0 0 0 0.5px var(--dsw-alias-border-l2),
+    0 1px 2px rgba(0, 0, 0, 0.06);
+}
+[data-sidebar-list-area] [class*='_groupSection'] [class*='_sessionRow'][class*='_selected'] {
+  background-image: none;
+}
+[data-sidebar-list-area] [class*='_sessionRow'][class*='_selected'] [class*='_title'] {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+.ac-line-mark {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+}
+
+/* New-session hero: a remote destination replaces DSH's own workspace, preset,
+   branch and worktree controls with the single destination seat. */
+[data-ac-remote] > :not([data-ac-path]),
+[data-ac-remote] [data-ac-path] > :not([data-ac-path]):not(.ac-toolbar) {
+  display: none !important;
+}
+[data-ac-remote] [data-ac-path] {
+  margin-left: 0 !important;
+  flex: 1 1 auto;
+}
+[data-ac-remote] .ac-toolbar {
+  justify-content: flex-start;
+}
+.ac-seat-mark {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+.ac-seat.ac-destination {
+  max-width: min(52vw, 380px);
+  gap: 6px;
+}
+.ac-destination b {
+  font-weight: 500;
+}
+.ac-seat-project {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 400;
+}
+/* DSH's model and access mode do not reach a remote Agent; the Agent keeps its own. */
+[data-ac-remote-hero] [aria-label^='选择模型'],
+[data-ac-remote-hero] [aria-label^='Select model'],
+[data-ac-remote-hero] [aria-label^='访问模式'],
+[data-ac-remote-hero] [aria-label^='Access mode'] {
+  display: none !important;
+}

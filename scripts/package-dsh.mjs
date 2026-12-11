@@ -66,7 +66,7 @@ const clientBundle = await build({
   platform: 'browser',
   format: 'cjs',
   target: 'es2022',
-  loader: { '.css': 'text' },
+  loader: { '.css': 'text', '.png': 'dataurl' },
   external: ['react', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-model-selection'],
   write: false,
 });

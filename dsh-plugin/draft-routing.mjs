@@ -1,5 +1,25 @@
 import { agentNames } from './groups.mjs';
 import { sessionId } from './history.mjs';
+import { projectFeed } from './workspaces.mjs';
+
+// A sidebar group stands for the Agent that last worked in it, so picking the
+// group (or its New Session button) also picks that Agent and project.
+export function workspaceTarget(source, workspaceId) {
+  if (typeof workspaceId !== 'string' || !workspaceId.startsWith('agent-connect-')) return;
+  const view = projectFeed(source, source.nativeProjects).find((w) => w.workspaceId === workspaceId);
+  const online = new Set(
+    source.index.devices.filter((d) => d.access === 'ready' && d.status === 'online').map((d) => d.id),
+  );
+  const rows = (view?.sessionIds || [])
+    .map((id) => source.rows.get(id)?.row)
+    .filter((row) => row && online.has(row.deviceId))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const row = rows.find((r) => r.cwd?.startsWith('/') && r.cwd !== '/') || rows[0];
+  if (!row) return;
+  return row.cwd?.startsWith('/') && row.cwd !== '/'
+    ? { deviceId: row.deviceId, cwd: row.cwd }
+    : { deviceId: row.deviceId, cwd: '', manual: true };
+}
 
 export function draftTargets(source, previousId) {
   const devices = source.index.devices
@@ -9,6 +29,7 @@ export function draftTargets(source, previousId) {
       rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
       return {
         id: d.id,
+        provider: d.provider,
         agent: agentNames[d.provider] || d.provider,
         device: d.remoteId === 'localhost' ? '本机' : d.name,
         label:

@@ -53,6 +53,7 @@ export class SessionSource {
   groupListeners = new Set();
   index = empty();
   localIds = new Set();
+  localUpdated = new Map();
   nativeProjects = [];
   invalidateGroups() {
     for (const change of this.groupListeners) change();
@@ -384,12 +385,15 @@ export function apply(ctx) {
   ctx.effect(() => () => source.preferences.close());
   registerPreferences(ctx, source);
   ctx.on('api-session/added', (s) => {
-    if (!s.sessionId.startsWith(prefix) && !source.localIds.has(s.sessionId)) {
-      source.localIds.add(s.sessionId);
-      source.invalidateGroups();
-    }
+    if (s.sessionId.startsWith(prefix)) return;
+    const known = source.localIds.has(s.sessionId),
+      moved = source.localUpdated.get(s.sessionId) !== s.updatedAt;
+    source.localIds.add(s.sessionId);
+    source.localUpdated.set(s.sessionId, s.updatedAt);
+    if (!known || moved) source.invalidateGroups();
   });
   ctx.on('api-session/removed', (id) => {
+    source.localUpdated.delete(id);
     if (source.localIds.delete(id)) source.invalidateGroups();
   });
   registerCommands(ctx, source);
@@ -409,6 +413,7 @@ export function apply(ctx) {
       void source.start().catch((err) => ctx.logger.warn('Agent Connect: ' + err.message));
       const local = await original(request, signal);
       source.localIds = new Set(local.items.map((s) => s.sessionId));
+      source.localUpdated = new Map(local.items.map((s) => [s.sessionId, s.updatedAt]));
       source.invalidateGroups();
       return {
         items: [...local.items, ...Array.from(source.rows.values(), (v) => v.summary)].sort(

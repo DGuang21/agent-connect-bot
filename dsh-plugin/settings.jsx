@@ -1,4 +1,5 @@
 import { registerSidebar } from './sidebar.jsx';
+import { brandIcon, shortDevice } from './brand.mjs';
 import React, { useEffect, useState, useRef, useSyncExternalStore } from 'react';
 import {
   Button,
@@ -31,8 +32,8 @@ const names = {
 };
 const modes = [
   { value: 'groups', label: '自定义优先' },
-  { value: 'devices', label: '按设备' },
   { value: 'projects', label: '按项目' },
+  { value: 'devices', label: '按设备' },
 ];
 const btn = { variant: 'outline', size: 'sm' };
 async function rpc(name, input = {}, signal) {
@@ -130,12 +131,12 @@ function Group({ title, action, children, list = false }) {
     </section>
   );
 }
-function Line({ icon: Icon, title, detail, children }) {
+function Line({ icon: Icon, image, title, detail, children }) {
   return (
     <div className="ac-line">
-      {Icon && (
+      {(image || Icon) && (
         <span className="ac-line-icon" aria-hidden="true">
-          <Icon size={16} />
+          {image ? <img className="ac-line-mark" src={image} alt="" /> : <Icon size={16} />}
         </span>
       )}
       <div className="ac-main">
@@ -398,6 +399,7 @@ function Connections() {
         <Line
           key={d.provider + '-' + d.name + '-' + i}
           icon={d.local ? IconAgentPresetOutlineRegular : IconGlobeOutlineRegular}
+          image={brandIcon(d.provider)}
           title={d.name}
           detail={(names[d.provider] || d.provider) + ' · ' + (d.local ? '本机' : '远程')}
         >
@@ -512,7 +514,7 @@ function Connections() {
             {['kimi', 'codex', 'qoder-web'].map((id) => {
               const connected = data.accounts.find((a) => a.id === id)?.connected;
               return (
-                <Line key={id} title={names[id]}>
+                <Line key={id} image={brandIcon(id)} title={names[id]}>
                   <Indicator tone={connected ? 'on' : ''}>{connected ? '已连接' : '待登录'}</Indicator>
                   <Button
                     {...btn}
@@ -747,24 +749,35 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   void refresh().catch(() => {});
   ctx.on('connection/reset', () => void refresh().catch(() => {}));
   registerSidebar(ctx, extend, rpc);
-  ctx.slots.inject('sidebar.session.row.trailing', () => {
-    return ctx.slots.register(
+  // Session rows follow cove: an idle row leads with its Agent's mark (DSH keeps
+  // its own status dot while a turn runs or waits), and trails the device it runs on.
+  ctx.slots.inject('sidebar.session.row.leading', () =>
+    ctx.slots.register(
+      { name: 'sidebar.session.row.leading', id: 'agent-connect-agent', order: 5 },
+      ({ sessionId, useSessions }) => {
+        const origin = useSessions((s) => s.byId[sessionId]?.projectionValues?.agentConnectOrigin);
+        const icon = origin && brandIcon(origin.provider || origin.agent);
+        if (!icon) return null;
+        return <img className="ac-row-agent" src={icon} alt="" aria-hidden="true" draggable={false} />;
+      },
+    ),
+  );
+  ctx.slots.inject('sidebar.session.row.trailing', () =>
+    ctx.slots.register(
       { name: 'sidebar.session.row.trailing', id: 'agent-connect-origin', order: 5 },
       ({ sessionId, useSessions }) => {
         const origin = useSessions((s) => s.byId[sessionId]?.projectionValues?.agentConnectOrigin);
-        if (!origin || origin.local) return null;
+        const mode = useGroups(state)?.mode;
+        if (!origin || origin.local || mode === 'devices') return null;
+        const device = shortDevice(origin.device);
         return (
-          <span
-            role="img"
-            aria-label={'远程 · ' + origin.agent + ' · ' + origin.device}
-            style={{ display: 'inline-flex', color: 'var(--dsw-alias-label-tertiary)' }}
-          >
-            <IconGlobeOutlineRegular size={12} />
+          <span className="ac-row-device" title={'远程 · ' + origin.agent + ' · ' + origin.device}>
+            {device}
           </span>
         );
       },
-    );
-  });
+    ),
+  );
   ctx.slots.inject('sidebar.session.row.hover', () =>
     ctx.slots.register(
       { name: 'sidebar.session.row.hover', id: 'agent-connect-source' },

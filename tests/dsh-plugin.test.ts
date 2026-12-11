@@ -384,7 +384,19 @@ test('sidebar groups precede devices and never change the actual workspace catal
     groups.flatMap((g: { sessionIds: string[] }) => g.sessionIds).sort(),
     Object.keys(rows).sort(),
   );
-  assert.equal(projectSidebar(projects, rows, { ...prefs, mode: 'projects' }), projects);
+  assert.equal(groups.at(-1).title, '其他对话');
+  Object.assign(rows[remote], { cwd: '/Users/me/code/Repo', updatedAt: 5 });
+  Object.assign(rows[remote2], { cwd: '/srv/other', updatedAt: 9 });
+  const byProject = projectSidebar(projects, rows, { ...prefs, mode: 'projects' });
+  assert.deepEqual(
+    byProject.map((g: { title: string; sessionIds: string[] }) => [g.title, g.sessionIds]),
+    [
+      ['other', [remote2]],
+      ['repo', [local, remote]],
+    ],
+  );
+  assert.equal(byProject[1].workspaceId, 'real');
+  assert.equal(byProject[0].path, '/srv/other');
   const devices = projectSidebar(projects, rows, { ...prefs, mode: 'devices' });
   assert.deepEqual(
     devices.map((g: { title: string }) => g.title).sort(),
@@ -513,7 +525,10 @@ test('the native blank keeps its DSH send path until an explicit first-message d
     calls.push(route);
     if (route === 'projects')
       return { projects: [{ workspaceId: 'native-project', path: '/local', sessionIds: ['draft'] }] };
-    if (route === 'targets') return {};
+    if (route === 'targets')
+      return body?.workspace === 'agent-connect-view/project/app'
+        ? { preset: { deviceId: 'kimi', cwd: '/device/app' } }
+        : {};
     submitted.push(body);
     if (!attempted) {
       attempted = true;
@@ -542,7 +557,7 @@ test('the native blank keeps its DSH send path until an explicit first-message d
       accepted++;
     });
   await send();
-  assert.deepEqual(calls, ['projects', 'targets', 'native-send']);
+  assert.deepEqual(calls, ['projects', 'targets', 'targets', 'native-send']);
   draft.select({ deviceId: 'kimi', cwd: '/device/project' });
   assert.equal(submitted.length, 0);
   await assert.rejects(send(), /offline/);
@@ -556,6 +571,33 @@ test('the native blank keeps its DSH send path until an explicit first-message d
   assert.equal(accepted, 1);
   assert.deepEqual(calls.slice(-3), ['dispatch', 'release-proof', 'agent-connect-target']);
   assert.deepEqual(draft.get(), {});
+  // Picking a project group (or its New Session button) picks the Agent that last worked there.
+  state.byId.draft.blank = true;
+  await context.sessions.create({ workspaceId: 'agent-connect-view/project/app' });
+  assert.deepEqual(draft.get(), { deviceId: 'kimi', cwd: '/device/app' });
+});
+
+test('a remote project group resolves to the online Agent that last worked in it', async () => {
+  const { workspaceTarget } = await import('../dsh-plugin/draft-routing.mjs');
+  const entry = (id: string, deviceId: string, cwd: string, updatedAt: string) => [
+    sessionId(id),
+    {
+      row: { id, deviceId, cwd, updatedAt },
+      summary: { updatedAt: Date.parse(updatedAt), projections: { values: { agentConnectOrigin: { deviceId, device: deviceId, agent: 'Kimi Code' } } } },
+    },
+  ];
+  const source: any = {
+    localIds: new Set(),
+    nativeProjects: [],
+    preferences: { state: { mode: 'projects', groups: [] } },
+    index: { devices: [{ id: 'm1', access: 'ready', status: 'online' }, { id: 'old', access: 'ready', status: 'offline' }] },
+    rows: new Map([
+      entry('a', 'm1', '/w/app', '2026-12-10T00:00:00Z'),
+      entry('b', 'old', '/x/app', '2026-12-11T00:00:00Z'),
+    ] as any),
+  };
+  assert.deepEqual(workspaceTarget(source, 'agent-connect-view/project/app'), { deviceId: 'm1', cwd: '/w/app' });
+  assert.equal(workspaceTarget(source, 'native-workspace'), undefined);
 });
 
 test('the draft dispatcher sends through the existing scheduler only for the selected paired and online device', async () => {

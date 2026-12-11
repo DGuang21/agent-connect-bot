@@ -1,13 +1,20 @@
 const localDSH = { local: true, agent: 'DSH', device: '本机', deviceId: 'localhost' };
 const bonjourName = /^([^./]+)\.local\.?$/i;
+const leaf = (path) => path.replace(/\/+$/, '').split('/').pop() || path;
+const projectKey = (path) => leaf(path).toLowerCase();
+const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !== '/';
+
+// Every mode is a presentation of the same sessions; the actual DSH workspace
+// catalog is never edited. Projects follow cove's layout: one row per project
+// with every Agent's sessions in it, the most recently active project first.
 export function projectSidebar(workspaces, byId, prefs) {
-  if (!prefs || prefs.mode === 'projects') return workspaces;
+  if (!prefs) return workspaces;
   const taken = new Set(),
     devices = new Map();
-  const heading = (id, title, members, created = '1970-01-01T00:00:00.000Z') => ({
+  const heading = (id, title, members, created = '1970-01-01T00:00:00.000Z', path) => ({
     workspaceId: 'agent-connect-view/' + id,
     title,
-    path: '/' + encodeURIComponent(id),
+    path: path || '/' + encodeURIComponent(id),
     sessionIds: members,
     createdAt: created,
     updatedAt: created,
@@ -20,6 +27,51 @@ export function projectSidebar(workspaces, byId, prefs) {
           return heading(g.id, g.name, ids, g.created);
         })
       : [];
+  if (prefs.mode !== 'devices') {
+    const time = (id) => byId[id]?.updatedAt || 0;
+    const buckets = new Map(),
+      chats = [];
+    for (const [id, s] of Object.entries(byId)) {
+      if (taken.has(id) || s.parentSessionId || !s.projectionValues?.agentConnectOrigin) continue;
+      if (!located(s.cwd)) {
+        chats.push(id);
+        continue;
+      }
+      const key = projectKey(s.cwd);
+      let bucket = buckets.get(key);
+      if (!bucket) buckets.set(key, (bucket = { ids: [], path: s.cwd, updated: -1 }));
+      bucket.ids.push(id);
+      if (time(id) > bucket.updated) {
+        bucket.updated = time(id);
+        bucket.path = s.cwd;
+      }
+    }
+    const projects = [];
+    for (const w of workspaces) {
+      if (w.workspaceId.startsWith('agent-connect-')) continue;
+      const own = w.sessionIds.filter((id) => !taken.has(id));
+      const key = located(w.path) ? projectKey(w.path) : undefined;
+      const bucket = key === undefined ? undefined : buckets.get(key);
+      if (bucket) buckets.delete(key);
+      const sessionIds = bucket ? [...new Set([...own, ...bucket.ids])] : own;
+      projects.push({
+        view: sessionIds.length === w.sessionIds.length && !bucket ? w : { ...w, sessionIds },
+        // Workspace metadata changes on its own; only session activity orders projects.
+        updated: Math.max(bucket?.updated ?? -1, ...own.map(time)),
+      });
+    }
+    for (const [key, bucket] of buckets)
+      projects.push({
+        view: heading('project/' + encodeURIComponent(key), leaf(bucket.path), bucket.ids, undefined, bucket.path),
+        updated: bucket.updated,
+      });
+    projects.sort((a, b) => b.updated - a.updated);
+    return [
+      ...groups,
+      ...projects.map((p) => p.view),
+      ...(chats.length ? [heading('chats', '其他对话', chats)] : []),
+    ];
+  }
   for (const [id, s] of Object.entries(byId)) {
     if (taken.has(id) || s.parentSessionId) continue;
     const o = s.projectionValues?.agentConnectOrigin || (id.startsWith('agent-connect-') ? null : localDSH);
@@ -37,7 +89,6 @@ export function projectSidebar(workspaces, byId, prefs) {
     if (counts.get(g.title) > 1 && g.workspaceId !== 'agent-connect-view/device/localhost')
       g.title += ' · ' + (byId[g.sessionIds[0]]?.projectionValues?.agentConnectOrigin?.agent || 'DSH');
   return [
-    ...groups,
     ...[...devices.values()].sort(
       (a, b) =>
         Number(b.title === '本机') - Number(a.title === '本机') ||

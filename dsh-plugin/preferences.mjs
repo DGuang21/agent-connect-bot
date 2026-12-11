@@ -1,4 +1,4 @@
-import { draftTargets, dispatchDraft } from './draft-routing.mjs';
+import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
 // here; a renderer cannot forward arbitrary worker commands.
 // Qoder is reached through its web service only; the local Qoder CLI is not offered.
@@ -26,7 +26,7 @@ export function registerPreferences(ctx, source) {
               await source.start();
               value =
                 route === 'targets'
-                  ? draftTargets(source, input.previous)
+                  ? { ...draftTargets(source, input.previous), preset: workspaceTarget(source, input.workspace) }
                   : await dispatchDraft(ctx, source, input);
             } else if (route === 'groups') {
               await source.preferences.ready;

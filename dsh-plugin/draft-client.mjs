@@ -61,6 +61,10 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
       if (!draft.get().sending) draft.select({});
       draft.previous = imported(previous.id) ? previous.id : undefined;
     }
+    if (imported(request.workspaceId) && !draft.get().sending) {
+      const { preset } = await rpc('targets', { workspace: request.workspaceId }).catch(() => ({}));
+      if (preset) draft.select(preset);
+    }
     draft.group = request.workspaceId?.startsWith('agent-connect-view/agent-connect-group-')
       ? request.workspaceId.slice('agent-connect-view/'.length)
       : undefined;

@@ -16,6 +16,7 @@ export function originOf(row, device) {
     local,
     device: local ? '本机' : device.name || row.provider,
     deviceId: local ? 'localhost' : row.deviceId,
+    provider: row.provider,
     agent: agentNames[row.provider] || row.provider,
   };
 }
