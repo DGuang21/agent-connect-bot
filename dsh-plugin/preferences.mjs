@@ -1,0 +1,95 @@
+import { draftTargets, dispatchDraft } from './draft-routing.mjs';
+// Authenticated owner-only raw endpoints. All device RPC arguments are selected
+// here; a renderer cannot forward arbitrary worker commands.
+// Qoder is reached through its web service only; the local Qoder CLI is not offered.
+const LOCAL_ONLY = new Set(['qoder']);
+export function registerPreferences(ctx, source) {
+  for (const route of ['projects', 'targets', 'dispatch', 'groups', 'connections', 'quota', 'usage'])
+    ctx.effect(() =>
+      ctx.connection.fetch.register({
+        path: '/api/agent-connect/' + route,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        async fetch(request) {
+          try {
+            const input = await request.json();
+            let value;
+            if (route === 'projects') {
+              value = {
+                projects: source.nativeProjects.map(({ workspaceId, path, sessionIds }) => ({
+                  workspaceId,
+                  path,
+                  sessionIds,
+                })),
+              };
+            } else if (route === 'targets' || route === 'dispatch') {
+              await source.start();
+              value =
+                route === 'targets'
+                  ? draftTargets(source, input.previous)
+                  : await dispatchDraft(ctx, source, input);
+            } else if (route === 'groups') {
+              await source.preferences.ready;
+              if (
+                (input.action === 'assign' || input.sessionId) &&
+                !source.rows.has(input.sessionId) &&
+                !source.localIds.has(input.sessionId)
+              )
+                throw Error('找不到该会话');
+              value = input.action ? await source.preferences.edit(input) : source.preferences.state;
+              if (input.action) source.invalidateGroups();
+            } else {
+              await source.start();
+              if (route === 'connections') {
+                const { action, provider, code } = input;
+                if (action === 'login' && ['kimi', 'codex', 'qoder-web'].includes(provider)) {
+                  source.login = null;
+                  await source.call('login', { provider });
+                } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096)
+                  await source.call('pair', { code: code.trim() });
+                else if (action === 'remote' && typeof code === 'string' && code.trim() && code.length < 8192)
+                  await source.call('dshRemoteSave', { url: code.trim() });
+                else if (
+                  action === 'local' &&
+                  ['codex-local', 'claude'].includes(provider) &&
+                  typeof input.enabled === 'boolean'
+                )
+                  await source.call('localAgent', { id: provider, enabled: input.enabled });
+                else if (['verify', 'desktopLogin', 'refresh', 'cancelLogin'].includes(action)) {
+                  await source.call(action);
+                  if (action === 'cancelLogin') source.login = null;
+                } else if (action) throw Error('连接参数无效');
+                const { accounts, devices } = source.index;
+                value = {
+                  accounts,
+                  devices: devices.map(({ name, status, access, provider, remoteId }) => ({
+                    name,
+                    status,
+                    access,
+                    provider,
+                    local: remoteId === 'localhost',
+                  })),
+                  login: source.login,
+                  local: Object.fromEntries(
+                    Object.entries(source.localAgents || {}).filter(([id]) => !LOCAL_ONLY.has(id)),
+                  ),
+                };
+              } else if (route === 'quota')
+                value = await source.call('quotas', { refresh: input.refresh === true });
+              else if (route === 'usage')
+                value = await source.call('tokenStats', {
+                  period: input.period,
+                  refresh: input.refresh === true,
+                });
+            }
+            return Response.json({ ok: true, value }, { headers: { 'cache-control': 'no-store' } });
+          } catch (e) {
+            return Response.json(
+              { ok: false, error: { message: e.message } },
+              { headers: { 'cache-control': 'no-store' } },
+            );
+          }
+        },
+      }),
+    );
+}

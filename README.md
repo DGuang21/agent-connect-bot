@@ -4,6 +4,10 @@
 
 本机已安装：`~/Applications/Agent Connect.app`，版本 0.4.0。最低 macOS 14，当前构建为 Apple Silicon 开发签名包，未做 Developer ID 公证。
 
+## DSH 插件
+
+在 DSH 原生工作区浏览设备会话、配对和继续对话。见 [插件安装说明](dsh-plugin/README.md)。
+
 ## 手机扫码与服务器中转
 
 手机 App（Expo，iOS 为 SwiftUI / UIKit 原生控件，Android 为 Jetpack Compose）是 Mac 的从端：在 Mac「设置 → 设备 → 手机访问」启用中转并生成二维码，手机扫码后即可浏览已接入的 Agent 与对话，发送消息、附件和模型等选项，处理审批，新建与管理对话。所有流量只经 `https://agent-connect-api.lixapi.cn` 中转（部署在 `txgz` 的 Docker 容器），客户端不提供自定义地址。中转、部署与验证见 [relay.md](docs/relay.md)，手机端结构见 [mobile-refinement.md](docs/mobile-refinement.md)。

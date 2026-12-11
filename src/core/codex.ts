@@ -588,9 +588,11 @@ export class CodexClient {
     if (instruction?.trim()) throw new Error('Codex 不支持自定义压缩说明');
     return this.optional(device, 'thread/compact/start', { threadId: session });
   }
-  async workspaceDiff(device: string, cwd: string) {
+  async workspaceDiff(device: string, cwd: string, session?: string, forge = false) {
     const result: any = await this.optional(device, 'gitDiffToRemote', { cwd }, 30000);
-    return { sha: String(result?.sha || ''), diff: typeof result?.diff === 'string' ? result.diff : '' };
+    const thread = forge && session ? await (await this.stream(device)).rpc('thread/read', { threadId: session, includeTurns: false }).catch(() => undefined) : undefined;
+    const git = thread?.thread?.gitInfo;
+    return { ...(forge && { branch: git?.branch, remote: git?.originUrl, commit: git?.sha }), sha: String(result?.sha || ''), diff: typeof result?.diff === 'string' ? result.diff : '' };
   }
   async goal(device: string, session: string, objective?: string) { return (await this.stream(device)).rpc(objective ? 'thread/goal/set' : 'thread/goal/get', { threadId: session, ...(objective ? { objective } : {}) }); }
   async abort(device: string, threadId: string) { const turnId = this.activeTurns.get(threadId); if (!turnId) throw new Error('没有正在运行的任务，请刷新状态'); return (await this.stream(device)).rpc('turn/interrupt', { threadId, turnId }); }

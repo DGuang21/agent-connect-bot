@@ -1,0 +1,137 @@
+import { nativeDraftProject } from './sidebar-projection.mjs';
+
+const imported = (id) => id?.startsWith('agent-connect-');
+function currentSession(ctx) {
+  return Object.values(ctx.sessions.list.getSnapshot().byId).find((s) => s.retainedBy?.mainView);
+}
+
+export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
+  const drafts = new Map();
+  function draftOf(id) {
+    let draft = drafts.get(id);
+    if (draft) return draft;
+    let value = {};
+    const listeners = new Set();
+    draft = {
+      get: () => value,
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      select(next) {
+        value = next;
+        for (const fn of listeners) fn();
+      },
+    };
+    drafts.set(id, draft);
+    return draft;
+  }
+
+  // A device or sidebar group is a projection. Only a real DSH workspace can
+  // supply the native blank Session that owns the hero, editor and local draft.
+  extend(ctx, ctx.sessions, 'create', (original) => async (request) => {
+    const previous = currentSession(ctx);
+    let input = request;
+    if (imported(request.workspaceId)) {
+      const { projects } = await rpc('projects');
+      const project =
+        nativeDraftProject(projects, previous?.id) || (await ctx.workspaces.initializeDefault());
+      if (!project) throw Error('请先在 DSH 添加工作区');
+      const state = ctx.sessions.list.getSnapshot();
+      const archived = ctx.workspaces.list.getSnapshot().archivedSessionIds;
+      const blank = project.sessionIds.find((id) => {
+        const s = state.byId[id];
+        const preset = s?.projectionValues?.agentPreset;
+        return (
+          s?.blank &&
+          s.cwd === project.path &&
+          !archived.includes(id) &&
+          (!request.agentPreset || !preset || preset === request.agentPreset)
+        );
+      });
+      input = {
+        workspaceId: project.workspaceId,
+        ...(blank && { sessionId: blank }),
+        ...(request.agentPreset && { agentPreset: request.agentPreset }),
+      };
+    }
+    const id = await original(input);
+    const draft = draftOf(id);
+    if (previous?.id && previous.id !== id) {
+      if (!draft.get().sending) draft.select({});
+      draft.previous = imported(previous.id) ? previous.id : undefined;
+    }
+    draft.group = request.workspaceId?.startsWith('agent-connect-view/agent-connect-group-')
+      ? request.workspaceId.slice('agent-connect-view/'.length)
+      : undefined;
+    return id;
+  });
+
+  ctx.slots.inject('conversation.hero.options', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.hero.options',
+        id: 'agent-connect.target',
+        order: 10,
+        inject: (id) => {
+          const draft = draftOf(id);
+          draft.cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
+          return { draft, load: (signal) => rpc('targets', { previous: draft.previous }, signal) };
+        },
+      },
+      AgentChoice,
+    ),
+  );
+
+  // Let DSH finish ordinary prompts and slash commands itself. Only an explicit
+  // destination on its blank page passes the first ordinary send to the scheduler.
+  extend(
+    ctx,
+    ctx.conversation,
+    'sendSession',
+    (original) => async (session, text, ids, mode, signal, accept) => {
+      const id = session.sessionId;
+      const draft = drafts.get(id);
+      const selection = draft?.get();
+      if (!selection?.deviceId || !ctx.sessions.list.getSnapshot().byId[id]?.blank) {
+        if (draft && !ctx.sessions.list.getSnapshot().byId[id]?.blank) drafts.delete(id);
+        return original(session, text, ids, mode, signal, accept);
+      }
+      if (selection.sending) throw Error('正在发送，请稍候');
+      if (!selection.cwd) throw Error('请先选择该 Agent 上的项目');
+      const intent = JSON.stringify([selection.deviceId, selection.cwd, text, ids]);
+      if (draft.intent !== intent) {
+        draft.intent = intent;
+        draft.requestKey = crypto.randomUUID();
+      }
+      draft.select({ ...selection, sending: true });
+      try {
+        const { attachments } = await ctx.conversation.serializeDraftAttachments(ids);
+        const result = await rpc(
+          'dispatch',
+          {
+            draftId: id,
+            requestKey: draft.requestKey,
+            text,
+            deviceId: selection.deviceId,
+            cwd: selection.cwd,
+            attachments,
+            group: draft.group,
+          },
+          signal,
+        );
+        accept?.();
+        for (const attachment of ids) ctx.conversation.releaseDraftAttachment(attachment);
+        draft.select({});
+        draft.intent = undefined;
+        if (currentSession(ctx)?.id === id) ctx.uiWorkspace.openSession(result.sessionId);
+        return { kind: 'success' };
+      } catch (e) {
+        draft.select(selection);
+        throw e;
+      }
+    },
+  );
+  ctx.remote.$on('api-session/removed', (id) => drafts.delete(id));
+  ctx.effect(() => () => drafts.clear());
+}

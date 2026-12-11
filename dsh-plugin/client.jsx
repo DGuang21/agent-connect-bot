@@ -1,0 +1,320 @@
+import desktopStyles from './settings.css';
+import { registerDesktopSettings } from './settings.jsx';
+import React, { useState } from 'react';
+import { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection';
+
+export const inject = [
+  'sessions',
+  'conversation',
+  'uiSession',
+  'uiWorkspace',
+  'workspaces',
+  'slots',
+  'remote',
+  'remote.session',
+  'modelDirectories',
+  'fileUpload',
+  'commandUi',
+  'contextMenus',
+];
+const owned = (id) => typeof id === 'string' && id.startsWith('agent-connect-');
+const route = (operation, id) =>
+  '/api/agent-connect/' + operation + '?' + new URLSearchParams({ sessionId: id });
+async function invoke(operation, id, body, signal) {
+  const response = await fetch(route(operation, id), {
+    method: 'POST',
+    signal,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  if (!response.ok) throw Error('DSH 请求失败（' + response.status + '）');
+  const result = await response.json();
+  if (!result.ok) throw Error(result.error.message);
+  return result.value;
+}
+function store(value) {
+  const listeners = new Set();
+  return {
+    getSnapshot: () => value,
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    set(next) {
+      value = next;
+      for (const update of listeners) update();
+    },
+  };
+}
+// DSH's desktop contributions capture these service objects at activation. Delegate
+// ordinary session IDs and restore the exact method when the plugin unloads.
+function extend(ctx, target, key, wrap) {
+  const descriptor = Object.getOwnPropertyDescriptor(target, key),
+    original = target[key];
+  const replacement = wrap(original.bind(target));
+  ctx.effect(() => {
+    Object.defineProperty(target, key, { configurable: true, writable: true, value: replacement });
+    return () => {
+      if (target[key] !== replacement) return;
+      if (descriptor) Object.defineProperty(target, key, descriptor);
+      else delete target[key];
+    };
+  });
+}
+function approvalDescription(r) {
+  const input =
+    typeof r.tool_input_display === 'string'
+      ? r.tool_input_display
+      : JSON.stringify(r.tool_input_display, null, 2);
+  return [r.action, input, ...(r.permissions_text || []), r.remember_detail, r.link]
+    .filter(Boolean)
+    .join('\n');
+}
+function Approval({ matched: p, renderFactorySlot }) {
+  const [error, setError] = useState('');
+  const answer = async (decision, scope) => {
+    try {
+      await p.answer(decision, scope);
+      setError('');
+    } catch (e) {
+      setError(e.message);
+      throw e;
+    }
+  };
+  return renderFactorySlot('conversation.approval.card', {
+    requestKey: p.key,
+    title: p.request.title || p.request.tool_name || '远端 Agent 请求审批',
+    description: [approvalDescription(p.request), error].filter(Boolean).join('\n'),
+    callId: p.key,
+    canAnswer: () => p.active,
+    allowLabel: p.canApprove ? p.request.approve_label || '批准' : '保留待处理',
+    onAllow: () => (p.canApprove ? answer('approved', p.choice) : p.defer()),
+    onReject: () => answer('rejected'),
+  });
+}
+function ApprovalDetails({ matched: p }) {
+  return (
+    <div>
+      {p.canApprove && (p.session || p.remember) && (
+        <label>
+          批准范围{' '}
+          <select
+            defaultValue=""
+            onChange={(e) => {
+              p.choice = e.target.value || undefined;
+            }}
+          >
+            <option value="">仅本次</option>
+            {p.session && <option value="session">本会话内</option>}
+            {p.remember && <option value="remember">{p.request.remember_label}</option>}
+          </select>
+        </label>
+      )}{' '}
+      <label>
+        拒绝原因{' '}
+        <input
+          aria-label="拒绝原因"
+          placeholder="可选"
+          onChange={(e) => {
+            p.feedback = e.target.value;
+          }}
+        />
+      </label>
+    </div>
+  );
+}
+export function apply(ctx) {
+  ctx.effect(() => {
+    const style = document.createElement('style');
+    style.dataset.plugin = 'dsh-agent-connect';
+    style.textContent = desktopStyles;
+    document.head.appendChild(style);
+    return () => style.remove();
+  });
+  registerDesktopSettings(ctx, store, extend);
+  const bindings = new Map(),
+    pending = new Map(),
+    addPending = ctx.uiSession.registerPendingInteraction(() => 1);
+  function attach(binding) {
+    const id = binding.sessionId;
+    if (!owned(id)) return;
+    const existing = bindings.get(id);
+    if (existing?.binding === binding) return existing;
+    existing?.release();
+    const catalog = store({ value: null, status: 'idle', error: null }),
+      selection = store(undefined);
+    const life = new AbortController();
+    let inflight,
+      dirty = false,
+      request,
+      remove,
+      muted;
+    function clear() {
+      if (request) {
+        request.active = false;
+        pending.delete(request.key);
+        request = undefined;
+      }
+      remove?.();
+      remove = undefined;
+    }
+    function update(value) {
+      const a = value.approvals[0];
+      if (!a || request?.key !== a.key) clear();
+      if (!a || request || muted === a.key) return;
+      const p = {
+        ...a,
+        sessionId: id,
+        kind: 'approval',
+        active: true,
+        agentConnect: true,
+        async answer(decision, scope) {
+          await invoke(
+            'answer',
+            id,
+            { key: a.key, decision, scope, feedback: decision === 'rejected' ? p.feedback : undefined },
+            life.signal,
+          );
+          clear();
+          await refresh();
+        },
+        async defer() {
+          muted = a.key;
+          clear();
+        },
+      };
+      request = p;
+      pending.set(p.key, p);
+      remove = addPending(p, async () => {
+        clear();
+      });
+    }
+    function refresh() {
+      if (life.signal.aborted) return Promise.resolve();
+      if (inflight) {
+        dirty = true;
+        return inflight;
+      }
+      inflight = (async () => {
+        do {
+          dirty = false;
+          const f = await invoke('features', id, {}, life.signal);
+          if (life.signal.aborted) return;
+          selection.set({ next: f.selected, lastUsed: null });
+          catalog.set({ status: 'ready', value: f.catalog, error: null });
+          update(f);
+        } while (dirty && !life.signal.aborted);
+      })()
+        .catch((e) => {
+          if (!life.signal.aborted) catalog.set({ value: null, status: 'error', error: e.message });
+        })
+        .finally(() => {
+          inflight = undefined;
+        });
+      return inflight;
+    }
+    const directory = new ModelDirectory(
+      ctx.remote.session,
+      id,
+      () => true,
+      {
+        store: catalog,
+        load: () => inflight || (catalog.getSnapshot().status === 'ready' ? Promise.resolve() : refresh()),
+        reasoningFor: (s) =>
+          catalog
+            .getSnapshot()
+            .value?.groups.find((g) => g.id === s.provider)
+            ?.models.find((m) => m.id === s.model)?.reasoning,
+      },
+      selection,
+      () => false,
+    );
+    const entry = {
+      binding,
+      directory,
+      refresh,
+      release() {
+        if (life.signal.aborted) return;
+        life.abort();
+        clear();
+        directory.dispose();
+        if (bindings.get(id) === entry) bindings.delete(id);
+      },
+    };
+    bindings.set(id, entry);
+    binding.ctx.effect(() => () => entry.release());
+    void refresh();
+    return entry;
+  }
+  ctx.uiSession.provide({
+    resolve(binding) {
+      attach(binding);
+      return {};
+    },
+  });
+  extend(ctx, ctx.modelDirectories, 'directoryFor', (original) => (id) => {
+    const binding = owned(id) && ctx.sessions.binding(id);
+    return binding ? attach(binding).directory : original(id);
+  });
+  // Imported agents have no DSH command receiver. Keep the native client actions
+  // (including File and Model) without querying a nonexistent local Agent.
+  extend(
+    ctx,
+    ctx.commandUi.directory,
+    'ensureReady',
+    (original) =>
+      (id, ...rest) =>
+        owned(id) ? Promise.resolve([]) : original(id, ...rest),
+  );
+  // Retain the native upload worker, progress, cancellation, receipt parsing and file picker.
+  const fileUpload = ctx.fileUpload;
+  const forward = (original) => (request) => {
+    const url = new URL(request.path, document.baseURI);
+    if (url.pathname === '/api/session/uploadFileBinary' && owned(url.searchParams.get('sessionId')))
+      return original({ ...request, path: '/api/agent-connect/upload' + url.search });
+    return original(request);
+  };
+  extend(ctx, fileUpload, 'post', forward);
+  extend(
+    ctx,
+    fileUpload,
+    'upload',
+    (original) =>
+      (id, data, ...rest) =>
+        original(id, owned(id) && data instanceof Uint8Array ? new Blob([data]) : data, ...rest),
+  );
+  ctx.remote.$on('api-session/added', (s) => {
+    const entry = bindings.get(s.sessionId),
+      revision = s.projections?.values?.agentConnectRevision;
+    if (entry && entry.revision !== revision) {
+      entry.revision = revision;
+      void entry.refresh();
+    }
+  });
+  ctx.on('connection/reset', () => {
+    for (const entry of bindings.values()) void entry.refresh();
+  });
+  ctx.slots.inject('conversation.composer', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.composer',
+        priority: 2,
+        select: ({ pendingInteraction: p }) => (p?.agentConnect ? p : null),
+      },
+      Approval,
+    ),
+  );
+  ctx.slots.inject('conversation.approval.detail', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.approval.detail',
+        priority: 2,
+        select: ({ callId }) => pending.get(callId) || null,
+      },
+      ApprovalDetails,
+    ),
+  );
+  ctx.effect(() => () => {
+    for (const entry of bindings.values()) entry.release();
+  });
+}

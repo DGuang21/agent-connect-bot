@@ -1,0 +1,83 @@
+import AppKit
+
+/// A private stdio worker owned by the DSH plugin. AppKit supplies only the
+/// authorization surfaces. The conversation UI lives in the DSH browser.
+@main @MainActor enum Worker {
+    static func write(_ value: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: value) else { return }
+        data.append(0x0a)
+        FileHandle.standardOutput.write(data)
+    }
+
+    static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let host = ProtocolHost()
+        let statistics = TokenStatistics()
+        statistics.start()
+        host.event = { kind, data in
+            switch kind {
+            case "usageRecords", "usageModel", "usageModels", "usageSources", "usageSummaryStatus":
+                statistics.receive(kind, data)
+            case "settings":
+                let settings = (data["preferences"] as? [String: Any])?["localAgents"] as? [String: [String: Any]] ?? [:]
+                let catalog = data["localAgents"] as? [[String: Any]] ?? []
+                let flags = Dictionary(uniqueKeysWithValues: catalog.compactMap { row -> (String, Bool)? in
+                    guard let id = row["id"] as? String else { return nil }
+                    return (id, settings[id]?["enabled"] as? Bool ?? row["enabled"] as? Bool ?? false)
+                })
+                write(["event": "agentSettings", "data": ["localAgents": flags]])
+            case "login":
+                if let value = data["url"] as? String, let url = URL(string: value), url.scheme == "https" {
+                    NSWorkspace.shared.open(url)
+                }
+                write(["event": kind, "data": ["provider": data["provider"] ?? "", "code": data["code"] ?? "", "error": data["error"] ?? "", "complete": data["complete"] ?? false]])
+            case "snapshot", "dshChat", "fatal": write(["event": kind, "data": data])
+            default: break
+            }
+        }
+        let commands: Set<String> = ["boot", "index", "watch", "unwatch", "history", "send", "steer", "stop", "answer",
+                                      "features", "dshDispatch", "workspaceDiff", "quotas", "tokenStats", "refresh", "more", "create", "sessionAction", "login", "desktopLogin", "verify", "pair",
+                                      "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
+        DispatchQueue.global(qos: .userInitiated).async {
+            while let line = readLine() {
+                guard let frame = try? jsonObject(line) as? [String: Any],
+                      let id = frame["id"] as? String, let method = frame["method"] as? String,
+                      commands.contains(method) else { continue }
+                let params = frame["params"] as? [String: Any] ?? [:]
+                DispatchQueue.main.async {
+                    Task { @MainActor in
+                        do {
+                            if method == "tokenStats" {
+                                await statistics.waitUntilLoaded()
+                                if params["refresh"] as? Bool == true {
+                                    statistics.refresh()
+                                    while statistics.scanning { try await Task.sleep(for: .milliseconds(60)) }
+                                    _ = try await host.call("usageSummary", statistics.usageRequest)
+                                }
+                                let records = statistics.records, aliases = statistics.aliases
+                                let period = TokenPeriod(rawValue: params["period"] as? String ?? "") ?? .all
+                                let totals = await Task.detached(priority: .utility) { TokenSummary.make(records, period: period, aliases: aliases) }.value
+                                let agents = totals.agents.map { ["name": $0.name, "total": $0.total] as [String: Any] }
+                                write(["id": id, "result": ["total": totals.total, "input": totals.input, "output": totals.output, "cached": totals.cached, "agents": agents, "refreshing": statistics.remoteRunning, "notice": statistics.notice ?? ""] as [String: Any]])
+                            } else {
+                                let result = try await host.call(method, params)
+                                write(["id": id, "result": result])
+                            }
+                        }
+                        catch { write(["id": id, "error": error.localizedDescription]) }
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    _ = try? await host.call("shutdown")
+                    host.stopServices()
+                    exit(0)
+                }
+            }
+        }
+        NSApp.run()
+    }
+}

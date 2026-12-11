@@ -1,0 +1,31 @@
+# The Web gateway gets a combined Session endpoint. Every other Host consumer
+# keeps the original Session Controller. The stock Web client roster is intact.
+- id: typert-gateway
+  name: '@deepseek-ai/dsh-api-gateway'
+  isolate:
+    typert: agent-connect-web-types
+    sessionController: agent-connect-web
+    workspaceController: agent-connect-web
+- id: ui-deliverables
+  name: '@deepseek-ai/dsh-client-ui-deliverables'
+  isolate:
+    workspaceChanges: agent-connect-git
+    workspaceFiles: agent-connect-git
+- insert:
+    - id: agent-connect-forge-schema
+      name: dsh-agent-connect/registry
+    - id: agent-connect-forge-gateway
+      name: dsh-agent-connect/registry
+      config:
+        gateway: true
+      isolate:
+        typert: agent-connect-web-types
+    - id: agent-connect
+      name: dsh-agent-connect
+    - id: agent-connect-session-endpoint
+      name: dsh-agent-connect/gateway
+      isolate:
+        sessionController: agent-connect-web
+        workspaceController: agent-connect-web
+        workspaceChanges: agent-connect-git
+        workspaceFiles: agent-connect-git

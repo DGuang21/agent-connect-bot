@@ -1,0 +1,602 @@
+import test from 'node:test';
+import { Uploads } from '../dsh-plugin/uploads.mjs';
+import { approvalFor, approvalIdentity, decisionFor } from '../dsh-plugin/controls';
+import { bindDesktop, describe, selectModel } from '../dsh-plugin/desktop.mjs';
+import { ConversationPool } from '../src/core/conversation-pool';
+import type { ChatAgent } from '../src/core/agent';
+import assert from 'node:assert/strict';
+import { History, sessionId } from '../dsh-plugin/history.mjs';
+import { SessionSource } from '../dsh-plugin/host.mjs';
+import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
+
+const row = {
+  id: 'kimi-1',
+  remoteId: '1',
+  provider: 'kimi',
+  deviceId: 'mac',
+  title: 'Example',
+  cwd: '/work',
+  updatedAt: '2026-12-10T00:00:00Z',
+  preview: '',
+};
+const snapshot = {
+  accounts: [],
+  devices: [{ id: 'mac', name: 'Mac', access: 'ready', status: 'online' }],
+  sessions: [row],
+};
+const item = (type: string, text: string) => ({ type, text, item_id: type });
+const turn = (ordinal: number, prompt = 'hello', reply = 'reply', status = 'ended') => ({
+  ordinal,
+  turn_id: String(ordinal),
+  status,
+  items: [item('user_message', prompt), item('assistant_message', reply)],
+});
+const baseline = (turns: ReturnType<typeof turn>[], hasMore = false) => ({
+  status: '已连接',
+  received: true,
+  patch: { reset: { turns, hasMore, agentId: 'main', interactions: [] } },
+});
+
+test('DSH native journals keep older pages contiguous and finish a live reply once', () => {
+  const h = new History(row);
+  h.update(baseline([turn(1)], true));
+  const first = h.base,
+    cursor = h.cursor;
+  h.older.set('0', turn(0));
+  h.project();
+  const previous = h.page({ beforeSeq: first, throughSeq: cursor });
+  assert.equal(previous.records.at(-1)?.event.seq, first - 1);
+  assert.equal(h.cursor, cursor);
+  h.expect('request-1', 'next');
+  const live = h.update(baseline([turn(1), turn(2, 'next', 'yes', 'running')], true));
+  assert.ok(live.some((r: any) => r.frame?.chunk?.text === 'yes'));
+  const user = live.find((r: any) => r.event?.type === 'user/message') as any;
+  assert.equal(user.event.data.source.rpcId, 'request-1');
+  const final = h.update(baseline([turn(1), turn(2, 'next', 'yes!')], true));
+  assert.equal(final.filter((r: any) => r.event?.type === 'assistant/message').length, 1);
+  assert.equal((final.at(-1) as any).frame.outcome.kind, 'committed');
+});
+
+test('DSH journals only grow: a tool result inside a running turn never moves sent seqs', () => {
+  const h = new History(row);
+  const tool = (status: string) => ({ item_id: 't', type: 'command_execution', name: 'shell', input_text: 'ls', output: status === 'running' ? undefined : 'a\nb', status });
+  const running = (items: any[]) => ({ ordinal: 1, turn_id: '1', status: 'running', started_at: '2026-12-10T00:00:00Z', items });
+  const user = item('user_message', 'hi');
+  h.update(baseline([running([user, tool('running'), { item_id: 'x', type: 'assistant_message', text: 'wor' }])]));
+  const sent = h.records.map((r: any, i: number) => [h.base + i, r.type]);
+  const next = h.update(baseline([running([user, tool('ended'), { item_id: 'x', type: 'assistant_message', text: 'working' }])]));
+  assert.deepEqual(h.records.slice(0, sent.length).map((r: any, i: number) => [h.base + i, r.type]), sent);
+  const result = next.find((f: any) => f.event?.type === 'tool/result') as any;
+  assert.equal(result.event.seq, sent.length);
+  assert.equal(result.event.data.message.role, 'tool');
+  assert.equal(result.event.data.message.toolCallId, result.event.data.message.source.callId);
+  assert.deepEqual(result.event.data.message.content, [{ type: 'text', text: 'a\nb' }]);
+  const done = { ...running([user, tool('ended'), { item_id: 'x', type: 'assistant_message', text: 'working' }]), status: 'ended', ended_at: '2026-12-10T00:00:42Z' };
+  const last = h.update(baseline([done]));
+  const seqs = last.filter((f: any) => f.event).map((f: any) => f.event.seq);
+  assert.deepEqual(seqs, seqs.map((_: number, i: number) => seqs[0] + i));
+  assert.equal(seqs[0], sent.length + 1);
+  const start = h.records.find((r: any) => r.type === 'turn/start') as any,
+    end = h.records.find((r: any) => r.type === 'turn/end') as any;
+  assert.equal(end.time - start.time, 42000);
+  assert.equal(h.opening({}, { sessionId: 's', cwd: '/w', projections: { values: {} } }).header.version, 4);
+});
+
+test('a rolled-back Agent turn rebuilds the journal past the old cursor and ends the follow generation', () => {
+  const h = new History(row);
+  h.update(baseline([turn(1), turn(2)]));
+  const cursor = h.cursor,
+    generation = h.generation;
+  h.update(baseline([turn(1)]));
+  assert.equal(h.generation, generation + 1);
+  assert.ok(h.base > cursor);
+  assert.equal(h.records.filter((r: any) => r.type === 'turn/start').length, 1);
+  const cancelled = { ...turn(2, 'again', 'partial'), outcome: 'interrupted' };
+  h.update(baseline([turn(1), cancelled]));
+  assert.deepEqual((h.records.at(-1) as any).data.reason, { kind: 'aborted', reason: { kind: 'legacy' } });
+});
+
+test('a Kimi model retry becomes DSH retry cards, and a stopped turn after a model error shows that error', () => {
+  const h = new History(row);
+  const user = item('user_message', 'draw');
+  const base = { ordinal: 0, turn_id: 'r', started_at: '2026-12-11T07:41:11Z', items: [user] };
+  const retry = { attempt: 1, next_attempt: 2, max_attempts: 3, delay_ms: 500, error: { name: 'APIStatusError', message: '502 Bad Gateway' } };
+  h.update(baseline([{ ...base, status: 'running', retry } as any]));
+  const card = h.records.find((r: any) => r.type === 'llm/retry') as any;
+  assert.deepEqual([card.data.retry, card.data.maxRetries, card.data.failure.message], [1, 2, '502 Bad Gateway']);
+  const started = h.update(baseline([{ ...base, status: 'running' } as any]));
+  assert.ok(started.some((f: any) => f.event?.type === 'llm/retry-started'));
+  const done = h.update(
+    baseline([
+      { ...base, status: 'ended', outcome: 'interrupted', end_reason: 'user_cancelled', ended_at: '2026-12-11T07:42:18Z', steps: [{ index: 1, finish_reason: 'error', outcome: 'interrupted' }] } as any,
+    ]),
+  );
+  const end = done.find((f: any) => f.event?.type === 'turn/end') as any;
+  assert.deepEqual(end.event.data.reason, { kind: 'error', error: { code: 'APIStatusError', message: '502 Bad Gateway' } });
+  assert.equal(h.generation, 0);
+});
+
+test('ordinary DSH IDs cannot be used to send through the adapter, and a retried prompt is forwarded once', async () => {
+  const calls: { method: string; params: any }[] = [];
+  const source = new SessionSource(
+    { emit() {} },
+    () =>
+      ({
+        call: async (method: string, params: any) => {
+          calls.push({ method, params });
+          return method === 'index' ? snapshot : null;
+        },
+        close() {},
+      }) as any,
+  );
+  await source.start();
+  await assert.rejects(source.write('prompt', { sessionId: 'native' }));
+  const r = {
+    sessionId: sessionId(row.id),
+    requestId: 'r',
+    mode: 'queue',
+    content: [{ type: 'text', text: 'hello' }],
+  };
+  await Promise.all([source.write('prompt', r), source.write('prompt', r)]);
+  assert.equal(calls.filter((c) => c.method === 'send').length, 1);
+  assert.equal(calls.at(-1)?.params.key, row.id);
+  const groups = deviceProjects(source.rows, new Map(snapshot.devices.map((d) => [d.id, d])));
+  assert.deepEqual([...groups.values()][0].view.sessionIds, [r.sessionId]);
+  source.updateIndex({ ...snapshot, devices: [] });
+  assert.equal(source.rows.size, 0);
+  assert.equal(source.groups.size, 0);
+  source.close();
+});
+
+test('untitled Agent sessions take their first visible prompt, and the local Qoder CLI never reaches DSH', async () => {
+  const added: any[] = [];
+  const untitled = { ...row, id: 'kimi-2', remoteId: '2', title: '新对话' };
+  const local = { ...row, id: 'qoder-1', remoteId: 'q', provider: 'qoder', deviceId: 'qoder-local' };
+  const index = {
+    accounts: [{ id: 'qoder', connected: false }, { id: 'kimi', connected: true }],
+    devices: [...snapshot.devices, { id: 'qoder-local', name: '本机 · Qoder', access: 'ready', status: 'online', provider: 'qoder', remoteId: 'localhost' }],
+    sessions: [untitled, local],
+  };
+  let emit: (kind: string, data: any) => void = () => {};
+  const source = new SessionSource(
+    { emit: (type: string, value: any) => type === 'api-session/added' && added.push(value) },
+    ((event: any) => {
+      emit = event;
+      return { call: async (method: string) => (method === 'index' ? index : null), close() {} };
+    }) as any,
+  );
+  await source.start();
+  assert.deepEqual([...source.rows.values()].map((v: any) => v.row.id), ['kimi-2']);
+  assert.deepEqual(source.index.accounts.map((a: any) => a.id), ['kimi']);
+  const id = sessionId(untitled.id);
+  source.acquire(id);
+  emit('dshChat', {
+    key: untitled.id,
+    received: true,
+    patch: { reset: { turns: [turn(1, '<system-reminder>x</system-reminder>  修复 登录\n\n<attachment a>')], interactions: [] } },
+  });
+  assert.equal(added.at(-1).projections.values.title, '修复 登录');
+  source.updateIndex(index);
+  assert.equal((source.rows.get(id) as any).summary.projections.values.title, '修复 登录');
+  source.close();
+});
+
+test('native views share the pooled protocol subscription until the last reader leaves', () => {
+  let connections = 0;
+  let status: (s: string) => void = () => {};
+  const client = {
+    watch(_device, _session, _frame, update) {
+      connections++;
+      status = update;
+      return () => {};
+    },
+  } as ChatAgent;
+  const pool = new ConversationPool(() => {}, 1);
+  const original = pool.open('a', client, 'device', 'a', '/work');
+  let updates = 0;
+  const off = pool.observe('a', () => {
+    updates++;
+  });
+  const second = pool.observe('a', () => {
+    updates++;
+  });
+  assert.equal(pool.open('a', client, 'device', 'a', '/work'), original);
+  assert.equal(connections, 1);
+  status('已连接');
+  assert.equal(updates, 2);
+  off();
+  pool.open('b', client, 'device', 'b', '/work');
+  assert.equal(pool.get('a'), original);
+  second();
+  pool.open('c', client, 'device', 'c', '/work');
+  assert.equal(pool.get('a'), undefined);
+  pool.closeAll();
+});
+
+test('desktop uploads bind verified UTF-8 bytes to the session and support a retry after failed admission', async () => {
+  let content = Buffer.alloc(0);
+  const uploads = new Uploads({
+    async saveFile(input: any) {
+      content = input.data;
+      return { attachmentId: 'hash', name: input.name, bytes: content.length };
+    },
+    async *readFileStream() {
+      yield content;
+    },
+  });
+  const f = { online: true, files: true, images: false };
+  const file = (data: Uint8Array | string) =>
+    new Request('http://localhost/api/agent-connect/upload?name=notes.md', {
+      method: 'POST',
+      body: new Blob([Buffer.from(data as any)]),
+    });
+  const { receiptId } = await uploads.stage('chat-a', f, file('你好'));
+  const parts = [{ type: 'file', receiptId }];
+  assert.throws(() => uploads.reserve('chat-b', parts, 'b'));
+  const hold = uploads.reserve('chat-a', parts, 'a');
+  assert.throws(() => uploads.reserve('chat-a', parts, 'parallel'));
+  hold.release();
+  const retry = uploads.reserve('chat-a', parts, 'retry');
+  const value = await uploads.parts('chat-a', parts, 'retry');
+  const [staged] = value.attachments;
+  assert.ok('text' in staged);
+  assert.equal(staged.text, '你好');
+  assert.equal(value.blocks[0].attachment.name, 'notes.md');
+  retry.commit();
+  assert.throws(() => uploads.reserve('chat-a', parts, 'late'));
+  await assert.rejects(uploads.stage('a', f, file(Uint8Array.of(0xff))), /UTF-8/);
+  await assert.rejects(uploads.stage('a', f, file('abc\0')), /UTF-8/);
+  await assert.rejects(uploads.stage('a', f, file(new Uint8Array(8 * 1024 * 1024 + 1))), /8 MB/);
+  await assert.rejects(uploads.stage('a', { ...f, files: false }, file('hello')), /不支持/);
+});
+
+test('a decision can only use scopes and permissions issued by the pending remote Agent', () => {
+  const item = {
+    kind: 'approval',
+    status: 'pending',
+    interaction_id: 'req1',
+    request: { session_scope: true },
+  };
+  const a = approvalFor('codex-local', item);
+  assert.deepEqual(decisionFor(a, 'approved', 'session'), { decision: 'approved', scope: 'session' });
+  assert.deepEqual(decisionFor(a, 'rejected', undefined, ' later '), {
+    decision: 'rejected',
+    feedback: 'later',
+  });
+  assert.throws(() => decisionFor(a, 'approved', 'remember'));
+  assert.throws(() => decisionFor(approvalFor('claude', item), 'approved', 'session'));
+  assert.throws(() =>
+    decisionFor(approvalFor('codex', { ...item, request: { can_approve: false } }), 'approved'),
+  );
+  assert.throws(() => decisionFor(approvalFor('codex', { ...item, status: 'resolved' }), 'approved'));
+});
+
+test('DSH model and reasoning selection are restricted to the current Agent and reach its next send', async () => {
+  const calls: { method: string; params: any }[] = [];
+  const f = {
+    provider: 'kimi',
+    online: true,
+    models: [
+      { id: 'fast', name: 'Fast' },
+      { id: 'plan', name: 'Plan', efforts: ['high'] },
+    ],
+    approvals: [],
+  };
+  const source = new SessionSource(
+    { emit() {} },
+    () =>
+      ({
+        call: async (method: string, params: any) => {
+          calls.push({ method, params });
+          return method === 'index' ? snapshot : method === 'features' ? f : null;
+        },
+        close() {},
+      }) as any,
+  );
+  await source.start();
+  const id = sessionId(row.id),
+    request = { sessionId: id, provider: 'agent-connect/kimi', model: 'plan', reasoningEffort: 'high' };
+  await selectModel(source, request);
+  await assert.rejects(selectModel(source, { ...request, provider: 'local' }));
+  await assert.rejects(selectModel(source, { ...request, model: 'unknown' }));
+  await assert.rejects(selectModel(source, { ...request, reasoningEffort: 'unknown' }));
+  assert.equal(describe(source, id, f).selected.model, 'plan');
+  await source.write('prompt', { sessionId: id, requestId: 'r', content: [{ type: 'text', text: 'test' }] });
+  assert.deepEqual(calls.at(-1)?.params.options, { model: 'plan', effort: 'high', attachments: [] });
+  source.close();
+});
+
+test('desktop approval routes bind the decision to the displayed request across native JSON reordering', async () => {
+  const routes = new Map<string, (request: Request) => Promise<Response>>();
+  const ctx = {
+    effect: (setup: () => unknown) => setup(),
+    connection: { fetch: { register: (r: any) => routes.set(r.path, r.fetch) } },
+  };
+  let request: any = { action: 'run', fields: { a: 1, b: 2 } };
+  const answers: any[] = [];
+  const source = {
+    start: async () => {},
+    rows: new Map([
+      ['s1', { row: { id: 'remote-one' } }],
+      ['s2', { row: { id: 'remote-two' } }],
+    ]),
+    selections: new Map(),
+    acquire: () => ({ thread: { watch: Promise.resolve() }, done() {} }),
+    changed() {},
+    async call(method: string, p: any) {
+      if (method === 'answer') {
+        answers.push(p);
+        return;
+      }
+      return {
+        provider: 'codex',
+        models: [],
+        online: true,
+        approvals: request ? [{ id: '42', request }] : [],
+      };
+    },
+  };
+  bindDesktop(ctx, source);
+  const run = async (action: string, id: string, body = {}) =>
+    (
+      await routes.get('/api/agent-connect/' + action)!(
+        new Request('http://localhost/request?sessionId=' + id, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      )
+    ).json();
+  const shown = await run('features', 's1');
+  const decision = { key: shown.value.approvals[0].key, decision: 'approved' };
+  assert.equal((await run('answer', 's2', decision)).ok, false);
+  request = { fields: { b: 2, a: 1 }, action: 'run' };
+  assert.equal((await run('answer', 's1', decision)).ok, true);
+  assert.equal(answers[0].key, 'remote-one');
+  assert.equal(answers[0].expected, approvalIdentity(request));
+  request.fields.a = 99;
+  assert.equal((await run('answer', 's1', decision)).ok, false);
+  request = null;
+  assert.equal((await run('answer', 's1', decision)).ok, false);
+  assert.equal(answers.length, 1);
+});
+
+test('sidebar groups precede devices and never change the actual workspace catalog', async () => {
+  const { editGroups, defaultGrouping } = await import('../dsh-plugin/groups.mjs');
+  const { projectSidebar } = await import('../dsh-plugin/sidebar-projection.mjs');
+  const local = 'dsh-1',
+    remote = 'agent-connect-kimi1',
+    remote2 = 'agent-connect-codex1';
+  const projects = [{ workspaceId: 'real', path: '/repo', title: 'repo', sessionIds: [local, remote] }];
+  const origin = (agent: string, deviceId: string) => ({
+    projectionValues: { agentConnectOrigin: { device: 'Mac', agent, deviceId, local: false } },
+  });
+  const rows = {
+    [local]: {},
+    [remote]: origin('Kimi Code', 'remote1'),
+    [remote2]: origin('Codex', 'remote2'),
+  };
+  let prefs = editGroups(defaultGrouping(), { action: 'create', name: '交付', sessionId: local });
+  prefs = editGroups(prefs, { action: 'assign', id: prefs.groups[0].id, sessionId: remote });
+  const groups = projectSidebar(projects, rows, prefs);
+  assert.equal(groups[0].title, '交付');
+  assert.deepEqual(groups[0].sessionIds, [local, remote]);
+  assert.deepEqual(
+    groups.flatMap((g: { sessionIds: string[] }) => g.sessionIds).sort(),
+    Object.keys(rows).sort(),
+  );
+  assert.equal(projectSidebar(projects, rows, { ...prefs, mode: 'projects' }), projects);
+  const devices = projectSidebar(projects, rows, { ...prefs, mode: 'devices' });
+  assert.deepEqual(
+    devices.map((g: { title: string }) => g.title).sort(),
+    ['本机', 'Mac · Codex', 'Mac · Kimi Code'].sort(),
+  );
+  assert.deepEqual(projects[0].sessionIds, [local, remote]);
+  rows[remote].projectionValues.agentConnectOrigin.device = 'Studio.local';
+  rows[remote2].projectionValues.agentConnectOrigin.device = 'studio.LOCAL.';
+  const hosts = projectSidebar(projects, rows, { ...prefs, mode: 'devices' });
+  assert.deepEqual(
+    hosts.map((g: { title: string }) => g.title),
+    ['本机', 'Studio'],
+  );
+  assert.deepEqual(hosts[1].sessionIds, [remote, remote2]);
+  assert.equal(editGroups(prefs, { action: 'delete', id: prefs.groups[0].id }).groups.length, 0);
+});
+
+test('DSH Git uses remote session identity and keeps workspace reviews separate from native turn changes', async () => {
+  const { GitReviews, forgeDiff } = await import('../dsh-plugin/git.mjs');
+  const diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -2 +2 @@\n-old\n+new';
+  const id = sessionId(row.id);
+  const h = new History(row);
+  const page = baseline([turn(1)]);
+  Object.assign(page.patch.reset, { diffs: { '1': diff } });
+  h.update(page);
+  const source = {
+    rows: new Map([[id, { row }]]),
+    threads: new Map([[id, { history: h }]]),
+    async call(method: string, args: any) {
+      assert.equal(method, 'workspaceDiff');
+      assert.equal(args.key, row.id);
+      assert.equal(args.cwd, undefined);
+      return { diff, sha: 'HEAD', branch: 'main' };
+    },
+  };
+  const reviews = new GitReviews(source);
+  const result = forgeDiff({ diff, changedCount: 1 }, 'HEAD');
+  assert.equal(result.base, 'HEAD');
+  const turnSeq = h.base + h.records.findIndex((r) => r.type === 'workspace/changes');
+  const native = reviews.at(id, turnSeq);
+  assert.deepEqual(native?.summary.files, [{ path: 'a', display: 'a', added: 1, deleted: 1 }]);
+  assert.deepEqual(result.files[0].hunks[0], {
+    oldStart: 2,
+    oldLines: 1,
+    newStart: 2,
+    newLines: 1,
+    lines: ['-old', '+new'],
+  });
+  assert.equal(reviews.at('ordinary-dsh', turnSeq), undefined);
+  source.rows.clear();
+  assert.equal(reviews.at(id, turnSeq), undefined);
+});
+
+test('a new conversation always opens a DSH blank even when its previous session was remote', async () => {
+  const { nativeDraftProject } = await import('../dsh-plugin/sidebar-projection.mjs');
+  const local = { workspaceId: 'dsh', sessionIds: ['local'] };
+  const remote = { workspaceId: 'agent-connect-one', sessionIds: ['remote'] };
+  assert.equal(nativeDraftProject([remote, local], 'remote'), local);
+  assert.equal(nativeDraftProject([remote], 'remote'), undefined);
+});
+
+test('only session-scoped native Forge RPCs use the Agent Connect resolver', async () => {
+  const { forgeRegistry } = await import('../dsh-plugin/registry.mjs');
+  const param = { lookup: 'session', name: 'session', wire: 'sessionId', source: 'lookup' };
+  const d = { namespace: 'forgePanel', service: 'forgePanel', parameters: [param] };
+  const session = { ...d, namespace: 'session' };
+  const hub = { ...d, parameters: [] };
+  const original = {
+    local: { get: (key: string) => (key === 'forgePanel/follow' ? d : key === 'other' ? session : hub) },
+    lookups: { get: () => ({ resource: 'session', resolve: (id: string) => ({ id }) }) },
+  };
+  const registry = forgeRegistry(original);
+  assert.equal(registry.local.get('other'), session);
+  assert.equal(registry.local.get('forgePanel/changeRequestStates'), hub);
+  assert.equal(registry.local.get('forgePanel/follow').parameters[0].wire, 'sessionId');
+  const parameter = registry.local.get('forgePanel/follow').parameters[0];
+  const resolver = registry.lookups.get(parameter.lookup);
+  assert.equal(parameter.source, 'lookup');
+  assert.equal(resolver.resource, 'session');
+  assert.equal(resolver.resolve('agent-connect-remote'), 'agent-connect-remote');
+  assert.deepEqual(resolver.resolve('native'), { id: 'native' });
+  assert.equal(param.source, 'lookup');
+});
+
+test('the native blank keeps its DSH send path until an explicit first-message dispatch; a retry keeps its key', async () => {
+  const { registerNewConversation } = await import('../dsh-plugin/draft-client.mjs');
+  const state: any = {
+    byId: {
+      'agent-connect-original': { id: 'agent-connect-original', retainedBy: { mainView: 1 } },
+      draft: { id: 'draft', blank: true, cwd: '/local' },
+    },
+  };
+  let hero: any,
+    draftRequest: any,
+    attempted = false,
+    accepted = 0;
+  const calls: string[] = [],
+    submitted: any[] = [];
+  const context: any = {
+    sessions: {
+      list: { getSnapshot: () => state },
+      create: async (req: any) => {
+        draftRequest = req;
+        return 'draft';
+      },
+    },
+    workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } },
+    slots: {
+      inject: (_k: string, f: Function) => f(),
+      register: (s: any) => {
+        hero = s;
+      },
+    },
+    remote: { $on() {} },
+    effect() {},
+    uiWorkspace: { openSession: (id: string) => calls.push(id) },
+    conversation: {
+      sendSession: () => calls.push('native-send'),
+      serializeDraftAttachments: async (ids: string[]) => ({
+        attachments: ids.map((receiptId) => ({ type: 'file', receiptId })),
+      }),
+      releaseDraftAttachment: (id: string) => calls.push('release-' + id),
+    },
+  };
+  const rpc = async (route: string, body: any) => {
+    calls.push(route);
+    if (route === 'projects')
+      return { projects: [{ workspaceId: 'native-project', path: '/local', sessionIds: ['draft'] }] };
+    if (route === 'targets') return {};
+    submitted.push(body);
+    if (!attempted) {
+      attempted = true;
+      throw Error('offline');
+    }
+    return { sessionId: 'agent-connect-target' };
+  };
+  registerNewConversation(
+    context,
+    (_: any, target: any, key: string, wrap: Function) => {
+      target[key] = wrap(target[key]);
+    },
+    rpc,
+    () => null,
+  );
+  await context.sessions.create({ workspaceId: 'agent-connect-view/device/m1' });
+  assert.deepEqual(draftRequest, { workspaceId: 'native-project', sessionId: 'draft' });
+  state.byId['agent-connect-original'].retainedBy = {};
+  state.byId.draft.retainedBy = { mainView: 1 };
+  const { draft, load } = hero.inject('draft');
+  await load();
+  assert.equal(draft.previous, 'agent-connect-original');
+  assert.deepEqual(draft.get(), {});
+  const send = () =>
+    context.conversation.sendSession({ sessionId: 'draft' }, 'review', ['proof'], 'queue', undefined, () => {
+      accepted++;
+    });
+  await send();
+  assert.deepEqual(calls, ['projects', 'targets', 'native-send']);
+  draft.select({ deviceId: 'kimi', cwd: '/device/project' });
+  assert.equal(submitted.length, 0);
+  await assert.rejects(send(), /offline/);
+  assert.equal(accepted, 0);
+  assert.equal(draft.get().deviceId, 'kimi');
+  await send();
+  assert.equal(submitted[1].requestKey, submitted[0].requestKey);
+  assert.equal(submitted[1].deviceId, 'kimi');
+  assert.equal(submitted[1].cwd, '/device/project');
+  assert.deepEqual(submitted[1].attachments, [{ type: 'file', receiptId: 'proof' }]);
+  assert.equal(accepted, 1);
+  assert.deepEqual(calls.slice(-3), ['dispatch', 'release-proof', 'agent-connect-target']);
+  assert.deepEqual(draft.get(), {});
+});
+
+test('the draft dispatcher sends through the existing scheduler only for the selected paired and online device', async () => {
+  const { draftTargets, dispatchDraft } = await import('../dsh-plugin/draft-routing.mjs');
+  const callLog: any[] = [];
+  const row = {
+    id: 'dest/message',
+    deviceId: 'kimi',
+    cwd: '/device/project',
+    updatedAt: '2026-12-11T00:00:00Z',
+  };
+  const key = sessionId(row.id);
+  const source: any = {
+    index: {
+      devices: [{ id: 'kimi', provider: 'kimi', name: 'device', access: 'ready', status: 'online' }],
+      sessions: [row],
+    },
+    rows: new Map([[key, { row }]]),
+    preferences: { state: { groups: [] } },
+    uploads: { parts: async () => ({ attachments: [] }) },
+    call: async (method: string, params: any) => {
+      callLog.push({ method, params });
+      return { conversationId: row.id };
+    },
+  };
+  const ctx = { agents: { get: () => ({}) } };
+  const input = { draftId: 'native', deviceId: 'kimi', cwd: row.cwd, text: 'hello', requestKey: 'nonce' };
+  assert.equal(draftTargets(source, key).previous.deviceId, 'kimi');
+  assert.deepEqual(await dispatchDraft(ctx, source, input), { sessionId: key });
+  assert.deepEqual(callLog[0], {
+    method: 'dshDispatch',
+    params: {
+      source: 'native',
+      deviceId: 'kimi',
+      cwd: row.cwd,
+      requestKey: 'nonce',
+      prompt: 'hello',
+      attachments: [],
+    },
+  });
+  source.index.devices[0].status = 'offline';
+  await assert.rejects(dispatchDraft(ctx, source, input), /离线/);
+  assert.equal(callLog.length, 1);
+});

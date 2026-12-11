@@ -1,0 +1,74 @@
+import { agentNames } from './groups.mjs';
+import { sessionId } from './history.mjs';
+
+export function draftTargets(source, previousId) {
+  const devices = source.index.devices
+    .filter((d) => d.access === 'ready')
+    .map((d) => {
+      const rows = source.index.sessions.filter((r) => r.deviceId === d.id && r.cwd?.startsWith('/'));
+      rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      return {
+        id: d.id,
+        agent: agentNames[d.provider] || d.provider,
+        device: d.remoteId === 'localhost' ? '本机' : d.name,
+        label:
+          (agentNames[d.provider] || d.provider) + ' · ' + (d.remoteId === 'localhost' ? '本机' : d.name),
+        online: d.status === 'online',
+        local: d.remoteId === 'localhost',
+        projects: [...new Set(rows.map((r) => r.cwd))],
+      };
+    });
+  const previous = source.rows.get(previousId)?.row;
+  return { devices, previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd } };
+}
+
+export async function dispatchDraft(ctx, source, input) {
+  const { draftId, deviceId, cwd, requestKey, text, attachments = [] } = input;
+  const agent = ctx.agents.get(draftId);
+  if (!agent || draftId.startsWith('agent-connect-')) throw Error('请在 DSH 新对话页选择 Agent');
+  if (
+    typeof requestKey !== 'string' ||
+    !requestKey ||
+    requestKey.length > 100 ||
+    typeof cwd !== 'string' ||
+    !cwd.startsWith('/') ||
+    cwd.length > 4096 ||
+    typeof text !== 'string' ||
+    !text.trim() ||
+    text.length > 200000 ||
+    !Array.isArray(attachments)
+  )
+    throw Error('请选择 Agent 项目并填写任务');
+  const device = source.index.devices.find((d) => d.id === deviceId);
+  if (device?.access !== 'ready' || device.status !== 'online') throw Error('所选 Agent 已离线或还未配对');
+  const resolved = await source.uploads.parts(draftId, attachments, requestKey, (key) => {
+    const staged = ctx.fileUploads.resolve(agent, key);
+    if (!staged) return;
+    return {
+      id: draftId,
+      ref: staged.attachment,
+      mime: staged.type === 'image' ? staged.attachment.mediaType : undefined,
+      size: staged.attachment.bytes,
+      until: Infinity,
+    };
+  });
+  const result = await source.call('dshDispatch', {
+    source: draftId,
+    deviceId,
+    cwd,
+    requestKey,
+    prompt: text,
+    attachments: resolved.attachments,
+  });
+  const id = sessionId(result.conversationId);
+  if (!source.rows.has(id)) source.updateIndex(await source.call('index'));
+  if (input.group && source.preferences.state.groups.some((g) => g.id === input.group)) {
+    try {
+      await source.preferences.edit({ action: 'assign', id: input.group, sessionId: id });
+      source.invalidateGroups();
+    } catch (error) {
+      ctx.logger.warn('Agent Connect: ' + error.message);
+    }
+  }
+  return { sessionId: id };
+}

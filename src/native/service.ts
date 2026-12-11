@@ -403,7 +403,7 @@ const textDispatch = new TextDispatcher({
   describe: deviceId => { const d = hub.snapshot().devices.find(x => x.id === deviceId); return d ? { device_name: d.name, provider: d.provider } : undefined; },
 });
 const required = (v: any, label: string, max = 200000) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error('Invalid ' + label); return v; };
-async function aiTool(name: string, a: any, internal = false, source = "") {
+async function aiTool(name: string, a: any, internal = false, source = "", firstSend?: SendOptions) {
   const snapshot = hub.snapshot();
   switch (name) {
     case 'list_devices': return snapshot.devices.filter(d => d.access === 'ready').map(d => ({ ...d, description: preferences.descriptions?.[d.id] || '', activeTasks: snapshot.sessions.filter(s => s.deviceId === d.id && s.isRunning).length, capabilities: deviceOptionCache.get(d.id) || null }));
@@ -433,11 +433,18 @@ async function aiTool(name: string, a: any, internal = false, source = "") {
         try {
           const s = await clients[d.provider].createSession(d.remoteId, cwd), row = hub.upsert(d, s.title && s.title !== '新对话' ? s : { ...s, title: prompt.replace(/\s+/g, ' ').slice(0, 80), last_prompt: prompt.slice(0, 240) });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
-          const entry = await pool.ready(open(row.id));
-          await entry.client.send(entry.device, entry.session, prompt, record.id);
+          let conversationId = row.id;
+          if (firstSend) {
+            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, options: firstSend });
+            conversationId = sent?.key || row.id;
+          } else {
+            const entry = await pool.ready(open(row.id));
+            await entry.client.send(entry.device, entry.session, prompt, record.id);
+          }
+          if (conversationId !== row.id) dispatchJournal.update(record.id, { taskId: conversationId });
           if (dispatchJournal.rows.find(r => r.id === record.id)?.status === 'submitting') dispatchJournal.update(record.id, { status: 'accepted' });
           await persistDispatch();
-          return { taskId: row.id, conversationId: row.id, deviceId, accepted: true };
+          return { taskId: conversationId, conversationId, deviceId, accepted: true };
         } catch (error) {
           const current = dispatchJournal.rows.find(r => r.id === record.id);
           if (current && !['completed', 'failed', 'stopped'].includes(current.status)) dispatchJournal.update(record.id, { status: 'unknown', error: error instanceof Error ? error.message : String(error) });
@@ -607,7 +614,7 @@ async function command(method: string, p: any) {
       await hub.restore(p.localOnly ? ['codex-local'] : undefined); await settings();
       if (!p.localOnly) {
         void restoreDispatch().catch(e => emit('fatal', { message: e.message }));
-        void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
+        if (!p.dshPlugin) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
       void native('conversationCacheTouch', { keys: [] }).catch(() => {});
@@ -742,9 +749,9 @@ async function command(method: string, p: any) {
       const s = hub.session(p.key), d = hub.device(s.deviceId), client = clients[s.provider];
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对');
       if (!s.cwd.startsWith('/')) throw new Error('该对话没有项目目录');
-      const cached = workspaceDiffs.get(s.id); if (cached && !p.refresh && cached.until > Date.now()) return cached.value;
+      const cached = workspaceDiffs.get(s.id); if (!p.forge && cached && !p.refresh && cached.until > Date.now()) return cached.value;
       if (!client.workspaceDiff) throw new Error('该 Agent 不提供工作区改动');
-      const value = await client.workspaceDiff(d.remoteId, s.cwd, s.remoteId);
+      const value = await client.workspaceDiff(d.remoteId, s.cwd, s.remoteId, p.forge === true);
       workspaceDiffs.set(s.id, { value, until: Date.now() + 120000 }); return value;
     }
     case 'answer': { if (textDispatch.owns(p.key, p.interaction)) { await textDispatch.answer(p.key, p.interaction, p.body || {}); publishChat(); return null; } const e = open(p.key); await e.client.answer(e.device, e.session, p.interaction, p.body); e.conversation.interactions = e.conversation.interactions.filter(i => i.interaction_id !== p.interaction); publishChat(); return null; }
@@ -782,3 +789,6 @@ function readableError(error: unknown) {
 Object.assign(globalThis, { agentDispatch: (id: string, method: string, raw: string) => {
   void command(method, JSON.parse(raw)).then(result => emit('response', { id, result: result ?? null }), error => emit('response', { id, error: readableError(error) }));
 } });
+
+// Host adapters share these protocol entry points with the native client.
+export { hub, clients, pool, open, command, aiTool };

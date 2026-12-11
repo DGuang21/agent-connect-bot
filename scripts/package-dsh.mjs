@@ -1,0 +1,83 @@
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+process.chdir(fileURLToPath(new URL('..', import.meta.url)));
+const native = 'build/dsh-native',
+  stage = 'build/dsh-package';
+await rm(stage, { recursive: true, force: true });
+await mkdir(stage, { recursive: true });
+await build({
+  entryPoints: ['dsh-plugin/engine.ts'],
+  bundle: true,
+  outfile: native + '/agent-protocol.js',
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2020',
+});
+await build({
+  entryPoints: ['src/native/dsh-remote-client.mjs'],
+  bundle: true,
+  outfile: native + '/dsh-remote-client.cjs',
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  external: ['bufferutil', 'utf-8-validate'],
+});
+execFileSync('ruby', ['dsh-plugin/native/project.rb'], { stdio: 'inherit' });
+execFileSync(
+  'xcodebuild',
+  [
+    '-quiet',
+    '-project',
+    native + '/DSHWorker.xcodeproj',
+    '-scheme',
+    'DSHWorker',
+    '-configuration',
+    'Release',
+    '-destination',
+    'platform=macOS,arch=arm64',
+    '-derivedDataPath',
+    'build/dsh-derived',
+    'build',
+  ],
+  { stdio: 'inherit' },
+);
+const app = 'build/dsh-derived/Build/Products/Release/DSHWorker.app';
+execFileSync('codesign', ['--verify', '--strict', app]);
+for (const file of ['package.json', 'gateway.mjs', 'registry.mjs', 'worker.mjs', 'cordis.patch.yml', 'README.md'])
+  await cp('dsh-plugin/' + file, stage + '/' + file);
+await cp('LICENSE', stage + '/LICENSE');
+await cp(app, stage + '/DSHWorker.app', { recursive: true, verbatimSymlinks: true });
+await build({
+  entryPoints: ['dsh-plugin/host.mjs'],
+  outfile: stage + '/host.mjs',
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  external: ['./worker.mjs'],
+});
+const clientBundle = await build({
+  entryPoints: ['dsh-plugin/client.jsx'],
+  bundle: true,
+  platform: 'browser',
+  format: 'cjs',
+  target: 'es2022',
+  loader: { '.css': 'text' },
+  external: ['react', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-model-selection'],
+  write: false,
+});
+await writeFile(
+  stage + '/client.js',
+  'window.__ModuleLoader__.load({id:"dsh-agent-connect",factory(require){const module={exports:{}};const exports=module.exports;\n' +
+    clientBundle.outputFiles[0].text +
+    '\nreturn module.exports;}});\n',
+);
+await mkdir('release', { recursive: true });
+execFileSync('npm', ['pack', '--silent', '--pack-destination', resolve('release')], {
+  cwd: stage,
+  stdio: 'inherit',
+});

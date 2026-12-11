@@ -1,0 +1,516 @@
+import { turnFiles } from './git.mjs';
+import { createHash } from 'node:crypto';
+import { applyChatPatch } from '../src/relay/sync.ts';
+
+// DSH Session format the journal is written in (dsh-session SESSION_FORMAT_VERSION).
+const SESSION_FORMAT_VERSION = 4;
+export const sessionId = (key) => 'agent-connect-' + createHash('sha256').update(key).digest('hex');
+const text = (value) => (typeof value === 'string' ? value : JSON.stringify(value ?? ''));
+const millis = (value) => {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0)
+    return Math.round(value < 1e12 ? value * 1000 : value);
+  const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+const block = (value) => ({ type: 'text', text: value });
+const stream = (value, time, reasoning) =>
+  value
+    ? [
+        {
+          type: reasoning ? 'reasoning-chunks' : 'text-chunks',
+          index: 0,
+          time0: time,
+          dt: [],
+          texts: [value],
+        },
+      ]
+    : [];
+const turnStart = (turn) => millis(turn.started_at ?? turn.created_at);
+const turnEnd = (turn) => {
+  const end = millis(turn.ended_at ?? turn.completed_at);
+  if (end !== undefined) return end;
+  const start = turnStart(turn);
+  return start !== undefined && typeof turn.duration_ms === 'number' ? start + turn.duration_ms : undefined;
+};
+const itemTime = (item, done) =>
+  millis(done ? (item.ended_at ?? item.completed_at) : (item.started_at ?? item.created_at));
+const cancelled = new Set(['interrupted', 'cancelled', 'canceled', 'aborted', 'stopped']);
+// A model step that ended in an error is shown as the turn's failure even when
+// the person then stopped the turn; that error is what they stopped it for.
+const endReason = (turn, failure) => {
+  const outcome = String(turn.outcome ?? turn.status ?? '');
+  const stepFailed = (turn.steps || []).some((step) => step?.finish_reason === 'error');
+  if (turn.status === 'failed' || outcome === 'failed' || stepFailed)
+    return {
+      kind: 'error',
+      error: {
+        code: failure?.code || 'UNKNOWN',
+        message: turn.error?.message || failure?.message || (stepFailed ? '模型请求失败' : 'Agent 运行失败'),
+      },
+    };
+  if (cancelled.has(outcome) || cancelled.has(String(turn.status)))
+    return { kind: 'aborted', reason: { kind: 'legacy' } };
+  return { kind: 'completed' };
+};
+const retryFailure = (retry) => ({
+  message: String(retry?.error?.message || '模型请求失败'),
+  code: String(retry?.error?.code || retry?.error?.name || 'UNKNOWN'),
+});
+
+// Only the wire vocabulary changes here. DSH owns Markdown, tool rows, the
+// composer and all rendering. Original protocol IDs remain the write targets.
+// Every record carries a key that is stable for the life of the session so the
+// journal can only grow: a key that was already sent is never sent again.
+function turnEvents(source, row, receipts, number, model, diff, retries) {
+  const items = source.items,
+    start = turnStart(source),
+    end = turnEnd(source),
+    prefix = source.turn_id + ':';
+  const records = [];
+  const add = (key, type, data, time, surface = false) =>
+    records.push({ key: prefix + key, type, time, data, ...(surface ? { surfaceOp: 'append' } : {}) });
+  const step = { turn: number, step: 1 };
+  const running = source.status === 'running';
+  add('turn', 'turn/start', { turn: number }, start);
+  add('step', 'step/start', step, start);
+  let active;
+  for (const [index, item] of items.entries()) {
+    const id = sessionId(JSON.stringify([row.id, source.turn_id, item.item_id]));
+    if (item.type === 'user_message') {
+      const receipt = receipts.get(id);
+      const rpcId = receipt?.id;
+      add(
+        'u:' + id,
+        'user/message',
+        {
+          id,
+          role: 'user',
+          source: { kind: 'user', ...(rpcId && { rpcId }) },
+          content: receipt?.blocks?.length
+            ? [...(receipt.text ? [block(receipt.text)] : []), ...receipt.blocks]
+            : [block(item.text || '')],
+        },
+        itemTime(item) ?? start,
+        true,
+      );
+    } else if (item.type === 'assistant_message' || item.type === 'reasoning') {
+      const reasoning = item.type === 'reasoning',
+        value = item.text || '';
+      if (!value) continue;
+      if (running && index === items.length - 1) {
+        active = { id, text: value, reasoning, ...step };
+        continue;
+      }
+      add(
+        'a:' + id,
+        'assistant/message',
+        {
+          ...step,
+          message: {
+            id,
+            role: 'assistant',
+            source: { kind: 'model', provider: row.provider, model: model || row.provider },
+            content: [{ type: reasoning ? 'reasoning' : 'text', text: value }],
+          },
+          stream: stream(value, 0, reasoning),
+        },
+        itemTime(item, true),
+        true,
+      );
+    } else {
+      const name = item.name || item.type;
+      const input = item.input_text ?? item.input ?? item.text ?? {};
+      add('c:' + id, 'tool/call', { ...step, callId: id, name, arguments: text(input) }, itemTime(item));
+      if (item.status !== 'running' || !running) {
+        const failed = item.status === 'failed' || item.status === 'error';
+        add(
+          'r:' + id,
+          'tool/result',
+          {
+            ...step,
+            message: {
+              id: id + '-result',
+              role: 'tool',
+              source: { kind: 'tool', callId: id },
+              toolCallId: id,
+              content: [block(text(item.output ?? item.text ?? ''))],
+              ...(failed && { isError: true }),
+            },
+          },
+          itemTime(item, true),
+          true,
+        );
+      }
+    }
+  }
+  // Kimi reports a model retry only while it waits; the History keeps every
+  // attempt it saw so DSH's retry card survives the next turn update.
+  let failure;
+  if (retries?.size) {
+    const retryId = sessionId(JSON.stringify([row.id, source.turn_id, 'retry']));
+    const retryRecords = [];
+    for (const [attempt, retry] of [...retries].sort((a, b) => a[0] - b[0])) {
+      failure = retryFailure(retry);
+      retryRecords.push({
+        key: prefix + 'retry:' + attempt,
+        type: 'llm/retry',
+        time: retry.seen,
+        data: {
+          retryId,
+          ...step,
+          provider: row.provider,
+          mode: 'normal',
+          policyKey: 'agent-connect',
+          retry: attempt,
+          maxRetries: Math.max(attempt, (Number(retry.max_attempts) || attempt + 1) - 1),
+          delayMs: Math.max(0, Math.round(Number(retry.delay_ms) || 0)),
+          failure,
+        },
+      });
+      if (retry.started)
+        retryRecords.push({
+          key: prefix + 'retry-started:' + attempt,
+          type: 'llm/retry-started',
+          time: retry.started,
+          data: { retryId, ...step, retry: attempt },
+        });
+    }
+    let at = records.length;
+    while (at > 0 && records[at - 1].type !== 'user/message' && records[at - 1].type !== 'step/start') at--;
+    records.splice(at, 0, ...retryRecords);
+  }
+  if (!running) {
+    if (turnFiles(source, diff).length) add('changes', 'workspace/changes', { turn: number }, end, false);
+    add('step-end', 'step/end', step, end);
+    add('turn-end', 'turn/end', { turn: number, reason: endReason(source, failure) }, end);
+  }
+  return { records, active, start, end };
+}
+
+export class History {
+  conversation = { turns: [], interactions: [], hasMore: false };
+  records = [];
+  keys = [];
+  known = new Map();
+  sent = new Map();
+  ordinals = new Map();
+  closed = new Set();
+  numbers = new Map();
+  base = 0;
+  generation = 0;
+  revision = 0;
+  active = null;
+  receipts = new Map();
+  retries = new Map();
+  pending = [];
+  cache = new WeakMap();
+  older = new Map();
+  status = '';
+  initialized = false;
+  constructor(row) {
+    this.row = row;
+    this.time = millis(row.updatedAt) ?? Date.now();
+  }
+  update(data) {
+    this.status = data.status;
+    if (data.patch) this.conversation = applyChatPatch(this.conversation, data.patch);
+    this.initialized ||= data.received || this.conversation.turns.length > 0;
+    return this.project();
+  }
+  turns() {
+    const all = new Map(this.older);
+    for (const t of this.conversation.turns) all.set(t.turn_id, t);
+    return [...all.values()].sort((a, b) => a.ordinal - b.ordinal);
+  }
+  number(turn) {
+    let n = this.numbers.get(turn.turn_id);
+    if (n === undefined) {
+      this.turnOffset ??= this.conversation.hasMore ? 1000000 : 1;
+      n = Math.max(1, this.turnOffset + turn.ordinal - (this.origin ?? turn.ordinal));
+      this.numbers.set(turn.turn_id, n);
+    }
+    return n;
+  }
+  turnFor(number) {
+    for (const turn of this.turns()) if (this.numbers.get(turn.turn_id) === number) return turn;
+  }
+  matchReceipts(turn) {
+    for (const item of turn.items) {
+      if (item.type !== 'user_message') continue;
+      const id = sessionId(JSON.stringify([this.row.id, turn.turn_id, item.item_id]));
+      if (this.receipts.has(id)) continue;
+      const receipt = this.pending.find(
+        (p) =>
+          !p.known.has(id) &&
+          (p.text === item.text ||
+            (p.blocks?.length &&
+              (item.text || '').trimStart().startsWith((p.text + '\n\n<attachment').trimStart()))),
+      );
+      if (receipt) {
+        this.receipts.set(id, receipt);
+        this.pending.splice(this.pending.indexOf(receipt), 1);
+      }
+    }
+  }
+  noteRetry(turn) {
+    const live = turn.retry,
+      attempt = Number(live?.attempt);
+    let seen = this.retries.get(turn.turn_id);
+    if (live && Number.isInteger(attempt) && attempt > 0) {
+      if (!seen) this.retries.set(turn.turn_id, (seen = new Map()));
+      const now = Date.now();
+      // DSH opens a retry card at retry 1; attempts missed before we watched share the first seen error.
+      for (let n = 1; n <= attempt; n++)
+        if (!seen.has(n)) seen.set(n, { ...live, seen: now, ...(n < attempt && { started: now }) });
+    }
+    if (!seen) return;
+    const now = Date.now();
+    for (const [n, retry] of seen)
+      if (!retry.started && turn.status === 'running' && !(live && attempt === n)) retry.started = now;
+  }
+  events(turn) {
+    let value = this.cache.get(turn);
+    const diff = this.conversation.diffs?.[turn.turn_id];
+    if (!value || value.diff !== diff) {
+      this.matchReceipts(turn);
+      this.noteRetry(turn);
+      value = turnEvents(
+        turn,
+        this.row,
+        this.receipts,
+        this.number(turn),
+        this.conversation.model,
+        diff,
+        this.retries.get(turn.turn_id),
+      );
+      value.diff = diff;
+      value.fresh = true;
+      this.cache.set(turn, value);
+    } else value.fresh = false;
+    return value;
+  }
+  // Fill in times the Agent did not report. A record first seen live gets the
+  // moment it arrived; a record from a loaded page falls back to its turn's
+  // bounds, then to the next turn's start, so a turn never claims a duration
+  // the Agent never had.
+  resolve(record, value, next, live) {
+    let time = record.time;
+    if (time === undefined) {
+      if (live) time = Date.now();
+      else if (record.type === 'step/end' || record.type === 'turn/end' || record.type === 'workspace/changes')
+        time = value.end ?? next ?? Math.max(value.start ?? this.time, this.time);
+      else time = value.start ?? next ?? this.time;
+    }
+    if (value.start !== undefined) time = Math.max(time, value.start);
+    const event = { type: record.type, time, data: record.data, ...(record.surfaceOp && { surfaceOp: record.surfaceOp }) };
+    if (record.type === 'assistant/message')
+      event.data = {
+        ...record.data,
+        stream: record.data.stream.map((s) => ({ ...s, time0: time })),
+      };
+    return event;
+  }
+  remember(key, seq, turnId) {
+    this.known.set(key, seq);
+    let keys = this.sent.get(turnId);
+    if (!keys) this.sent.set(turnId, (keys = new Set()));
+    keys.add(key);
+  }
+  append(key, event, turnId) {
+    const seq = this.base + this.records.length;
+    this.records.push(event);
+    this.keys.push({ key, turnId });
+    this.remember(key, seq, turnId);
+    if (event.type === 'turn/end') this.closed.add(turnId);
+    return seq;
+  }
+  reset() {
+    const next = this.records.length ? this.base + this.records.length : this.base;
+    this.records = [];
+    this.keys = [];
+    this.known = new Map();
+    this.sent = new Map();
+    this.closed = new Set();
+    this.base = next;
+    this.generation++;
+  }
+  // Only a turn whose events were recomputed can have changed under a sent key.
+  diverged(groups) {
+    if (!this.records.length) return false;
+    const present = new Set();
+    for (const { turn, value } of groups) {
+      present.add(turn.turn_id);
+      const sent = this.sent.get(turn.turn_id);
+      if (!sent || !value.fresh) continue;
+      if (this.closed.has(turn.turn_id) && turn.status === 'running') return true;
+      const wanted = new Set(value.records.map((r) => r.key));
+      for (const key of sent) if (!wanted.has(key)) return true;
+    }
+    const minPresent = groups[0]?.turn.ordinal ?? Infinity;
+    for (const turnId of this.sent.keys())
+      if (!present.has(turnId) && (this.ordinals.get(turnId) ?? -Infinity) >= minPresent) return true;
+    return false;
+  }
+  project() {
+    const turns = this.turns();
+    if (turns.length) this.origin ??= turns[0].ordinal;
+    const groups = turns.map((turn) => ({ turn, value: this.events(turn) }));
+    const frames = [];
+    if (this.diverged(groups)) {
+      this.reset();
+      this.active = null;
+    }
+    if (!this.records.length && !this.generation) this.base = this.conversation.hasMore ? 2 ** 40 : 0;
+    const fresh = !this.records.length;
+    let firstEmitted = Infinity;
+    if (!fresh)
+      for (const turnId of this.sent.keys()) firstEmitted = Math.min(firstEmitted, this.ordinals.get(turnId) ?? Infinity);
+    // Older pages go in front of the journal; their seqs count down from base.
+    const older = fresh ? [] : groups.filter((g) => g.turn.ordinal < firstEmitted);
+    const prepend = [];
+    for (const [i, g] of older.entries()) {
+      const next = (older[i + 1] ?? groups.find((x) => x.turn.ordinal >= firstEmitted))?.value.start;
+      for (const record of g.value.records)
+        if (!this.known.has(record.key)) prepend.push({ record, turnId: g.turn.turn_id, event: this.resolve(record, g.value, next, false) });
+      this.ordinals.set(g.turn.turn_id, g.turn.ordinal);
+    }
+    if (prepend.length) {
+      this.base -= prepend.length;
+      this.records.unshift(...prepend.map((p) => p.event));
+      this.keys.unshift(...prepend.map((p) => ({ key: p.record.key, turnId: p.turnId })));
+      for (const [i, p] of prepend.entries()) {
+        this.remember(p.record.key, this.base + i, p.turnId);
+        if (p.event.type === 'turn/end') this.closed.add(p.turnId);
+      }
+    }
+    let nextActive;
+    const live = groups.filter((g) => fresh || g.turn.ordinal >= firstEmitted);
+    for (const [i, g] of live.entries()) {
+      const id = g.turn.turn_id;
+      this.ordinals.set(id, g.turn.ordinal);
+      const next = live[i + 1]?.value.start;
+      if (!this.closed.has(id))
+        for (const record of g.value.records) {
+          if (this.known.has(record.key)) continue;
+          const seq = this.append(record.key, this.resolve(record, g.value, next, !fresh), id);
+          if (!fresh) frames.push(this.record(seq - this.base));
+          if (this.closed.has(id)) break;
+        }
+      if (g.value.active) nextActive = g.value.active;
+    }
+    const frame = (f) => frames.push({ type: 'assistant-stream', frame: { ...f, revision: ++this.revision } });
+    if (
+      this.active &&
+      (!nextActive || this.active.id !== nextActive.id || !nextActive.text.startsWith(this.active.text))
+    ) {
+      const seq = this.known.get(this.active.key);
+      const outcome =
+        seq !== undefined
+          ? { kind: 'committed', eventType: 'assistant/message', seq }
+          : { kind: 'abandoned' };
+      frame({ type: 'end', attemptId: this.active.id, index: this.active.nextIndex, outcome });
+      this.active = null;
+    }
+    if (nextActive) {
+      const now = Date.now();
+      if (!this.active) {
+        const turn = groups.find((g) => g.value.active === nextActive)?.turn;
+        this.active = {
+          ...nextActive,
+          key: turn.turn_id + ':a:' + nextActive.id,
+          text: '',
+          nextIndex: 0,
+          chunks: [],
+          startedAfterSeq: this.cursor,
+        };
+        frame({
+          type: 'start',
+          attemptId: nextActive.id,
+          startedAfterSeq: this.cursor,
+          turn: nextActive.turn,
+          step: nextActive.step,
+        });
+      }
+      const delta = nextActive.text.slice(this.active.text.length);
+      if (delta) {
+        const chunk = {
+          type: nextActive.reasoning ? 'reasoning-delta' : 'text-delta',
+          index: 0,
+          text: delta,
+        };
+        this.active.chunks.push(...stream(delta, now, nextActive.reasoning));
+        frame({ type: 'chunk', attemptId: nextActive.id, index: this.active.nextIndex++, time: now, chunk });
+        this.active.text = nextActive.text;
+      }
+    }
+    return frames;
+  }
+  get hasMore() {
+    return this.olderHasMore ?? this.conversation.hasMore;
+  }
+  get cursor() {
+    return this.records.length ? this.base + this.records.length - 1 : this.base - 1;
+  }
+  record(i) {
+    return { type: 'event', event: { ...this.records[i], seq: this.base + i } };
+  }
+  page(request = {}) {
+    const end = Math.min(
+      this.records.length,
+      (request.beforeSeq ?? this.cursor + 1) - this.base,
+      (request.throughSeq ?? this.cursor) + 1 - this.base,
+    );
+    let start = Math.max(0, end),
+      count = 0;
+    const max = Math.max(1, Math.min(request.maxMessages ?? 35, 250));
+    while (start > 0) {
+      const event = this.records[--start];
+      if (event.type === 'user/message') count++;
+      if (count >= max && event.type === 'turn/start') break;
+    }
+    return {
+      records: this.records.slice(start, Math.max(start, end)).map((_, i) => this.record(start + i)),
+      hasMore: start > 0 || this.hasMore,
+    };
+  }
+  opening(request, summary) {
+    const a = this.active;
+    const first = this.records[0]?.time;
+    return {
+      type: 'snapshot',
+      header: {
+        version: SESSION_FORMAT_VERSION,
+        id: summary.sessionId,
+        createdAt: Math.min(first ?? this.time, this.time),
+        ...(summary.cwd && { cwd: summary.cwd }),
+        isSeeded: false,
+      },
+      cursor: this.cursor,
+      ...this.page(request),
+      projections: { asOfSeq: this.cursor, values: { ...summary.projections.values } },
+      ...(request.assistantStream && {
+        assistantStream: {
+          revision: this.revision,
+          ...(a && {
+            activeAttempt: {
+              attemptId: a.id,
+              startedAfterSeq: a.startedAfterSeq,
+              turn: a.turn,
+              step: a.step,
+              nextIndex: a.nextIndex,
+              stream: a.chunks,
+            },
+          }),
+        },
+      }),
+    };
+  }
+  expect(id, prompt, blocks = []) {
+    const known = new Set(this.records.filter((r) => r.type === 'user/message').map((r) => r.data.id));
+    const item = { id, text: prompt, known, blocks };
+    this.pending.push(item);
+    return () => {
+      this.pending = this.pending.filter((p) => p !== item);
+    };
+  }
+}

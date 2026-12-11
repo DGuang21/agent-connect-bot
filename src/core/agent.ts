@@ -35,7 +35,7 @@ export interface ChatAgent {
   review?(device: string, session: string, target: ReviewTarget, detached?: boolean): Promise<{ reviewThreadId: string }>;
   steer?(device: string, session: string, text: string, messageId: string): Promise<unknown>;
   rollback?(device: string, session: string, turns: number): Promise<unknown>;
-  workspaceDiff?(device: string, cwd: string, session?: string): Promise<{ sha: string; diff: string }>;
+  workspaceDiff?(device: string, cwd: string, session?: string, forge?: boolean): Promise<{ sha: string; diff: string }>;
   compact?(device: string, session: string, instruction?: string): Promise<unknown>;
   suspend?(): void;
 }

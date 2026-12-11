@@ -8,7 +8,21 @@ export class ConversationPool {
   private side = '';
   private retained = new Set<string>();
   private waiters = new Map<string, Set<() => void>>();
-  private notify(key: string) { const set = this.waiters.get(key); if (set) for (const wake of [...set]) wake(); }
+  private observers = new Map<string, Set<() => void>>();
+  private notify(key: string) {
+    const waiters = this.waiters.get(key), observers = this.observers.get(key);
+    if (waiters) for (const wake of [...waiters]) wake();
+    if (observers) for (const update of [...observers]) update();
+  }
+  // Host views can follow a pooled conversation without opening another provider connection.
+  observe(key: string, update: () => void) {
+    const listeners = this.observers.get(key) || new Set<() => void>();
+    this.observers.set(key, listeners); listeners.add(update);
+    return () => {
+      listeners.delete(update);
+      if (!listeners.size) this.observers.delete(key);
+    };
+  }
   protect(key: string) { this.selected = key; }
   protectSide(key: string) { this.side = key; }
   retain(keys: Set<string>) { this.retained = keys; }
@@ -36,11 +50,11 @@ export class ConversationPool {
       if (frame.type === 'turns') current.loaded = true;
       this.changed(current, frame); this.notify(key);
     }, status => { if (this.entries.get(key) === current) { current.status = status; this.changed(current); this.notify(key); } });
-    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); } }).catch(() => {});
+    void client.capabilities?.(device, session, cwd).then(caps => { if (this.entries.get(key) === current) { current.capabilities = { ...caps, ...(current.capabilities.readOnly && !caps.readOnly ? { readOnly: current.capabilities.readOnly } : {}) }; this.changed(current); this.notify(key); } }).catch(() => {});
     this.trim(key); return current;
   }
   private trim(selected: string) {
-    const idle = [...this.entries.values()].filter(e => e.key !== selected && e.key !== this.selected && e.key !== this.side && !this.retained.has(e.key) && !e.conversation.turns.some(t => t.status === 'running') && !e.conversation.interactions.length).sort((a, b) => a.touched - b.touched);
+    const idle = [...this.entries.values()].filter(e => e.key !== selected && e.key !== this.selected && e.key !== this.side && !this.retained.has(e.key) && !this.observers.has(e.key) && !e.conversation.turns.some(t => t.status === 'running') && !e.conversation.interactions.length).sort((a, b) => a.touched - b.touched);
     while (this.entries.size > this.limit && idle.length) this.close(idle.shift()!.key);
   }
   close(key: string) { const entry = this.entries.get(key); this.entries.delete(key); entry?.stop?.(); this.notify(key); }

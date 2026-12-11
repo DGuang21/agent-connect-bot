@@ -383,22 +383,24 @@ export class KimiClient {
    * lists changed paths, then `fs:diff` reads each file (at most 60, 4 at a time,
    * so one refresh stays well under the relay's per-minute request budget).
    */
-  async workspaceDiff(device: string, cwd: string, session?: string) {
+  async workspaceDiff(device: string, cwd: string, session?: string, forge = false) {
     if (!session) throw new Error('该对话没有可用的 Kimi 会话');
     if (!kimiFsActions(await this.schema(device))) throw new Error('当前 Kimi 主机没有提供工作区改动');
     const fs = (action: string, body: unknown) => this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/fs:${action}`), body).catch(error => { throw kimiActionError(error); });
-    const status = await fs('git_status', { root: cwd, include_pull_request: false });
-    const paths = Object.entries((status?.entries || {}) as Record<string, string>).filter(([, state]) => !['clean', 'ignored'].includes(state)).map(([path]) => path).sort().slice(0, 60);
+    const status = await fs('git_status', { root: cwd, include_pull_request: forge });
+    const changed = Object.entries((status?.entries || {}) as Record<string, string>).filter(([, state]) => !['clean', 'ignored'].includes(state)).map(([path]) => path).sort();
+    const paths = changed.slice(0, 60), incomplete: string[] = [];
     const diffs: string[] = new Array(paths.length).fill('');
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, paths.length) }, async () => {
       while (next < paths.length) {
         const index = next++;
         const value = await fs('diff', { root: cwd, path: paths[index] }).catch(() => undefined);
+        if (typeof value?.diff !== 'string' || !value.diff.trim() || value.truncated) incomplete.push(paths[index]);
         diffs[index] = typeof value?.diff === 'string' ? value.diff.replace(/\n?$/, '\n') : '';
       }
     }));
-    return { sha: 'HEAD', diff: diffs.join('') };
+    return { ...(forge && { pullRequest: status?.pullRequest?.url ?? status?.pull_request?.url, remote: status?.remoteUrl ?? status?.originUrl, untracked: paths.filter(path => status?.entries?.[path] === 'untracked') }), sha: 'HEAD', diff: diffs.join(''), branch: typeof status?.branch === 'string' ? status.branch : undefined, ahead: status?.ahead, behind: status?.behind, changedCount: changed.length, incomplete: incomplete.sort() };
   }
   /** Configured MCP servers with their login state and how many tools this session loaded from each. */
   async mcpStatus(device: string, session: string) {

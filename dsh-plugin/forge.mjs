@@ -1,0 +1,259 @@
+import { forgeDiff } from './git.mjs';
+
+const serviceKey = 'agentConnectForgePanel';
+const worktree = {
+  editable: false,
+  blocker: 'read-only',
+  request: null,
+  created: null,
+  creation: null,
+  failure: null,
+  missing: null,
+  restoration: null,
+  waiting: null,
+};
+const owned = (id) => typeof id === 'string' && id.startsWith('agent-connect-');
+
+export class RemoteForge {
+  constructor(ctx, source) {
+    this.ctx = ctx;
+    this.source = source;
+    this.cache = new Map();
+    this.listeners = new Map();
+    this.queue = Promise.resolve();
+    this.ready = ctx.storage.backend
+      .get('json')
+      .kv.open({
+        name: 'agent_connect_forge',
+        version: 1,
+        tables: [],
+        hasGlobal: true,
+      })
+      .then(async (unit) => {
+        this.unit = unit;
+        const { global } = await unit.loadAll();
+        this.saved = global ?? {};
+      });
+    ctx.effect(() => () => this.close());
+  }
+  async close() {
+    await this.queue;
+    await this.ready;
+    await this.unit.close();
+  }
+  notify(id) {
+    for (const listener of this.listeners.get(id) ?? []) listener();
+  }
+  row(id) {
+    const row = this.source.rows.get(id)?.row;
+    if (!row) throw Error('该 Agent 会话不可用');
+    return row;
+  }
+  // Never turn a device cwd into the host cwd. Only the device resolves it.
+  async read(id, refresh = false) {
+    await this.source.start();
+    const row = this.row(id);
+    const cached = this.cache.get(id);
+    if (cached && (!refresh || cached.pending) && cached.key === row.cwd && cached.until > Date.now())
+      return cached.result;
+    const entry = { key: row.cwd, until: Date.now() + 120000, pending: true };
+    entry.result = (async () => {
+      try {
+        const git = await this.source.call('workspaceDiff', { key: row.id, forge: true, refresh });
+        const ref =
+          typeof git.pullRequest === 'string' && this.ctx.forge.changeRequestFromUrl(git.pullRequest);
+        const repository =
+          (typeof git.remote === 'string' && this.ctx.forge.repositoryFromRemote(git.remote)) ||
+          ref?.repository ||
+          null;
+        const signal = AbortSignal.timeout(12000);
+        const [readiness, refs] = await Promise.all([
+          repository ? this.ctx.forge.readiness(repository, signal).catch(() => null) : null,
+          ref
+            ? [ref]
+            : repository && git.branch
+              ? this.ctx.forge.findByHead(repository, git.branch, signal).catch(() => [])
+              : [],
+        ]);
+        return { git, repository, readiness, urls: refs.map((r) => this.ctx.forge.changeRequestUrl(r)) };
+      } catch (e) {
+        entry.until = Date.now() + 5000;
+        return { error: e.message, repository: null, readiness: null, urls: [] };
+      } finally {
+        entry.pending = false;
+      }
+    })();
+    this.cache.delete(id);
+    this.cache.set(id, entry);
+    if (this.cache.size > 32) this.cache.delete(this.cache.keys().next().value);
+    return entry.result;
+  }
+  entries(id, data) {
+    const bindings = { ...Object.fromEntries(data.urls.map((url) => [url, 'discover'])), ...this.saved[id] };
+    return Object.entries(bindings).filter(([, action]) => action !== 'dismiss');
+  }
+  session(id, data) {
+    // Detached projection input solely for the official GitHub controller's
+    // binding checks. /dev/null cannot be inspected as a host git checkout.
+    const seed = this.entries(id, data).map(([url, action], seq) => ({
+      type: 'plugin:forge-session/binding',
+      ignorable: true,
+      seq,
+      time: 0,
+      data: { url, action },
+    }));
+    return this.ctx.sessions.prepare(id, { seed, meta: { cwd: '/dev/null' } });
+  }
+  bind(id, url, action) {
+    const next = this.queue.then(async () => {
+      await this.ready;
+      this.row(id);
+      const ref = this.ctx.forge.changeRequestFromUrl(url);
+      if (!ref) throw Error('DSH 未识别此变更请求地址');
+      const canonical = this.ctx.forge.changeRequestUrl(ref);
+      const saved = { ...this.saved, [id]: { ...this.saved[id], [canonical]: action } };
+      await this.unit.setGlobal(saved);
+      this.saved = saved;
+      this.notify(id);
+    });
+    this.queue = next.catch(() => {});
+    return next;
+  }
+  async *follow(id, signal) {
+    await this.ready;
+    const listeners = this.listeners.get(id) ?? new Set();
+    this.listeners.set(id, listeners);
+    let wake,
+      dirty = true;
+    const notify = () => {
+      dirty = true;
+      wake?.();
+    };
+    listeners.add(notify);
+    const watches = new Map();
+    signal.addEventListener('abort', notify, { once: true });
+    try {
+      while (!signal.aborted) {
+        if (!dirty)
+          await new Promise((resolve) => {
+            wake = resolve;
+          });
+        if (signal.aborted) break;
+        dirty = false;
+        const data = await this.read(id);
+        const row = this.row(id);
+        const entries = this.ctx.forgeSession.changeRequests(this.session(id, data));
+        const visible = new Set(entries.map((e) => e.url));
+        for (const [url, stop] of watches)
+          if (!visible.has(url)) {
+            stop();
+            watches.delete(url);
+          }
+        for (const e of entries)
+          if (e.ref && !watches.has(e.url)) watches.set(e.url, this.ctx.forge.watch(e.ref, notify));
+        const git = data.git;
+        const files = git ? forgeDiff(git, null).files : [];
+        yield {
+          directory: row.cwd || '',
+          checkout: git
+            ? {
+                state: 'ready',
+                checkout: {
+                  root: row.cwd,
+                  branch: git.branch || null,
+                  linked: false,
+                  commit: git.commit || null,
+                },
+              }
+            : { state: 'failed', message: data.error },
+          repository: data.repository,
+          readiness: data.readiness,
+          worktree,
+          changeRequests: entries.map((e) => ({ ...e, snapshot: e.update?.snapshot ?? null })),
+          local: git
+            ? {
+                base: git.sha || 'HEAD',
+                files: files.map(({ path, additions, deletions, binary }) => ({
+                  path,
+                  additions,
+                  deletions,
+                  binary,
+                })),
+              }
+            : null,
+        };
+      }
+    } finally {
+      signal.removeEventListener('abort', notify);
+      listeners.delete(notify);
+      if (!listeners.size) this.listeners.delete(id);
+      for (const stop of watches.values()) stop();
+    }
+  }
+  async call(method, id, args) {
+    await this.ready;
+    if (method === 'track' || method === 'dismiss') return this.bind(id, args[0], method);
+    const data = await this.read(id, method === 'refresh');
+    if (method === 'refresh') {
+      for (const [url] of this.entries(id, data)) {
+        const ref = this.ctx.forge.changeRequestFromUrl(url);
+        if (ref) this.ctx.forge.refresh(ref);
+      }
+      this.notify(id);
+      return;
+    }
+    const git = data.git;
+    if (method === 'localDiff') {
+      if (!git) throw Error(data.error);
+      const scope = args[0];
+      const kimi = this.row(id).provider === 'kimi';
+      if (scope.kind === 'branch' && (scope.base || scope.commits || kimi))
+        throw Error(
+          kimi ? '此 Agent 提供相对 HEAD 的改动，请选择「未提交」。' : '远端未提供所选基准的比较。',
+        );
+      if (scope.kind !== (kimi ? 'uncommitted' : 'branch'))
+        throw Error(kimi ? '远端仅提供未提交改动。' : '远端仅提供相对上游基准的分支改动。');
+      return forgeDiff(git, kimi ? null : git.sha || null);
+    }
+    if (method === 'diffBases')
+      return {
+        automatic: git && this.row(id).provider !== 'kimi' ? { name: git.sha, worktree: false } : null,
+        remote: [],
+        local: [],
+      };
+    if (method === 'worktreeCleanup') return null;
+    // Code-host reads and confirmed actions use the same native controller and
+    // GitHub provider as ordinary DSH sessions, including head-SHA checks.
+    if (
+      /^changeRequest(Checks|Commits|Diff|Text|Viewed|Review|ReviewWrite)$/.test(method) ||
+      [
+        'setFileViewed',
+        'submitReview',
+        'markReady',
+        'merge',
+        'rerunChecks',
+        'requestReviews',
+        'reviewerCandidates',
+        'updateBranch',
+      ].includes(method)
+    ) {
+      return this.ctx.forgePanel[method](this.session(id, data), ...args);
+    }
+    throw Error('当前远端 Agent 未提供此 Git 操作');
+  }
+}
+
+export function forgeEndpoint(ctx, adapter) {
+  const native = ctx.forgePanel;
+  const endpoint = { typertRemote: null };
+  endpoint.typertRemote = Object.freeze({ service: endpoint, serviceKey, namespace: 'forgePanel' });
+  for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(native))) {
+    if (name === 'constructor' || typeof native[name] !== 'function') continue;
+    endpoint[name] = (id, ...args) => {
+      if (owned(id))
+        return name === 'follow' ? adapter.follow(id, args.at(-1)) : adapter.call(name, id, args);
+      return native[name](id, ...args);
+    };
+  }
+  ctx.provide(serviceKey, endpoint);
+}
