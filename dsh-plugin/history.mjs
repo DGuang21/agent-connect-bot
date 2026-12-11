@@ -13,6 +13,18 @@ const millis = (value) => {
   return Number.isFinite(parsed) ? parsed : undefined;
 };
 const block = (value) => ({ type: 'text', text: value });
+// Agent Connect prepends routing rules and handoff briefs to prompts; the person
+// sees and matches only what they typed. Stacked blocks end at the last closing tag.
+export function visibleUserText(value) {
+  let clean = String(value || '');
+  for (const tag of ['agent_connect_dispatch_context', 'system-reminder']) {
+    const open = clean.indexOf('<' + tag + '>');
+    if (open < 0) continue;
+    const close = clean.lastIndexOf('</' + tag + '>');
+    clean = close > open ? clean.slice(0, open) + clean.slice(close + tag.length + 3) : clean.slice(0, open);
+  }
+  return clean.trim();
+}
 const stream = (value, time, reasoning) =>
   value
     ? [
@@ -88,7 +100,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
           source: { kind: 'user', ...(rpcId && { rpcId }) },
           content: receipt?.blocks?.length
             ? [...(receipt.text ? [block(receipt.text)] : []), ...receipt.blocks]
-            : [block(item.text || '')],
+            : [block(visibleUserText(item.text))],
         },
         itemTime(item) ?? start,
         true,
@@ -239,12 +251,12 @@ export class History {
       if (item.type !== 'user_message') continue;
       const id = sessionId(JSON.stringify([this.row.id, turn.turn_id, item.item_id]));
       if (this.receipts.has(id)) continue;
+      const typed = visibleUserText(item.text);
       const receipt = this.pending.find(
         (p) =>
           !p.known.has(id) &&
-          (p.text === item.text ||
-            (p.blocks?.length &&
-              (item.text || '').trimStart().startsWith((p.text + '\n\n<attachment').trimStart()))),
+          (typed === p.text.trim() ||
+            (p.blocks?.length && typed.startsWith((p.text + '\n\n<attachment').trim()))),
       );
       if (receipt) {
         this.receipts.set(id, receipt);

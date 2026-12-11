@@ -57,6 +57,18 @@ test('DSH native journals keep older pages contiguous and finish a live reply on
   assert.equal((final.at(-1) as any).frame.outcome.kind, 'committed');
 });
 
+test('DSH shows and confirms only the typed prompt when Agent Connect prepended routing rules', () => {
+  const h = new History(row);
+  h.update(baseline([turn(1)]));
+  h.expect('request-2', 'check');
+  const wrapped = '<agent_connect_dispatch_context>rules\n(repeated)</agent_connect_dispatch_context>\ncheck';
+  const live = h.update(baseline([turn(1), turn(2, wrapped, 'ok')]));
+  const users = live.filter((r: any) => r.event?.type === 'user/message') as any[];
+  assert.equal(users.length, 1);
+  assert.equal(users[0].event.data.source.rpcId, 'request-2');
+  assert.deepEqual(users[0].event.data.content, [{ type: 'text', text: 'check' }]);
+});
+
 test('DSH journals only grow: a tool result inside a running turn never moves sent seqs', () => {
   const h = new History(row);
   const tool = (status: string) => ({ item_id: 't', type: 'command_execution', name: 'shell', input_text: 'ls', output: status === 'running' ? undefined : 'a\nb', status });

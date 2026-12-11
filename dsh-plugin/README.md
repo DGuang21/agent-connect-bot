@@ -3,7 +3,7 @@
 适用于 Apple Silicon Mac 上的 DeepSeek Harness 桌面版 0.2.2-rc.5。安装到日常使用的桌面配置，在项目根目录运行
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/release/dsh-agent-connect-0.4.22.tgz"
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/release/dsh-agent-connect-0.4.23.tgz"
 ```
 
 重新打开 DeepSeek Harness。展开左侧的设备和项目，选择会话即可用 DSH 的聊天页继续。配对、历史缓存、分页、连接复用和实时回复沿用 Agent Connect 的协议实现。
