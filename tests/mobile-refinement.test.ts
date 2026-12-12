@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { RecentChats, previewTurns } from '../src/relay/preview';
 import { RelayMobile, type MobileState } from '../src/relay/mobile';
 import { fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userBubble, userMessage } from '../src/mobile/presentation';
 import { emptyConversation, type Conversation } from '../src/core/kimi';
@@ -43,7 +44,7 @@ test('mobile groups local and remote Codex together while retaining device targe
 async function legacy() {
   const f = fixture(); f.reply('sync', null, '手机端不支持此操作'); await new Promise(resolve => setTimeout(resolve, 0)); return f;
 }
-test('mobile renders only the current client payload without conversation caching or content rewriting', async () => {
+test('mobile uses a read-only preview without rewriting the original Mac payload or outgoing text', async () => {
   const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve();
     let pending = f.client.select('a'); f.reply('select'); await pending;
@@ -51,11 +52,12 @@ test('mobile renders only the current client payload without conversation cachin
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: raw } });
     assert.deepEqual(f.state().conversation, raw);
     pending = f.client.select('b'); f.reply('select'); await pending;
-    pending = f.client.select('a'); assert.deepEqual(f.state().conversation, emptyConversation()); f.reply('select'); await pending;
+    pending = f.client.select('a'); assert.deepEqual(f.state().conversation.turns[0].items, raw.turns[0].items); assert.equal(f.state().capabilities, null); f.reply('select'); await pending;
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: raw } });
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '正在连接', conversation: emptyConversation() } });
-    assert.deepEqual(f.state().conversation, emptyConversation());
+    assert.deepEqual(f.state().conversation, raw);
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: emptyConversation() } });
+    assert.deepEqual(f.state().conversation, emptyConversation());
     const count = f.sent.length; await f.client.select('a'); assert.equal(f.sent.length, count);
     const params = { key: 'a', text: '  /goal exact text\n', messageId: 'id' };
     pending = f.client.request('send', params); assert.deepEqual(f.sent.at(-1).params, params); f.reply('send'); await pending;
@@ -64,16 +66,16 @@ test('mobile renders only the current client payload without conversation cachin
 test('a late snapshot response cannot overwrite a newer pushed snapshot', async () => {
   const f = await legacy(); try { f.frame({ type: 'event', event: 'snapshot', data: snapshot(['new']) }); f.reply('snapshot', snapshot(['old'])); await Promise.resolve(); assert.equal(f.state().snapshot.sessions[0].id, 'new'); } finally { f.client.stop(); }
 });
-test('host disconnect clears all remote content and approvals, ignores late events and disables operations', async () => {
+test('brief host disconnect keeps the last screen read-only, drops approvals and ignores late events', async () => {
   const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve(); const selected = f.client.select('a'); f.reply('select'); await selected;
     const c = { ...chat('live'), interactions: [{ interaction_id: 'approval' }] };
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: c } });
     f.frame({ type: 'event', event: 'chat', data: { key: 'b', status: '已连接', conversation: chat('wrong') } }); assert.equal(f.state().conversation.turns[0].items[0].text, 'live');
-    f.frame({ type: 'host', online: false }); assert.equal(f.state().conversation.interactions.length, 0); assert.equal(f.state().conversation.turns.length, 0); assert.equal(f.state().snapshot.sessions.length, 0);
+    f.frame({ type: 'host', online: false }); assert.equal(f.state().conversation.interactions.length, 0); assert.equal(f.state().conversation.turns[0].items[0].text, 'live'); assert.equal(f.state().snapshot.sessions.length, 2);
     f.frame({ type: 'event', event: 'chat', data: { key: 'a', status: '已连接', conversation: c } });
     f.frame({ type: 'event', event: 'snapshot', data: snapshot() });
-    assert.equal(f.state().conversation.turns.length, 0); assert.equal(f.state().snapshot.sessions.length, 0);
+    assert.equal(f.state().conversation.turns[0].items[0].text, 'live'); assert.equal(f.state().snapshot.sessions.length, 2);
     await assert.rejects(f.client.request('send'), /恢复/);
     f.frame({ type: 'unauthorized' }); assert.equal(f.revoked(), true); assert.equal(f.state().conversation.turns.length, 0);
   } finally { f.client.stop(); }
@@ -122,7 +124,7 @@ test('tool arguments and incomplete Markdown fences remain readable without trea
   assert.equal(promptText('hello<agent_connect_dispatch_context>hidden</agent_connect_dispatch_context>'), 'hello<agent_connect_dispatch_context>hidden</agent_connect_dispatch_context>');
 });
 
-test('transport loss discards the client view and rejects an outstanding write without replay', async () => {
+test('explicit shutdown discards the client view and rejects an outstanding write without replay', async () => {
   const f = await legacy(); try {
     f.reply('snapshot', snapshot()); await Promise.resolve();
     const selected = f.client.select('a'); f.reply('select'); await selected;
@@ -157,4 +159,72 @@ test('current Mac builds stream patches; a patch that does not fit triggers one 
     f.frame({ type: 'event', event: 'chat.patch', data: { key: 'b', generation: 2, status: '已连接', patch: { turns: [{ id: 'missing', append: [] }] } } });
     assert.ok(f.sent.filter(v => v.method === 'sync').length <= before + 1);
   } finally { f.client.stop(); }
+});
+
+test('reopening shows the latest cached text immediately, ignores stale generations and merges against the wire base', async () => {
+  const f = fixture();
+  try {
+    f.frame({ type: 'event', event: 'snapshot', data: snapshot() });
+    f.reply('sync'); await Promise.resolve();
+    const open = async (key: string) => {
+      const selecting = f.client.select(key);
+      f.reply('select'); await selecting;
+      return f.sent.filter(v => v.method === 'select').at(-1).params.selection;
+    };
+    const push = (selection: number, generation: number, patch: any, preview = false) => f.frame({
+      type: 'event', event: 'chat.patch', data: { key: 'a', selection, generation, status: preview ? '正在同步' : '已连接', preview, patch },
+    });
+    const first = await open('a');
+    push(first, 1, { reset: { ...chat('yesterday'), interactions: [{ interaction_id: 'expired' }] } });
+    await open('b');
+    const third = await open('a');
+    const shown = () => f.state().conversation.turns.at(-1)?.items.at(-1)?.text;
+    assert.equal(shown(), 'yesterday');
+    assert.deepEqual(f.state().conversation.interactions, []);
+    push(first, 1, { reset: chat('obsolete') });
+    const wire = new ChatSync();
+    push(third, 3, wire.next(chat('yes')), true);
+    assert.equal(shown(), 'yesterday');
+    assert.equal(f.state().capabilities, null);
+    push(third, 3, wire.next(chat('yes!')));
+    assert.equal(shown(), 'yes!');
+    push(third, 2, { reset: chat('late') });
+    assert.equal(shown(), 'yes!');
+    f.client.pause(); f.client.start();
+    assert.equal(f.state().online, true);
+    assert.equal(f.sent.filter(v => v.method === 'select').length, 3);
+    f.frame({ type: 'host', online: false });
+    f.frame({ type: 'host', online: true });
+    assert.equal(shown(), 'yes!');
+    const selection = f.sent.filter(v => v.method === 'select').at(-1).params.selection;
+    push(selection, 1, { reset: emptyConversation() }, true);
+    assert.equal(shown(), 'yes!');
+    push(selection, 1, { reset: chat('fresh') });
+    assert.equal(shown(), 'fresh');
+    await open('b');
+    f.frame({ type: 'event', event: 'snapshot', data: snapshot(['b']) });
+    await open('a');
+    assert.equal(shown(), undefined);
+  } finally { f.client.stop(); }
+});
+
+test('recent chat tails are bounded, read-only and never include stale controls or oversized data', () => {
+  const turns = Array.from({length: 60}, (_, i) => ({
+    turn_id: String(i), ordinal: i, status: 'running', items: [
+      { item_id: 'm', type: 'assistant_message', text: String(i) },
+      { item_id: 'o', type: 'tool_call', output: 'x'.repeat(100000) },
+    ],
+  }));
+  const preview = previewTurns(turns)!;
+  assert.equal(preview.turns.length, 12);
+  assert.equal(preview.turns.at(-1)?.items[0].text, '59');
+  assert.equal(preview.turns.at(-1)?.items.length, 1);
+  assert.equal(preview.turns.at(-1)?.status, 'ended');
+  assert.equal(turns.at(-1)?.status, 'running');
+  const history = new RecentChats();
+  for (let i = 0; i < 9; i++) history.remember(String(i), { ...chat('ok'), interactions: [{ interaction_id: 'x' }] });
+  assert.equal(history.take('0'), undefined);
+  assert.deepEqual(history.take('1')?.interactions, []);
+  history.clear();
+  assert.equal(history.take('8'), undefined);
 });

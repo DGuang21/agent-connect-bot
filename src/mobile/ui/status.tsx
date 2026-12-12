@@ -8,9 +8,9 @@ export function ConnectionBanner() {
   const { reconnect } = useRelay(), connected = useRelayState(s => s.connected), online = useRelayState(s => s.online), status = useRelayState(s => s.status);
   if (connected && online) return null;
   const waiting = !connected && /正在/.test(status);
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${connected ? 'Mac 已离线' : status}，轻点重试`} onPress={reconnect} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9, backgroundColor: color.fill, opacity: pressed ? 0.6 : 1 })}>
+  return <Pressable accessibilityRole="button" accessibilityLabel={`${connected ? 'Mac 已离线' : status}，轻点重试`} onPress={reconnect} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 9, backgroundColor: color.grouped, borderBottomWidth: 0.5, borderBottomColor: color.separator, opacity: pressed ? 0.95 : 1 })}>
     {waiting ? <ActivityIndicator size="small" /> : <Icon name="wifiSlash" size={14} color={color.orange} />}
-    <Text style={{ flex: 1, fontSize: 13, color: color.secondary }} numberOfLines={1}>{connected ? 'Mac 已离线，保持 Mac 客户端运行后自动恢复' : status}</Text>
+    <Text style={{ flex: 1, fontSize: 13, color: color.secondary }} numberOfLines={1}>{connected ? 'Mac 已离线，正在等待恢复连接' : status}</Text>
     {!waiting && <Text style={{ fontSize: 13, color: color.tint, fontWeight: '600' }}>重试</Text>}
   </Pressable>;
 }

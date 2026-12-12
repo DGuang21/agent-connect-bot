@@ -122,7 +122,7 @@ const pool = new ConversationPool((entry, frame) => {
     // streamed answer now instead of losing the deferred write on close.
     clearTimeout(cacheWrites.get(entry.key));
     cacheWrites.delete(entry.key);
-    saveInterrupted(entry.key, entry);
+    saveTranscript(entry.key, entry);
   } else cacheConversation(entry, frame?.type === 'turn.ended');
   dispatchJournal.event(entry.key, entry.conversation, frame);
   textDispatch.observe(entry, frame);
@@ -168,13 +168,13 @@ const hub = new AgentHub(clients, snapshot => {
     if (s && d?.access === 'ready' && d.status === 'online') setTimeout(() => { void select(chatKey).catch(() => {}); }, 0);
   }
 }, id => !hostedByDSH || (id !== 'qoder' && preferences.localAgents?.[id]?.enabled !== false));
-function saveInterrupted(key: string, { conversation, capabilities }: CachedConversation) {
+function saveTranscript(key: string, { conversation, capabilities }: CachedConversation) {
   void native('conversationCacheWrite', { key, value: { conversation, capabilities } }).catch(() => {});
 }
 const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand,
   key => { if (hostedByDSH) emit('dshInteraction', { key }); }, {
     read: async key => (await native<CachedConversation | null>('conversationCacheRead', { key }))?.conversation.turns,
-    save: (key, value) => { if (!pool.get(key)?.loaded) saveInterrupted(key, value); },
+    save: (key, value) => { if (!pool.get(key)?.loaded) saveTranscript(key, value); },
   });
 export const interactionState = relayWorkspace.interactions;
 const relay = new RelayHost({

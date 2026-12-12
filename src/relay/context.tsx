@@ -41,7 +41,7 @@ export function RelayProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const counter = generation, current = ++counter.current;
     void loadRelay().then(saved => { if (current === counter.current) open(saved); }, e => setError(errorMessage(e))).finally(() => { if (current === counter.current) setReady(true); });
-    const subscription = AppState.addEventListener('change', value => { if (value === 'active') client.current?.start(); else if (value === 'background') client.current?.stop(); });
+    const subscription = AppState.addEventListener('change', value => { if (value === 'active') client.current?.start(); else if (value === 'background') client.current?.pause(); });
     return () => { subscription.remove(); counter.current++; client.current?.stop(); client.current = null; };
   }, [open]);
   const pair = useCallback(async (link: string) => { const saved = await pairRelay(link, deviceName()); generation.current++; drafts.clear(); open(saved); }, [open, drafts]);

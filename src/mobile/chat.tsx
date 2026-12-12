@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View, type TextInputInstance } from 'react-native';
-import { Stack, router, useLocalSearchParams } from 'expo-router';
+import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
 import * as Crypto from 'expo-crypto';
 import type { Attachment, SendOptions } from '../core/agent';
@@ -26,23 +26,32 @@ export default function ChatScreen() {
 }
 function Chat({ chat }: { chat: string }) {
   const { request, select, drafts, pending } = useRelay();
+  const focused = useIsFocused();
   const session = useRelayState(s => s.snapshot.sessions.find(x => x.id === chat));
   const device = useRelayState(s => s.snapshot.devices.find(d => d.id === session?.deviceId));
+  const listReady = useRelayState(s => s.listReady);
   const online = useRelayState(s => s.connected && s.online), selected = useRelayState(s => s.key === chat);
   const conversation = useRelayState(s => s.key === chat ? s.conversation : null), chatStatus = useRelayState(s => s.key === chat ? s.chatStatus : '');
   const caps = useRelayState(s => s.key === chat ? s.capabilities : null), error = useRelayState(s => s.key === chat ? s.error : ''), features = useRelayState(s => s.workspace.features);
   const openFile = useCallback((path: string) => router.push({ pathname: '/artifact', params: { key: chat, path } }), [chat]);
   const [draft, setDraft] = useDraft(drafts, chat), [options, setOptions] = useState<SendOptions>({}), [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false), [olderBusy, setOlderBusy] = useState(false), [atBottom, setAtBottom] = useState(true);
-  const list = useRef<FlatList<TranscriptRow>>(null), input = useRef<TextInputInstance>(null), follow = useRef(true);
+  const list = useRef<FlatList<TranscriptRow>>(null), input = useRef<TextInputInstance>(null), dragged = useRef(false), paging = useRef(false);
   const offline = !!device && (device.status !== 'online' || device.access !== 'ready');
   const connected = online && selected && !offline && chatStatus === '已连接';
-  const rows = useMemo(() => conversation ? transcriptRows(conversation) : [], [conversation]);
+  // Offset zero is always the newest message, even while the older rows
+  // have unknown heights. Only reverse the local row array, never the history.
+  const rows = useMemo(() => conversation ? transcriptRows(conversation).reverse() : [], [conversation]);
   const running = !!conversation?.turns.some(t => t.status === 'running'), provider = session?.provider || '';
   const interactions = connected ? conversation?.interactions || [] : [];
-  useEffect(() => { if (session && online && !selected) void select(chat).catch(() => {}); }, [chat, !!session, online, selected, select]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (session?.unread && connected) void request('readState', { key: chat, read: true }).catch(() => {}); }, [session?.unread, connected, chat, request]);
-  const scrollEnd = useCallback((animated = true) => { follow.current = true; list.current?.scrollToEnd({ animated }); }, []);
+  const available = !!session;
+  useEffect(() => { if (focused && available && !selected) void select(chat).catch(() => {}); }, [chat, available, focused, selected, select]);
+  useEffect(() => { if (focused && session?.unread && connected) void request('readState', { key: chat, read: true }).catch(() => {}); }, [focused, session?.unread, connected, chat, request]);
+  const scrollEnd = useCallback((animated = true) => {
+    dragged.current = false;
+    setAtBottom(true);
+    list.current?.scrollToOffset({ offset: 0, animated });
+  }, []);
   const reuse = useCallback((text: string, quote: boolean) => {
     setDraft([drafts.get(chat), quote ? text.split('\n').map(l => '> ' + l).join('\n') + '\n' : text].filter(Boolean).join('\n\n')); setTimeout(() => input.current?.focus(), 250);
   }, [chat, drafts, setDraft]);
@@ -77,13 +86,19 @@ function Chat({ chat }: { chat: string }) {
   }, [chat, connected, sending, attachments, options, steer, request, pending, drafts, setDraft, scrollEnd]);
   const stop = useCallback(() => { tap(); void request('stop', { key: chat }).catch(e => Alert.alert('无法停止', errorMessage(e))); }, [chat, request]);
   const older = useCallback(async () => {
-    if (olderBusy || !conversation?.hasMore || !connected) return;
-    setOlderBusy(true); follow.current = false;
-    try { await request('older', { key: chat }); } catch (e) { Alert.alert('无法加载更早消息', errorMessage(e)); } finally { setOlderBusy(false); }
-  }, [olderBusy, conversation?.hasMore, connected, chat, request]);
-  const header = useCallback(({ item, index }: { item: TranscriptRow; index: number }) => <ChatRow row={item} provider={provider} header={item.kind === 'reply' && rows[index - 1]?.kind === 'user'} reuse={reuse} />, [provider, rows, reuse]);
+    if (paging.current || !conversation?.hasMore || !connected) return;
+    paging.current = true; dragged.current = false; setOlderBusy(true);
+    try { await request('older', { key: chat }); } catch (e) { Alert.alert('无法加载更早消息', errorMessage(e)); } finally { paging.current = false; setOlderBusy(false); }
+  }, [conversation?.hasMore, connected, chat, request]);
+  const header = useCallback(({ item, index }: { item: TranscriptRow; index: number }) => <ChatRow row={item} provider={provider} header={item.kind === 'reply' && rows[index + 1]?.kind === 'user'} reuse={reuse} />, [provider, rows, reuse]);
   const subtitle = session ? `${deviceName(device?.name || '') || agentName(provider)} · ${projectName(session.cwd)}` : '';
   const status = !online ? '' : !session ? '' : offline ? '设备离线，等待恢复连接' : chatStatus && chatStatus !== '已连接' ? chatStatus : '';
+  const [slow, setSlow] = useState(false);
+  const syncing = status === '正在连接' || status === '正在同步';
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(syncing), syncing ? 400 : 0);
+    return () => clearTimeout(timer);
+  }, [syncing]);
   const footer = <View style={{ gap: 14, paddingTop: 4 }}>
     {!!conversation?.error && <Text style={{ fontSize: 14, color: color.red }}>{conversation.error}</Text>}
     {!!error && <Text style={{ fontSize: 14, color: color.red }} onPress={() => void select(chat).catch(() => {})}>{error} · 轻点重试</Text>}
@@ -92,6 +107,7 @@ function Chat({ chat }: { chat: string }) {
     {running && connected && !interactions.length && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" /><Text style={{ fontSize: 14, color: color.secondary }}>{agentName(provider)} 正在处理</Text></View>}
   </View>;
   const empty = !online ? <Empty icon="wifiSlash" title="Mac 未连接" detail="Mac 恢复中转后，对话会继续同步。" />
+    : !listReady ? <Empty busy title="正在同步对话" />
     : !session ? <Empty icon="chat" title="对话已不在列表中" detail="它可能已在 Mac 上被删除或归档。" />
     : !connected ? <Empty busy title={chatStatus || '正在连接对话'} />
     : <Empty icon="sparkles" title="开始这个对话" detail={`任务会在 ${deviceName(device?.name || '') || '你的设备'} 上执行。`} />;
@@ -103,7 +119,7 @@ function Chat({ chat }: { chat: string }) {
       {options.skill && <Chip icon="sparkles" label={options.skill.name} clear={() => change({ skill: undefined })} />}
       {options.mode && <Chip icon="mode" label={caps?.modes.find(m => m.id === options.mode)?.name || options.mode} clear={() => change({ mode: undefined })} />}
     </View>}
-    <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接' : offline ? '设备离线，可先写草稿' : running && caps?.steer ? '补充指令，Agent 会在合适时机采纳' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={online && !sending}
+    <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接' : offline ? '设备离线，可先写草稿' : syncing && slow ? '正在同步最新消息，可先写草稿' : running && caps?.steer ? '补充指令，Agent 会在合适时机采纳' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={online && !sending}
       style={{ fontSize: 17, lineHeight: 22, color: color.label, minHeight: 36, maxHeight: 160, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 6 }} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <View style={{ flex: 1 }}><ComposerMenu caps={caps} options={options} change={change} current={{ model: conversation?.model, effort: conversation?.effort, permission: conversation?.permission }} disabled={!connected || sending} attach={attach} goal={editGoal} context={conversation?.context} /></View>
@@ -114,20 +130,26 @@ function Chat({ chat }: { chat: string }) {
     </View>
   </View>;
   return <>
-    <Stack.Screen options={{ title: session?.title || '对话', headerTransparent: true }} />
+    <Stack.Screen options={{ title: session?.title || '对话' }} />
     <Stack.Toolbar placement="right">
       <Stack.Toolbar.Button icon="info.circle" accessibilityLabel="对话信息" disabled={!session} onPress={() => router.push({ pathname: '/info/[key]', params: { key: chat } })} />
     </Stack.Toolbar>
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: color.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <FileOpener value={features.includes('artifact') && connected ? openFile : null}><FlatList ref={list} data={online ? rows : []} keyExtractor={r => r.id} renderItem={header} contentInsetAdjustmentBehavior="automatic" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
+      <FileOpener value={features.includes('artifact') && connected ? openFile : null}><FlatList ref={list} inverted data={rows} keyExtractor={r => r.id} renderItem={header} contentInsetAdjustmentBehavior="never" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: 16, gap: 18, flexGrow: 1, maxWidth: 820, width: '100%', alignSelf: 'center' }}
-        initialNumToRender={14} maxToRenderPerBatch={8} windowSize={11} removeClippedSubviews={false} maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: undefined }}
-        onScroll={e => { const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent; const near = contentSize.height - contentOffset.y - layoutMeasurement.height < 120; follow.current = near; if (near !== atBottom) setAtBottom(near); if (contentOffset.y < 200 && conversation?.hasMore) void older(); }} scrollEventThrottle={64}
-        onContentSizeChange={() => { if (follow.current) list.current?.scrollToEnd({ animated: false }); }}
-        ListHeaderComponent={<>{!!subtitle && <Text style={{ fontSize: 13, color: color.secondary, textAlign: 'center' }} numberOfLines={1}>{subtitle}</Text>}{conversation?.hasMore && <View style={{ paddingVertical: 10, alignItems: 'center' }}>{olderBusy ? <ActivityIndicator /> : <Text onPress={() => void older()} style={{ color: color.tint, fontSize: 14 }}>加载更早的消息</Text>}</View>}</>}
-        ListFooterComponent={online ? footer : undefined} ListEmptyComponent={empty} /></FileOpener>
+        initialNumToRender={10} maxToRenderPerBatch={6} windowSize={9} removeClippedSubviews={false}
+        maintainVisibleContentPosition={atBottom ? undefined : { minIndexForVisible: 0 }}
+        onScrollBeginDrag={() => { dragged.current = true; }}
+        onScroll={e => {
+          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+          const near = contentOffset.y < 80;
+          if (near !== atBottom) setAtBottom(near);
+          if (dragged.current && contentOffset.y > 0 && contentSize.height - contentOffset.y - layoutMeasurement.height < 180) void older();
+        }} scrollEventThrottle={48}
+        ListFooterComponent={<>{!!subtitle && <Text style={{ fontSize: 13, color: color.secondary, textAlign: 'center' }} numberOfLines={1}>{subtitle}</Text>}{conversation?.hasMore && <View style={{ paddingVertical: 10, alignItems: 'center' }}>{olderBusy ? <ActivityIndicator /> : <Text onPress={() => void older()} style={{ color: color.tint, fontSize: 14 }}>加载更早的消息</Text>}</View>}</>}
+        ListHeaderComponent={footer} ListEmptyComponent={empty} /></FileOpener>
       {!atBottom && rows.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="回到最新消息" onPress={() => scrollEnd()} style={{ position: 'absolute', right: 18, bottom: 150, width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: color.surface, borderWidth: 0.5, borderColor: color.separator }}><Icon name="arrowDown" size={16} color={color.label} /></Pressable>}
-      {!!status && <Text style={{ textAlign: 'center', fontSize: 12, color: color.secondary, paddingBottom: 4 }}>{status}</Text>}
+      {!!status && !syncing && !offline && <Text pointerEvents="none" style={{ position: 'absolute', alignSelf: 'center', top: 8, backgroundColor: color.surface, borderRadius: 10, overflow: 'hidden', paddingVertical: 4, paddingHorizontal: 10, fontSize: 12, color: color.secondary }}>{status}</Text>}
       <View style={{ paddingHorizontal: 12, paddingBottom: 8, paddingTop: 4 }}>
         {glass ? <GlassView glassEffectStyle="regular" isInteractive style={{ borderRadius: 26, paddingHorizontal: 10, paddingVertical: 8 }}>{composer}</GlassView>
           : <View style={{ borderRadius: 24, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: color.surface, borderWidth: 0.5, borderColor: color.separator }}>{composer}</View>}

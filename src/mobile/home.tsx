@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Platform, RefreshControl, SectionList, Text, View } from 'react-native';
 import { Stack, router } from 'expo-router';
 import { Host, List, Section } from '@expo/ui/swift-ui';
@@ -28,7 +28,8 @@ export default function Home() {
 }
 
 function Conversations({ hostId, hostName }: { hostId: string; hostName: string }) {
-  const { request } = useRelay();
+  const { request, select } = useRelay();
+  const listReady = useRelayState(s => s.listReady);
   const snapshot = useRelayState(s => s.snapshot), online = useRelayState(s => s.connected && s.online);
   const prefs = useListPreferences(hostId), [search, setSearch] = useState(''), [refreshing, setRefreshing] = useState(false);
   const [actions, setActions] = useState<Record<string, readonly SessionAction[]>>({});
@@ -38,15 +39,25 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const scopes = useMemo((): { id: string; title: string }[] => [...new Set(snapshot.devices.map(d => d.provider as string))].map(id => ({ id, title: agentName(id) })).concat(snapshot.devices.map(d => ({ id: d.id, title: deviceName(d.name) }))), [snapshot.devices]);
   // Load each device's advertised actions once, in the background.
   const deviceIds = useMemo(() => [...new Set(snapshot.sessions.map(s => s.deviceId))].filter(id => snapshot.devices.some(d => d.id === id && d.status === 'online' && d.access === 'ready')), [snapshot.sessions, snapshot.devices]);
-  useMemo(() => { if (!online) return; for (const id of deviceIds) if (!actions[id]) void deviceActions(request, id).then(v => setActions(prev => prev[id] ? prev : { ...prev, [id]: v.actions }), () => {}); }, [deviceIds, online]); // eslint-disable-line react-hooks/exhaustive-deps
-  const open = useCallback((s: HubSession) => router.push({ pathname: '/chat/[key]', params: { key: s.id } }), []);
+  useEffect(() => {
+    if (!online) return;
+    let live = true;
+    for (const id of deviceIds) if (!actions[id]) void deviceActions(request, id).then(v => {
+      if (live) setActions(prev => prev[id] ? prev : { ...prev, [id]: v.actions });
+    }, () => {});
+    return () => { live = false; };
+  }, [actions, deviceIds, online, request]);
+  const open = useCallback((s: HubSession) => {
+    void select(s.id).catch(() => {});
+    router.push({ pathname: '/chat/[key]', params: { key: s.id } });
+  }, [select]);
   const act = useCallback((s: HubSession, action: RowAction) => runSessionAction(request, s, action, (title, e) => Alert.alert(title, errorMessage(e))), [request]);
   const refresh = useCallback(async () => { setRefreshing(true); try { await request('refresh'); await new Promise(r => setTimeout(r, 600)); } catch (e) { Alert.alert('无法刷新', errorMessage(e)); } finally { setRefreshing(false); } }, [request]);
   const more = useCallback(() => { if (snapshot.hasMore && online) void request('more').catch(() => {}); }, [snapshot.hasMore, online, request]);
   const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';
   const filtered = prefs.scope !== 'all' || prefs.running || prefs.unread;
   const empty = !online ? <Empty icon="wifiSlash" title="等待 Mac 连接" detail={`${hostName} 恢复中转后，对话会自动同步。`} />
-    : snapshot.refreshing && !snapshot.sessions.length ? <Empty busy title="正在同步对话" />
+    : !listReady || snapshot.refreshing && !snapshot.sessions.length ? <Empty busy title="正在同步对话" />
     : search ? <Empty icon="magnify" title="没有找到对话" detail={`没有与“${search}”匹配的已加载对话。`} />
     : filtered ? <Empty icon="filter" title="没有符合筛选的对话" detail="调整筛选条件，或查看全部对话。" />
     : <Empty icon="chat" title="还没有对话" detail={ready ? '轻点新建，开始和 Agent 对话。' : '在 Mac 客户端接入 Agent 后，对话会显示在这里。'} />;

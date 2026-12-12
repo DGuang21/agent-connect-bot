@@ -8,7 +8,7 @@ export default function Layout() {
   const theme = useColorScheme() === 'dark' ? DarkTheme : DefaultTheme;
   return <RelayProvider><ThemeProvider value={theme}><Stack screenOptions={{ headerBackButtonDisplayMode: 'minimal', contentStyle: { backgroundColor: color.background } }}>
     <Stack.Screen name="index" options={{ title: '对话', headerLargeTitleEnabled: true, headerTransparent: true }} />
-    <Stack.Screen name="chat/[key]" options={{ title: '', headerTransparent: true }} />
+    <Stack.Screen name="chat/[key]" options={{ title: '', headerTransparent: false, scrollEdgeEffects: { top: 'hidden', bottom: 'hidden' } }} />
     <Stack.Screen name="info/[key]" options={{ title: '对话信息', presentation: 'modal', contentStyle: { backgroundColor: color.grouped } }} />
     <Stack.Screen name="new" options={{ title: '新对话', presentation: 'modal', contentStyle: { backgroundColor: color.grouped } }} />
     <Stack.Screen name="settings" options={{ title: '设置', presentation: 'modal', contentStyle: { backgroundColor: color.grouped } }} />

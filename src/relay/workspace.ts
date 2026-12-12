@@ -3,6 +3,7 @@ import type { AgentHub, HubSnapshot } from '../core/hub';
 import { emptyConversation, interrupted, reduceFrame, retainReplies, type Turn, type Conversation, type Frame } from '../core/kimi';
 import { InteractionState, checkedAsyncReply, questionsFor } from '../core/questions';
 import { ChatSync, SnapshotSync } from './sync';
+import { previewTurns } from './preview';
 import { leadingThrottle } from '../core/throttle';
 
 type Shared = { conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
@@ -57,7 +58,7 @@ export type WorkspaceMethod = 'workspace' | 'deviceOptions' | 'readState' | 'ses
 export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<any>;
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
-type Reader = { codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
+type Reader = { ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
 type ReplyCache = {
   read(key: string): Promise<Turn[] | undefined>;
   save(key: string, value: { conversation: Conversation; capabilities: AgentCapabilities }): void;
@@ -69,7 +70,7 @@ export class RelayWorkspace {
     for (const [peer, r] of this.readers) if (r.key === key) this.publish(peer, r);
     this.changed?.(key);
   });
-  join(peer: string) { this.leave(peer); this.readers.set(peer, { codex: false, capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.hub.snapshot()); }
+  join(peer: string) { this.leave(peer); this.readers.set(peer, { ready: false, codex: false, capabilities: noCapabilities(), uploads: new Map(), key: '', status: '', conversation: emptyConversation(), last: 0, generation: 0, busy: new Set(), delta: false, chat: new ChatSync(), list: new SnapshotSync(), sent: '' }); this.event(peer, 'snapshot', this.hub.snapshot()); }
   leave(peer: string) { const r = this.readers.get(peer); this.readers.delete(peer); if (r) { r.generation++; clearTimeout(r.timer); r.stop?.(); } }
   snapshot(snapshot: HubSnapshot) {
     for (const [peer, r] of this.readers) {
@@ -77,13 +78,14 @@ export class RelayWorkspace {
       if (r.key && !snapshot.sessions.some(s => s.id === r.key)) this.select(peer, '');
       else if (r.key) {
         const d = this.hub.device(this.hub.session(r.key).deviceId);
-        if (!r.stop && d.status === 'online' && d.access === 'ready') this.select(peer, r.key);
+        if (!r.stop && d.status === 'online' && d.access === 'ready') this.select(peer, r.key, r.selection);
         else if (r.stop && d.offlineCache) {
           // Only discovery failed. Keep the visible transcript read-only until
-          // the device is back. Relay loss and account removal still clear it.
+          // the device is back. Account removal still clears it.
           r.generation++; r.stop(); r.stop = undefined;
           clearTimeout(r.timer); r.timer = undefined; r.uploads.clear();
-          r.status = '设备离线，等待恢复连接'; r.chat.reset(); this.publish(peer, r);
+          r.status = '设备离线，等待恢复连接'; r.ready = false;
+          r.preview = { ...r.conversation, interactions: [] }; r.chat.reset(); this.publish(peer, r);
         }
       }
     }
@@ -95,8 +97,12 @@ export class RelayWorkspace {
     const patch = r.list.next(snapshot); if (patch) this.event(peer, 'sessions', patch);
   }
   private publish(peer: string, r: Reader) {
-    let conversation = r.conversation;
-    if (r.codex && r.status === '已连接') {
+    const preview = !!r.key && !r.ready;
+    const status = preview && r.status === '已连接' ? '正在同步' : r.status;
+    const state = { key: r.key, status, selection: r.selection, preview, capabilities: preview ? noCapabilities() : r.capabilities };
+    let conversation = preview ? r.preview ?? emptyConversation() : r.conversation;
+    if (preview && r.conversation.error) conversation = { ...conversation, error: r.conversation.error };
+    if (r.codex && !preview && status === '已连接') {
       const prompts = this.interactions.pending(r.key, conversation.turns.at(-1));
       if (prompts.length) {
         // Older phones expect object options, even when Codex sends strings.
@@ -106,26 +112,31 @@ export class RelayWorkspace {
         conversation = { ...conversation, interactions: [...conversation.interactions, ...extra] };
       }
     }
-    if (!r.delta) { this.event(peer, 'chat', { key: r.key, status: r.status, conversation, capabilities: r.capabilities }); return; }
+    if (!r.delta) { this.event(peer, 'chat', { ...state, conversation }); return; }
     // Status and capabilities are small; the transcript itself goes as a patch.
-    const head = JSON.stringify([r.key, r.generation, r.status, r.capabilities]), patch = r.chat.next(conversation);
+    const head = JSON.stringify([r.generation, status, preview, state.capabilities]), patch = r.chat.next(conversation);
     if (head === r.sent && !patch) return;
-    r.sent = head; this.event(peer, 'chat.patch', { key: r.key, generation: r.generation, status: r.status, capabilities: r.capabilities, patch });
+    r.sent = head; this.event(peer, 'chat.patch', { ...state, generation: r.generation, patch });
   }
-  private select(peer: string, key: string) {
+  private select(peer: string, key: string, selection?: number) {
     const r = this.reader(peer); r.stop?.(); r.stop = undefined; clearTimeout(r.timer); r.timer = undefined;
-    const generation = ++r.generation; r.key = key; r.codex = false; r.uploads.clear(); r.capabilities = noCapabilities(); r.conversation = emptyConversation(); r.status = '正在连接'; r.chat.reset(); this.publish(peer, r);
-    if (!key) return;
+    const previous = r.key === key ? r.preview ?? r.conversation : undefined;
+    const generation = ++r.generation;
+    r.key = key; r.selection = selection; r.codex = false; r.ready = false; r.last = 0;
+    r.uploads.clear(); r.capabilities = noCapabilities(); r.conversation = emptyConversation();
+    r.preview = previous?.turns.length ? { ...previous, interactions: [] } : undefined;
+    r.status = '正在连接'; r.chat.reset();
+    if (!key) { this.publish(peer, r); return; }
     const s = this.hub.session(key), d = this.hub.device(s.deviceId);
     r.codex = s.provider === 'codex' || s.provider === 'codex-local';
     if (d.access !== 'ready' && !d.offlineCache) throw new Error('请先在 Mac 完成这台主机的配对');
-    if (d.status !== 'online') { r.status = '设备离线，等待恢复连接'; this.publish(peer, r); return; }
-    const update = leadingThrottle(() => { if (this.readers.get(peer) === r && r.generation === generation) this.publish(peer, r); }, 40, Date.now, r);
-    // Read in parallel with the subscription. Only restore text for turns
-    // confirmed by this device, never replay a stale prompt or approval.
-    let prior: Turn[] | undefined, received = false;
+    const current = () => this.readers.get(peer) === r && r.generation === generation;
+    const update = leadingThrottle(() => { if (current()) this.publish(peer, r); }, 40, Date.now, r);
+    // Keep provisional data out of the live reducer. A stale cache read must
+    // not replace a newer snapshot, revive a prompt, or follow another peer.
+    let prior: Turn[] | undefined, readDone = !this.cache;
     const restore = () => {
-      if (!received || !prior?.length || r.generation !== generation) return;
+      if (!r.ready || !prior?.length) return;
       const turns = retainReplies(r.conversation.turns, prior);
       prior = undefined;
       if (turns.some((turn, i) => turn !== r.conversation.turns[i])) {
@@ -133,20 +144,39 @@ export class RelayWorkspace {
         update();
       }
     };
-    void this.cache?.read(key).then(turns => { prior = turns; restore(); }).catch(() => {});
+    void this.cache?.read(key).catch(() => undefined).then(turns => {
+      if (!current()) return;
+      prior = turns; readDone = true;
+      if (r.ready) {
+        restore();
+        this.cache?.save(key, r);
+      } else if (!r.preview && turns?.length) {
+        r.preview = previewTurns(turns);
+        if (r.preview) this.publish(peer, r);
+      }
+    });
+    if (d.status !== 'online') { r.status = '设备离线，等待恢复连接'; this.publish(peer, r); return; }
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
-    void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (r.generation === generation) { r.capabilities = capabilities; update(); } }).catch(error => { if (r.generation === generation) { r.capabilities = { ...noCapabilities(), note: error.message }; update(); } });
+    void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...noCapabilities(), note: error.message }; if (r.ready) update(); } });
     const stop = client.watch(d.remoteId, s.remoteId, frame => {
       if (r.generation !== generation) return;
       if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
       if (frame.session_id !== s.remoteId) return;
       r.conversation = reduceFrame(r.conversation, frame);
-      if (frame.type === 'turns') { received = true; restore(); }
-      if (frame.type === 'turn.ended' && interrupted(frame.turn)) this.cache?.save(key, r);
+      if (frame.type === 'turns') {
+        const first = !r.ready;
+        r.ready = true; r.preview = undefined; restore();
+        if (first && readDone) this.cache?.save(key, r);
+      }
+      if (frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) this.cache?.save(key, r);
       if (frame.type === 'turn.started' || frame.type === 'turn.ended' || frame.type === 'interaction') this.hub.activity(key, r.conversation.turns.some(t => t.status === 'running'), r.conversation.interactions.length > 0);
-      update();
-    }, status => { if (r.generation === generation) { r.status = status; update(); } });
+      if (r.ready || frame.type === 'turns.failed') update();
+    }, status => {
+      if (!current()) return;
+      r.status = status;
+      if (r.ready || r.preview || !['正在连接', '已连接'].includes(status)) update();
+    });
     if (r.generation === generation) r.stop = stop; else stop();
   }
   async command(peer: string, method: string, p: any) {
@@ -159,9 +189,12 @@ export class RelayWorkspace {
       case 'snapshot': return this.hub.snapshot();
       // Phones that understand patches opt in; `sync` also recovers from a missed base.
       case 'sync': {
+        // join() already sent the full list on this ordered socket. Seed
+        // the delta encoder once, but keep explicit recovery authoritative.
+        const joined = p.initial === true && !r.delta;
         r.delta = true; r.list.reset(); const list = r.list.next(this.hub.snapshot());
         if (r.key) { r.chat.reset(); r.sent = ''; this.publish(peer, r); }
-        return list;
+        return joined ? null : list;
       }
       case 'workspace': return this.bridge ? this.bridge('workspace', {}) : { descriptions: {}, workspaces: [], dispatchTasks: [], features: [] };
       case 'quotas': if (this.bridge) return this.bridge('quotas', { refresh: p.refresh === true }); throw new Error('Client 尚未开放额度中转');
@@ -184,7 +217,7 @@ export class RelayWorkspace {
       case 'refresh': void this.hub.refresh(true); return null;
       case 'more': await this.hub.loadMore(); return null;
       case 'retryDevice': await this.hub.loadDevice(str('id')); return null;
-      case 'select': this.select(peer, str('key')); return null;
+      case 'select': this.select(peer, str('key'), Number.isSafeInteger(p.selection) ? p.selection : undefined); return null;
       case 'create': {
         const d = this.hub.device(str('deviceId')), cwd = str('cwd');
         if (d.access !== 'ready' || d.status !== 'online') throw new Error('目标设备未接入或已离线');
@@ -198,7 +231,7 @@ export class RelayWorkspace {
     }
     const key = str('key'); if (!key || r.key !== key) throw new Error('请先打开目标会话');
     const s = this.hub.session(key), d = this.hub.device(s.deviceId), client = this.client(s.provider);
-    if (d.access !== 'ready' || d.status !== 'online' || r.status !== '已连接') throw new Error('会话尚未连接，请稍后重试');
+    if (d.access !== 'ready' || d.status !== 'online' || !r.ready || r.status !== '已连接') throw new Error('会话尚未连接，请稍后重试');
     const operation = method + key; if (r.busy.has(operation)) throw new Error('上一项操作尚未完成'); r.busy.add(operation);
     const generation = r.generation;
     try {

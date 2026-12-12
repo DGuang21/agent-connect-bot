@@ -6,7 +6,7 @@ import { RelayWorkspace, shareConversations } from '../src/relay/workspace';
 import { parsePairingLink, pairingLink, relayServer, RelayTransport, type RelaySocket } from '../src/relay/protocol';
 import type { Frame } from '../src/core/kimi';
 
-function fixture(provider: 'kimi' | 'codex' = 'kimi') {
+function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5]) {
   let subscriptions = 0, closed = 0, pages = 0, sent = 0;
   const streams = new Map<string, (frame: Frame) => void>();
   const agent: ChatAgent & HubAdapter = {
@@ -21,7 +21,7 @@ function fixture(provider: 'kimi' | 'codex' = 'kimi') {
   const events: { peer: string; event: string; data: any }[] = [];
   let workspace: RelayWorkspace;
   const hub = new AgentHub({ [provider]: agent }, snapshot => workspace?.snapshot(snapshot));
-  workspace = new RelayWorkspace(hub, () => agent, (peer, event, data) => events.push({ peer, event, data }));
+  workspace = new RelayWorkspace(hub, () => agent, (peer, event, data) => events.push({ peer, event, data }), undefined, undefined, cache);
   return { agent, hub, workspace, events, streams, counts: () => ({ subscriptions, closed, pages, sent }) };
 }
 
@@ -152,4 +152,48 @@ test('A lost transport rejects pending writes and does not silently replay them'
   const write = transport.request('send', { text: 'never replay' }); socket.onclose!();
   await assert.rejects(write, /结果可能尚未返回/); transport.stop();
   assert.equal(sent.filter(s => JSON.parse(s).method === 'send').length, 1);
+});
+
+test('a slow Agent never blocks the Mac cache, sends blank resets or enables preview actions', async () => {
+  const old = { turn_id: 't', ordinal: 0, status: 'running', items: [{ item_id: 'a', type: 'assistant_message', text: 'warm' }] };
+  const saved: string[] = [];
+  const f = fixture('codex', { read: async () => [old], save: (_, { conversation }) => saved.push(conversation.turns[0].items[0].text!) });
+  await f.hub.restore(); await f.hub.refresh();
+  const key = f.hub.snapshot().sessions[0].id;
+  let deliver!: (frame: Frame) => void;
+  f.agent.watch = (_d, _s, frame, status) => { deliver = frame; status('已连接'); return () => {}; };
+  f.workspace.join('phone');
+  assert.equal(await f.workspace.command('phone', 'sync', { initial: true }), null);
+  await f.workspace.command('phone', 'select', { key, selection: 7 });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const events = () => f.events.filter(e => e.event === 'chat.patch').map(e => e.data);
+  assert.equal(events().length, 1);
+  const first = events()[0];
+  assert.equal(first.selection, 7);
+  assert.equal(first.preview, true);
+  assert.equal(first.status, '正在同步');
+  assert.equal(first.patch.reset.turns[0].items[0].text, 'warm');
+  assert.deepEqual(first.patch.reset.interactions, []);
+  await assert.rejects(f.workspace.command('phone', 'send', { key, messageId: 'id', text: 'x' }), /尚未连接/);
+  deliver({ type: 'turns', session_id: 'a', agent_id: 'main', turns: [{ ...old, status: 'ended', items: [{ ...old.items[0], text: 'warm, updated' }] }] });
+  assert.equal(events().at(-1).status, '已连接');
+  assert.equal(events().at(-1).preview, false);
+  assert.equal(events().at(-1).patch.turns[0].append[0][2], ', updated');
+  assert.deepEqual(saved, ['warm, updated']);
+  assert.equal(f.counts().sent, 0);
+  f.workspace.leave('phone');
+});
+
+test('a late Mac cache read cannot overwrite live history or leak across rapid selections', async () => {
+  const pending = new Map<string, (v:any) => void>();
+  const f = fixture('kimi', { read: key => new Promise(resolve => pending.set(key, resolve)), save() {} });
+  await f.hub.restore(); await f.hub.refresh();
+  const [a,b] = f.hub.snapshot().sessions;
+  f.workspace.join('phone');
+  for (const row of [a,b]) await f.workspace.command('phone', 'select', { key:row.id });
+  for (const resolve of pending.values()) resolve([{ turn_id: 'turn', ordinal: 0, items: [{ item_id: 'x', type: 'assistant_message', text: 'wrong' }] }]);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  const values = f.events.filter(e => e.event === 'chat').map(e => e.data.conversation.turns[0]?.items[0].text);
+  assert.deepEqual(values,['a','b']);
+  f.workspace.leave('phone');
 });
