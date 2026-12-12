@@ -50,8 +50,9 @@ const app = 'build/dsh-universal/Build/Products/Release/DSHWorker.app';
 // Seal the universal binary on the build machine. No development profile,
 // per-device entitlement or install-time build/signing hook is needed.
 execFileSync('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--timestamp=none', app]);
-for (const file of ['package.json', 'gateway.mjs', 'registry.mjs', 'worker.mjs', 'cordis.patch.yml', 'README.md'])
+for (const file of ['package.json', 'gateway.mjs', 'registry.mjs', 'worker.mjs', 'cordis.patch.yml', 'README.md', 'icon.svg'])
   await cp('dsh-plugin/' + file, stage + '/' + file);
+await cp('dsh-plugin/locale', stage + '/locale', { recursive: true });
 await cp('LICENSE', stage + '/LICENSE');
 await cp(app, stage + '/DSHWorker.app', { recursive: true, verbatimSymlinks: true });
 await build({

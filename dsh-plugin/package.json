@@ -1,13 +1,31 @@
 {
   "name": "dsh-agent-connect",
-  "version": "0.4.42",
-  "description": "Agent Connect for DeepSeek Harness Desktop",
+  "version": "0.4.43",
+  "description": "Connect Codex, Kimi Code and local agents to DeepSeek Harness and your phone.",
+  "icon": "./icon.svg",
+  "homepage": "https://github.com/DGuang21/agent-connect-bot#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DGuang21/agent-connect-bot.git",
+    "directory": "dsh-plugin"
+  },
+  "bugs": "https://github.com/DGuang21/agent-connect-bot/issues",
+  "keywords": ["dsh", "deepseek-harness", "codex", "kimi-code"],
+  "engines": {
+    "dsh": "^0.2.2-rc.5"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "files": ["*.mjs", "client.js", "cordis.patch.yml", "icon.svg", "locale/*.json", "DSHWorker.app"],
   "type": "module",
   "main": "./host.mjs",
   "exports": {
     ".": "./host.mjs",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
     "./registry": "./registry.mjs",
     "./gateway": "./gateway.mjs",
     "./client": "./client.js"

@@ -4,15 +4,16 @@
 
 适用于 macOS 14 及以上的 DeepSeek Harness 桌面版，已在 0.2.2-rc.5 上测试。一个插件包包含 Apple 芯片和 Intel 两种架构。使用插件不需要 Xcode、Node.js、Apple 开发者账号或手动签名。
 
-1. 在 DSH 的插件管理中点「添加插件」。如果从开发版升级，先在这里卸载旧插件。
-2. 在「包名或地址」中粘贴下方链接，核对来源和包名 `dsh-agent-connect` 后确认安装。
-3. 按 DSH 的提示重启。在「设置 → Agent 连接 → 账号」里登录。使用远程 Codex 时，在这台 Mac 上完成控制端验证，再分别配对目标主机。
+### 通过 DSH 更新
 
-```text
-https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.42/dsh-agent-connect-0.4.42.tgz
-```
+1. 先确认 [npm 包](https://www.npmjs.com/package/dsh-agent-connect) 已上线，仓库为 DGuang21/agent-connect-bot。若尚未上线，使用下方 GitHub 安装方式。
+2. 在「插件管理 → 添加插件」的「包名或地址」中输入包名 dsh-agent-connect，核对来源和版本，确认安装。按 DSH 的提示重启。
+3. 在「设置 → Agent 连接 → 账号」中登录。使用远程 Codex 时，先完成控制端验证，再分别配对目标主机。
+4. 后续在插件管理中刷新，找到 Agent Connect，选择新版本并确认更新。按提示重新加载或重启 DSH。
 
-也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.42/dsh-agent-connect-0.4.42.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.42)。
+**从压缩包切换**　通过 GitHub 链接或本地 .tgz 安装的插件不会自动切换到 npm。先确认 npm 版本可用，等手上的任务完成后，在插件管理中移除旧插件，再按包名添加一次。不要删除 DSH 配置目录或钥匙串。
+
+**手动安装**　在 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/latest) 中找到对应版本的 .tgz，把下载链接或本地文件的绝对路径粘贴到「包名或地址」。保留压缩包原样，校验和见同一版本的 SHA256SUMS。这种方式每次升级都需要手动选择新包。
 
 **首次升级和换机**　通用版使用独立的 macOS 登录钥匙串和缓存目录。从 0.4.36 及以前的开发签名版升级，需要重新登录、验证和配对一次。原来的钥匙串、历史和配对记录保持原样。插件沿用原来的本机 Agent 设置。以后更新时，macOS 可能提示确认钥匙串访问。
 
@@ -50,10 +51,10 @@ https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.42/dsh-agen
 
 ## 命令行安装和开发
 
-也可先打开一次 DSH 初始化桌面配置，完全退出后运行以下命令，再重新打开 DSH。
+npm 包可用后，也可先打开一次 DSH 初始化桌面配置，完全退出后运行以下命令，再重新打开 DSH。
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.42.tgz"
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add dsh-agent-connect
 ```
 
 开发者从源码打包需要 Xcode、Node.js 和 Ruby 的 `xcodeproj`。在仓库根目录运行 `npm ci` 和 `npm run package:dsh`。构建脚本验证最终压缩包的双架构、执行权限、签名和资源完整性，并拒绝带开发配置描述文件或额外授权的包。使用 `npm test` 测试账号和设备密钥的跨进程恢复，测试仅使用随机生成的临时钥匙串条目。

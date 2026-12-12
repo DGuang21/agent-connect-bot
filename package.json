@@ -59,7 +59,8 @@
     "relay:build": "cd relay && go build -o ../build/agent-connect-relay .",
     "relay:smoke": "npm run relay:build && tsx scripts/relay-smoke.ts",
     "relay:preview": "node scripts/relay-preview.mjs",
-    "package:dsh": "node scripts/package-dsh.mjs"
+    "package:dsh": "node scripts/package-dsh.mjs",
+    "release:dsh": "node scripts/release-dsh.mjs"
   },
   "private": true,
   "type": "module"

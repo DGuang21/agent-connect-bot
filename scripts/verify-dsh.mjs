@@ -12,6 +12,20 @@ export async function verifyPlugin(archive) {
     execFileSync('tar', ['-xzf', archive, '-C', dir]);
     const root = join(dir, 'package');
     const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    assert.equal(manifest.name, 'dsh-agent-connect');
+    assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+    assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
+    assert.ok(manifest.engines.dsh);
+    assert.equal(manifest.exports['./locale/*.json'], './locale/*.json');
+    assert.equal(manifest.icon, './icon.svg');
+    assert.ok((await readFile(join(root, manifest.icon))).length <= 256 * 1024);
+    for (const locale of ['en', 'zh']) {
+      const { meta } = JSON.parse(await readFile(join(root, 'locale', locale + '.json'), 'utf8'));
+      assert.ok(meta.title && meta.description);
+    }
+    for (const path of [manifest.main, ...Object.values(manifest.exports)]) {
+      if (!path.includes('*')) await access(join(root, path));
+    }
     assert.deepEqual(manifest.os, ['darwin']);
     assert.deepEqual(manifest.cpu.toSorted(), ['arm64', 'x64']);
     assert.equal(manifest.scripts, undefined);
@@ -32,6 +46,7 @@ export async function verifyPlugin(archive) {
       assert.equal(entitlements.length, 0, 'The DSH worker must have no restricted entitlements');
     }
     console.log(`Verified ${manifest.name} ${manifest.version} (${archs.join(', ')})`);
+    return manifest;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
