@@ -10,7 +10,10 @@ const executable = fileURLToPath(new URL('./DSHWorker.app/Contents/MacOS/DSHWork
 export class Worker {
   constructor(onEvent, onExit) {
     this.pending = new Map();
-    this.child = spawn(executable, { stdio: ['pipe', 'pipe', 'inherit'] });
+    this.child = spawn(executable, {
+      stdio: ['pipe', 'pipe', 'inherit'],
+      env: { ...process.env, AGENT_CONNECT_DSH_NODE: process.execPath },
+    });
     this.child.stdin.on('error', () => {});
     const lines = createInterface({ input: this.child.stdout });
     lines.on('line', (line) => {

@@ -12,7 +12,7 @@ actor ConversationCache {
     private var prunedAt: TimeInterval = -.infinity
     private var touched: [String: TimeInterval] = [:]
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    init(url: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/conversations.sqlite")) { self.url = url }
+    init(url: URL = ClientPreferences.directory.appendingPathComponent("conversations.sqlite")) { self.url = url }
     deinit { if let database { sqlite3_close(database) } }
     private func failure() -> NSError { NSError(domain: "ConversationCache", code: 1, userInfo: [NSLocalizedDescriptionKey: "对话缓存暂不可用"]) }
     private func open() throws {

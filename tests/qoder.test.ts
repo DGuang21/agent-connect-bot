@@ -47,7 +47,7 @@ test('Qoder init exposes slash commands and skills; a signed-out CLI fails the t
 
 const ok = (data: any) => ({ status: 200, text: JSON.stringify({ data }) });
 const raw = (data: any) => ({ status: 200, text: JSON.stringify(data) });
-function mockQoder(request: QoderIO['request'], saved: any = {}) {
+function mockQoder(request: QoderIO['request'], saved: any = {}, canRegister?: QoderIO['canRegister']) {
   const calls: { method: string; path: string; body: any; deviceId?: string }[] = [];
   const streams: { path: string; event: (chunk: string) => void; close: (message: string) => void; closed: boolean; open(): void }[] = [];
   let serial = 0;
@@ -58,6 +58,7 @@ function mockQoder(request: QoderIO['request'], saved: any = {}) {
       streams.push(stream);
       return { close: () => { stream.closed = true; } };
     },
+    canRegister,
     load: async () => saved,
     save: async value => { saved = value; },
     uuid: () => `uuid-${++serial}`,
@@ -172,6 +173,21 @@ test('Qoder Web lists only the active environment and exposes real running state
   assert.deepEqual((await client.capabilities('env', 's')).models, [{ id: 'auto', name: 'Auto' }]);
   assert.equal(calls.filter(c => c.path.startsWith('/api/v1/remote/sessions?')).length, 1);
   client.suspend();
+});
+
+test('DSH registers a Qoder device only during login and reuses it after restart', async () => {
+  let login = false;
+  const handler: QoderIO['request'] = async (_method, path) => path === '/api/v1/me'
+    ? raw({ id: 'me' }) : raw({ mobile_device_id: '22222222-2222-4222-8222-222222222222' });
+  const first = mockQoder(handler, null, () => login);
+  assert.equal(await first.client.restore(), false);
+  assert.deepEqual(first.calls, []);
+  login = true;
+  assert.equal(await first.client.restore(), true);
+  login = false;
+  const next = mockQoder(handler, first.saved(), () => login);
+  assert.equal(await next.client.restore(), true);
+  assert.deepEqual(next.calls.map(c => c.method), ['GET']);
 });
 
 test('Qoder Web registers a valid mobile device once without requiring notification binding', async () => {

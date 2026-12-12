@@ -28,7 +28,7 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
     private let inbound = DispatchQueue(label: "Agent Connect protocol events", qos: .userInitiated)
     private let disk = DispatchQueue(label: "Agent Connect protocol storage", qos: .utility)
     private let conversationCache = ConversationCache()
-    private let cacheURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/conversations.json")
+    private let cacheURL = ClientPreferences.directory.appendingPathComponent("conversations.json")
     private let settings = NSLock()
     private var typedSnapshots = false
     /// Only read on `inbound`: an unchanged snapshot is dropped before decoding.

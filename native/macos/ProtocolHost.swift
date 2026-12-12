@@ -1,37 +1,10 @@
 import Foundation
 import CryptoKit
-import Security
 import AppKit
 
 func appError(_ message: String) -> NSError { NSError(domain: "AgentConnect", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 func jsonText(_ object: Any) throws -> String { String(data: try JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed, .sortedKeys]), encoding: .utf8)! }
 func jsonObject(_ text: String) throws -> Any { try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) }
-
-enum AccountStore {
-    static func query(_ provider: String) throws -> [String: Any] {
-        let codexProfile = provider.hasPrefix("codex-dsh-") && UUID(uuidString: String(provider.dropFirst("codex-dsh-".count))) != nil
-        guard codexProfile || ["kimi", "codex", "codex-dsh-index", "ai-access", "ai-models", "relay", "dsh-remote", "qoder-web"].contains(provider) else { throw appError("未知 Agent") }
-        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.daguang.agentconnect.accounts", kSecAttrAccount as String: provider, kSecUseDataProtectionKeychain as String: true]
-    }
-    static func load(_ provider: String) throws -> Any {
-        var q = try query(provider); q[kSecReturnData as String] = true
-        var value: CFTypeRef?; let status = SecItemCopyMatching(q as CFDictionary, &value)
-        if status == errSecItemNotFound { return NSNull() }
-        guard status == errSecSuccess, let data = value as? Data else { throw appError("无法读取钥匙串（\(status)）") }
-        return try JSONSerialization.jsonObject(with: data)
-    }
-    static func save(_ provider: String, _ value: Any) throws {
-        let q = try query(provider)
-        if value is NSNull { let status = SecItemDelete(q as CFDictionary); guard [errSecSuccess, errSecItemNotFound].contains(status) else { throw appError("无法移除账号") }; return }
-        let data = try JSONSerialization.data(withJSONObject: value)
-        let update = [kSecValueData as String: data]
-        let status = SecItemUpdate(q as CFDictionary, update as CFDictionary)
-        if status == errSecItemNotFound {
-            var add = q; add[kSecValueData as String] = data; add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw appError("无法保存账号到钥匙串") }
-        } else if status != errSecSuccess { throw appError("无法更新钥匙串（\(status)）") }
-    }
-}
 
 @MainActor final class ProtocolHost: NSObject {
     /// The JavaScript engine and all network and disk work run on its thread.

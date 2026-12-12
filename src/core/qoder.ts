@@ -8,6 +8,7 @@ export type QoderIO = {
   request(method: string, path: string, body?: unknown, deviceId?: string): Promise<{ status: number; text: string }>;
   stream(path: string, deviceId: string | undefined, onEvent: (chunk: string) => void, onClose: (message: string) => void, onOpen: () => void): { close(): void };
   load(): Promise<any>; save(value: any): Promise<void>; uuid(): string; logout(): Promise<void>;
+  canRegister?(): boolean;
 };
 type Raw = { event_id?: string; session_id?: string; sequence_num?: number; event_type?: string; source?: string; payload?: any; created_at?: string };
 type State = {
@@ -140,17 +141,19 @@ export class QoderClient implements ChatAgent {
   }
   /** Registers this Mac as a web device once; the id rides on every remote call. */
   async restore() {
-    let saved = await this.io.load().catch(() => null);
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved?.deviceId || '')) this.deviceId = saved.deviceId;
+    // An inaccessible keychain entry must never trigger a replacement registration.
+    const saved = await this.io.load();
+    this.deviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved?.deviceId || '') ? saved.deviceId : undefined;
+    if (!this.deviceId && this.io.canRegister?.() === false) return false;
     const me = await this.call('GET', '/api/v1/me').catch(error => {
       if (error instanceof QoderRequestError && [401, 403].includes(error.status)) return null;
       throw error;
     });
     if (!me || typeof me !== 'object') return false;
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved?.deviceId || '')) {
+    if (!this.deviceId) {
       const created = await this.call('POST', '/api/v1/mobile/devices', { platform: 'web', device_name: 'Agent Connect' });
       const id = String(created?.mobile_device_id || '').trim(); if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('Qoder 设备注册失败');
-      saved = { deviceId: id }; await this.io.save(saved); this.deviceId = id;
+      await this.io.save({ deviceId: id }); this.deviceId = id;
     }
     return true;
   }

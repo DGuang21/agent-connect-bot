@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { verifyPlugin } from './verify-dsh.mjs';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
 const native = 'build/dsh-native',
@@ -38,15 +39,17 @@ execFileSync(
     '-configuration',
     'Release',
     '-destination',
-    'platform=macOS,arch=arm64',
+    'generic/platform=macOS',
     '-derivedDataPath',
-    'build/dsh-derived',
+    'build/dsh-universal',
     'build',
   ],
   { stdio: 'inherit' },
 );
-const app = 'build/dsh-derived/Build/Products/Release/DSHWorker.app';
-execFileSync('codesign', ['--verify', '--strict', app]);
+const app = 'build/dsh-universal/Build/Products/Release/DSHWorker.app';
+// Seal the universal binary on the build machine. No development profile,
+// per-device entitlement or install-time build/signing hook is needed.
+execFileSync('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--timestamp=none', app]);
 for (const file of ['package.json', 'gateway.mjs', 'registry.mjs', 'worker.mjs', 'cordis.patch.yml', 'README.md'])
   await cp('dsh-plugin/' + file, stage + '/' + file);
 await cp('LICENSE', stage + '/LICENSE');
@@ -77,7 +80,15 @@ await writeFile(
     '\nreturn module.exports;}});\n',
 );
 await mkdir('release', { recursive: true });
-execFileSync('npm', ['pack', '--silent', '--pack-destination', resolve('release')], {
+const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', resolve('release')], {
   cwd: stage,
-  stdio: 'inherit',
-});
+  encoding: 'utf8',
+}).trim();
+const path = resolve('release', archive);
+try {
+  await verifyPlugin(path);
+} catch (error) {
+  await rm(path, { force: true });
+  throw error;
+}
+console.log(archive);

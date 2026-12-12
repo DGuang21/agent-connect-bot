@@ -64,7 +64,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
   qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => native('qoderSessions'), history: id => native('qoderHistory', { session: id }), manage: (session, action) => native('qoderManage', { session, action }), uuid: base.uuid }),
   // The web API uses WebKit only for sign-in; native REST/SSE handles everything afterwards.
-  'qoder-web': new QoderClient({ request: async (method, path, body, deviceId) => native('qoderRequest', { method, path, ...(body === undefined ? {} : { body }), ...(deviceId ? { deviceId } : {}) }), stream: qoderStream, load: () => base.load('qoder-web'), save: value => base.save('qoder-web', value), uuid: base.uuid, logout: () => native('qoderLogout') }),
+  'qoder-web': new QoderClient({ canRegister: () => !hostedByDSH || completingQoderLogin, request: async (method, path, body, deviceId) => native('qoderRequest', { method, path, ...(body === undefined ? {} : { body }), ...(deviceId ? { deviceId } : {}) }), stream: qoderStream, load: () => base.load('qoder-web'), save: value => base.save('qoder-web', value), uuid: base.uuid, logout: () => native('qoderLogout') }),
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
@@ -256,6 +256,7 @@ function rearm(provider?: string, device?: string) {
 const loginFlows = new Map<string, any>(); let loginGeneration = 0;
 /// `qodercli login` prints a device-authorization URL and waits for the browser.
 let qoderLoginProcess: ProcessTransport | undefined;
+let completingQoderLogin = false;
 async function qoderLocalLogin(generation: number) {
   qoderLoginProcess?.close();
   const transport = qoderLoginProcess = await processTransport('qoder', undefined, ['login']);
@@ -698,7 +699,9 @@ async function command(method: string, p: any) {
     // In-process model orchestration does not enable or expand external MCP access.
     case 'dispatchTool': return aiTool(p.name, p.arguments || {}, true, typeof p.source === 'string' ? p.source : '');
     case 'qoderLoginComplete': {
-      hub.unblock('qoder-web'); await hub.restore(['qoder-web']);
+      hub.unblock('qoder-web');
+      completingQoderLogin = true;
+      try { await hub.restore(['qoder-web']); } finally { completingQoderLogin = false; }
       const account = hub.snapshot().accounts.find(a => a.id === 'qoder-web');
       if (!account?.connected) throw new Error(account?.error || 'Qoder 登录后未能恢复账号');
       emit('login', { provider: 'qoder-web', complete: true });

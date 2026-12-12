@@ -225,7 +225,7 @@ struct TokenSummary {
             return ["device": id[1], "session": row.session]
         }
     }
-    init(file: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/token-usage-v1.json")) {
+    init(file: URL = ClientPreferences.directory.appendingPathComponent("token-usage-v1.json")) {
         self.file = file
         store = TokenStore(url: file.deletingPathExtension().appendingPathExtension("sqlite"))
     }

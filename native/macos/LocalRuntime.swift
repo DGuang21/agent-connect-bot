@@ -3,8 +3,31 @@ import AppKit
 
 enum ClientPreferences {
     static var testOverride: [String: Any]?
-    static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/preferences.json")
-    static func load() -> [String: Any] { testOverride ?? (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:] }
+    private static let nativeDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native")
+    #if DSH_PLUGIN
+    static let directory = nativeDirectory.deletingLastPathComponent().appendingPathComponent("Agent Connect DSH")
+    #else
+    static let directory = nativeDirectory
+    #endif
+    static let url = directory.appendingPathComponent("preferences.json")
+
+    static func load() -> [String: Any] {
+        if let testOverride { return testOverride }
+        if let data = try? Data(contentsOf: url) {
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        }
+        #if DSH_PLUGIN
+        // Preserve disabled local agents on upgrade. Never inherit another
+        // credential store's cached conversations or pending dispatches.
+        let legacy = nativeDirectory.appendingPathComponent("preferences.json")
+        if let data = try? Data(contentsOf: legacy),
+           let previous = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let agents = previous["localAgents"] as? [String: [String: Any]] {
+            return ["localAgents": agents]
+        }
+        #endif
+        return [:]
+    }
     static func save(_ value: [String: Any]) throws {
         if testOverride != nil { testOverride = value; return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -78,8 +101,13 @@ enum ClientPreferences {
         guard cwd.hasPrefix("/"), FileManager.default.fileExists(atPath: cwd) else { throw appError("项目目录不存在") }
         guard children.count < 18 else { throw appError("本机连接数量已达上限，请关闭部分对话") }
         let id = UUID().uuidString, child = Child()
+        var env = ProcessInfo.processInfo.environment
+        let hostNode = env.removeValue(forKey: "AGENT_CONNECT_DSH_NODE")
         if remoteClient {
-            guard let node = Self.searchPaths.map({ $0 + "/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }), let helper = Bundle.main.path(forResource: "dsh-remote-client", ofType: "cjs") else { throw appError("未找到 DSH 远程客户端运行环境") }
+            // DSH Desktop embeds Node in Electron. A fresh Mac has no system Node.
+            let node = hostNode ?? Self.searchPaths.map { $0 + "/node" }.first { FileManager.default.isExecutableFile(atPath: $0) }
+            guard let node, FileManager.default.isExecutableFile(atPath: node), let helper = Bundle.main.path(forResource: "dsh-remote-client", ofType: "cjs") else { throw appError("未找到 DSH 远程客户端运行环境") }
+            if hostNode != nil { env["ELECTRON_RUN_AS_NODE"] = "1" }
             child.process.executableURL = URL(fileURLWithPath: node); child.process.arguments = [helper]
         } else {
             guard agent != "deepseek", let program = Self.executable(agent) else { throw appError("DSH 请通过已运行的远程服务接入") }
@@ -88,7 +116,7 @@ enum ClientPreferences {
             child.process.arguments = session == ["login"] ? (Self.protocolArgs[agent] ?? []) + session : Self.launchArgs(agent, session: session)
         }
         child.process.currentDirectoryURL = URL(fileURLWithPath: cwd)
-        var env = ProcessInfo.processInfo.environment; env["PATH"] = Self.searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? ""); env["NO_COLOR"] = "1"; env["TERM"] = "dumb"
+        env["PATH"] = Self.searchPaths.joined(separator: ":") + ":" + (env["PATH"] ?? ""); env["NO_COLOR"] = "1"; env["TERM"] = "dumb"
         env.removeValue(forKey: "CLAUDECODE")
         if !remoteClient { env.merge(Self.launchEnvironment(agent)) { _, custom in custom } }
         child.process.environment = env

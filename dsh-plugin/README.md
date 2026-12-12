@@ -1,12 +1,26 @@
 # Agent Connect for DeepSeek Harness
 
-适用于 Apple Silicon Mac 上的 DeepSeek Harness 桌面版 0.2.2-rc.5。安装到日常使用的桌面配置，在项目根目录运行
+## 在 Mac 上安装
 
-```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$PWD/release/dsh-agent-connect-0.4.36.tgz"
+适用于 macOS 14 及以上的 DeepSeek Harness 桌面版，已在 0.2.2-rc.5 上测试。一个插件包包含 Apple 芯片和 Intel 两种架构。使用插件不需要 Xcode、Node.js、Apple 开发者账号或手动签名。
+
+1. 在 DSH 的插件管理中点「添加插件」。如果从开发版升级，先在这里卸载旧插件。
+2. 在「包名或地址」中粘贴下方链接，核对来源和包名 `dsh-agent-connect` 后确认安装。
+3. 按 DSH 的提示重启。在「设置 → Agent 连接 → 账号」里登录。使用远程 Codex 时，在这台 Mac 上完成控制端验证，再分别配对目标主机。
+
+```text
+https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.37/dsh-agent-connect-0.4.37.tgz
 ```
 
-重新打开 DeepSeek Harness。展开左侧的设备和项目，选择会话即可用 DSH 的聊天页继续。配对、历史缓存、分页、连接复用和实时回复沿用 Agent Connect 的协议实现。
+也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.37/dsh-agent-connect-0.4.37.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.37)。
+
+**首次升级和换机**　通用版使用独立的 macOS 登录钥匙串和缓存目录。从 0.4.36 及以前的开发签名版升级，需要重新登录、验证和配对一次。原来的钥匙串、历史和配对记录保持原样。插件沿用原来的本机 Agent 设置。以后更新时，macOS 可能提示确认钥匙串访问。
+
+**系统要求**　远程 Codex 使用本机安全隔区保存设备身份，需要带安全隔区的 Mac。Intel 机型还需要能在该机运行的 DSH 版本。内置辅助程序由构建机完成本地签名，未做 Apple Developer ID 公证。仅允许公证程序的受管设备可能限制运行。
+
+## 使用
+
+展开左侧的设备和项目，选择会话即可用 DSH 的聊天页继续。
 
 - 侧栏的会话区由插件替换（`agent-sidebar.jsx`），外观和行高沿用 DSH 原生列表。默认按 Agent 分区：DSH、本机其他 Agent、各远程设备的 Agent 依次排列，位置固定；分区内按最后更新时间排序，折叠后显示数量和汇总状态，分区上的「+」用该 Agent 和它最近的项目新建对话。顶部「全部对话」可只看某个 Agent，筛选菜单可按进行中、等待处理、有新回复过滤，或改为按时间、按工作区分组。工作区列表支持自定义分组优先、按项目和按设备三种方式。已启用但离线的 Agent 保留历史列表并隐藏新建入口。手动关闭本机 Agent 会停止加载其历史并隐藏列表，重新开启后恢复显示。设置「对话分组」页的开关、筛选菜单、会话或工作区右键菜单里都能在两种列表间切换，切换后窗口重新载入；原生列表下自定义分组、项目合并和 Agent 图标照旧生效，设备显示在悬停卡片里。正在运行或刚有新消息的会话按实际活动时间排序，不等 Agent 在轮次结束时更新索引。
 - 新会话打开 DSH 默认新对话页。右侧的 Agent 选择器列出当前 DSH 和在线 Agent，选中 Agent 时自动带上它最近的项目；旁边的项目选择器只列这个 Agent 的项目，可搜索或粘贴路径。从侧栏的项目分组新建，会自动选中最近在该项目工作的 Agent。选定远程 Agent 后，DSH 自己的工作区、预设、分支、模型和访问模式暂时隐藏；首条消息通过原有 create_task 调度，写入任务记录并打开目标对话。
@@ -21,4 +35,12 @@
 - 输入框中的模型选择器使用当前 Agent 的模型和推理强度。选项随下一条消息发给这个 Agent。普通 DSH 会话仍使用宿主自己的模型目录。
 - 在 DSH 自己的新会话输入 `/connect devices` 查看设备编号和状态，`/connect desktop` 或 `/connect login codex` 登录，`/connect verify` 验证控制端，`/connect pair <配对码>` 配对。其余命令见 `/connect help`。
 
-从源码构建需要 Xcode、Ruby xcodeproj 和能访问现有钥匙串的开发签名。运行 `npm ci` 与 `npm run package:dsh`。卸载可使用同一桌面 CLI 的 `plugin --profile desktop remove dsh-agent-connect`。
+## 命令行安装和开发
+
+也可先打开一次 DSH 初始化桌面配置，完全退出后运行以下命令，再重新打开 DSH。
+
+```sh
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.37.tgz"
+```
+
+开发者从源码打包需要 Xcode、Node.js 和 Ruby 的 `xcodeproj`。在仓库根目录运行 `npm ci` 和 `npm run package:dsh`。构建脚本验证最终压缩包的双架构、执行权限、签名和资源完整性，并拒绝带开发配置描述文件或额外授权的包。使用 `npm test` 测试账号和设备密钥的跨进程恢复，测试仅使用随机生成的临时钥匙串条目。
