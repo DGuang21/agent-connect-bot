@@ -238,7 +238,8 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
                           let name = file["name"], name.rangeOfCharacter(from: .controlCharacters) == nil,
                           let data = Data(base64Encoded: file["data"] ?? ""), data.count <= 8 * 1024 * 1024 else { throw appError("附件无效") }
                     let safe = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                    var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+                    let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"].first { $0 == file["mime"] } ?? "application/octet-stream"
+                    var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: \(mime)\r\n\r\n".utf8)
                     body.append(data)
                     body.append(Data("\r\n--\(boundary)--\r\n".utf8))
                     req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -285,7 +286,7 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
     private func checkedRelayURL(_ input: String, websocket: Bool = false) throws -> URL {
         guard let url = URL(string: input), url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, url.port == nil,
               url.host == ProtocolHost.relayHost, url.scheme == (websocket ? "wss" : "https"),
-              url.path == (websocket ? "/v1/socket" : "/v1/hosts") else { throw appError("不支持的中转地址") }
+              (websocket ? url.path == "/v1/socket" : ["/v1/hosts", "/v1/hosts/auto"].contains(url.path)) else { throw appError("不支持的中转地址") }
         return url
     }
     /// Forgets and cancels a socket. A task left uncancelled after a failed

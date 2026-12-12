@@ -92,13 +92,15 @@ test('explicit desktop mentions are read at submission only, with confirmation, 
 
 test('Codex stages exact bytes in a private directory, rejects bad inputs, cleans up short writes', async () => {
   const calls: string[] = [];
-  const dir = '/tmp/agent-connect-test-01234567';
+  const dir = '/codex/sessions/agent-connect/thread/test';
   let short = false;
   const stream: any = {
+    codexHome: '/codex',
     rpc: async (method: string, p: any) => {
+      if (method === 'fs/createUniqueDirectory') return {path:p.path};
       calls.push(method);
       if (method === 'command/exec') {
-        assert.equal(p.command[0], '/usr/bin/mktemp');
+        assert.deepEqual(p.command, ['/bin/chmod', '700', dir]);
         return { exitCode: 0, stdout: dir + '\n' };
       }
       if (method === 'fs/writeFile') assert.deepEqual(Buffer.from(p.dataBase64, 'base64'), bytes);
@@ -109,14 +111,14 @@ test('Codex stages exact bytes in a private directory, rejects bad inputs, clean
   for (const invalid of [{ name: '../bad' }, { size: 2 }, { data: '???' }])
     assert.throws(() => checkBinary({ ...file, ...invalid }));
   const options = { attachments: [file] };
-  const paths = await stageCodexFiles(stream, options, () => 'test');
+  const paths = await stageCodexFiles(stream, options, () => 'test', 'thread');
   assert.deepEqual(paths, [dir + '/' + file.name]);
   const prompt = '请检查' + mediaSuffix(options, paths);
   assert.deepEqual(userMessage(prompt), { names: [file.name], text: '请检查' });
   assert.equal(prompt.includes(file.data), false);
   short = true;
   await assert.rejects(
-    stageCodexFiles(stream, options, () => 'test'),
+    stageCodexFiles(stream, options, () => 'test', 'thread'),
     /不完整/,
   );
   assert.equal(calls.at(-1), 'fs/remove');

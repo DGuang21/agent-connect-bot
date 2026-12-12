@@ -12,8 +12,9 @@ import {
   releaseCodexReader,
 } from '../src/native/service';
 import { native, emit } from '../src/native/platform';
+import type { CachedConversation } from '../src/core/conversation-pool';
 import { ChatSync } from '../src/relay/sync';
-import { emptyConversation, type Conversation, type KimiClient } from '../src/core/kimi';
+import { emptyConversation, type KimiClient } from '../src/core/kimi';
 import { localAgentIDs } from '../src/core/local-launch';
 
 import { activity } from '../src/core/activity';
@@ -89,13 +90,13 @@ async function studio(p: any): Promise<any> {
   }
   if (action === 'phone') {
     const methods: Record<string, string> = {
-      enable: 'relayConfigure',
+      enable: 'relayAutoConnect',
       disable: 'relayDisable',
       pair: 'relayPair',
       revoke: 'relayRevoke',
     };
     if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
-    const result = await command(methods[p.op], { deviceId: p.deviceId, registrationKey: p.registrationKey });
+    const result = await command(methods[p.op], { deviceId: p.deviceId });
     if (p.op === 'enable' || p.op === 'disable')
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
@@ -358,7 +359,7 @@ async function dispatch(method: string, params: any) {
     if (!closed && !timer) timer = setTimeout(publish, lastFeatures ? 64 : 12);
   }
   try {
-    const cached = await native<{ conversation: Conversation } | null>('conversationCacheRead', {
+    const cached = await native<CachedConversation | null>('conversationCacheRead', {
       key,
     }).catch(() => null);
     if (closed) return null;
@@ -369,7 +370,9 @@ async function dispatch(method: string, params: any) {
       publish();
       return null;
     }
-    open(key);
+    const entry = open(key);
+    if (cached?.conversation && !entry.loaded && !entry.conversation.turns.length)
+      pool.hydrate(key, { ...cached, capabilities: entry.capabilities });
     function readPool() {
       const entry = pool.get(key);
       status = entry?.status || '会话已断开';

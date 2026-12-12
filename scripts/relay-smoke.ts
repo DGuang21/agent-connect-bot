@@ -80,9 +80,9 @@ if (preview && !external) throw new Error('Preview requires the deployed relay s
 const previewFile = 'build/relay-preview-host.private.json';
 const server = external || `http://127.0.0.1:${port}`, directory = await mkdtemp(join(tmpdir(), 'agent-relay-'));
 setTestRelay(server);
-const key = external ? JSON.parse(await readFile(process.env.RELAY_SMOKE_KEY_FILE!, 'utf8')).registrationKey : randomBytes(32).toString('base64url');
+const key = external && process.env.RELAY_SMOKE_KEY_FILE ? JSON.parse(await readFile(process.env.RELAY_SMOKE_KEY_FILE!, 'utf8')).registrationKey : randomBytes(32).toString('base64url');
 if (external && !external.startsWith('https://')) throw new Error('Deployed smoke tests require HTTPS');
-const processRelay = external ? undefined : spawn('build/agent-connect-relay', [], { env: { ...process.env, RELAY_LISTEN: `127.0.0.1:${port}`, RELAY_STATE_FILE: join(directory, 'relay.json'), RELAY_REGISTRATION_KEY: key }, stdio: ['ignore', 'ignore', 'pipe'] });
+const processRelay = external ? undefined : spawn('build/agent-connect-relay', [], { env: { ...process.env, RELAY_LISTEN: `127.0.0.1:${port}`, RELAY_STATE_FILE: join(directory, 'relay.json'), RELAY_AUTO_REGISTER: "1", RELAY_REGISTRATION_KEY: key }, stdio: ['ignore', 'ignore', 'pipe'] });
 let processError = ''; processRelay?.stderr.on('data', d => { processError += d.toString(); });
 const request = async (url: string, options?: any) => { if (preview && url.endsWith('/v1/hosts')) options = { ...options, body: JSON.stringify({ name: '原生 UI 测试 Mac（演示）' }) }; const response = await fetch(url, options); return { status: response.status, text: await response.text() }; };
 const frames = { patch: 0, full: 0 };
@@ -107,7 +107,7 @@ const cleanup = async () => {
 try {
   for (let attempt = 0; attempt < 100; attempt++) { try { if ((await fetch(server + '/healthz')).ok) break; } catch { /* server starting */ } if (attempt === 99) throw new Error(processError); await new Promise(resolve => setTimeout(resolve, 50)); }
   await hub.restore(); await hub.refresh();
-  if (preview && saved) await host.restore(); else await host.configure(key);
+  if (preview && saved) await host.restore(); else if (external && process.env.RELAY_SMOKE_KEY_FILE) await host.configure(key); else await Promise.all([host.autoConnect(),host.autoConnect()]);
   await waitFor(() => !!hostState?.connected, 'host registration');
   if (!preview) {
   const pair = async (): Promise<MobileCredentials> => {

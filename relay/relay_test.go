@@ -238,3 +238,44 @@ func TestReactNativeSameOriginWebSocket(t *testing.T) {
 	}
 	readType(t, c, "ready")
 }
+
+func TestAutoRegistrationIsOptInScopedAndBounded(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state.json")
+	old := setup(t, "")
+	old.post("/v1/hosts/auto", map[string]string{}, "", 405)
+	r, err := newRelay(file, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.autoRegistration = true
+	server := httptest.NewServer(r.handler())
+	f := &fixture{r, server, t}
+	t.Cleanup(func() { r.close(); server.Close() })
+	admin := f.register()
+	f.post("/v1/hosts", map[string]string{}, "", 401)
+	h := f.post("/v1/hosts/auto", map[string]any{"hostId": admin["hostId"], "name": "fake"}, "", 201)
+	if h["hostId"] == admin["hostId"] {
+		t.Fatal("host reused")
+	}
+	host := f.socket("host", h)
+	readType(t, host, "ready")
+	phone := pairPhone(f, host)
+	if phone["hostId"] != h["hostId"] {
+		t.Fatal("incorrect host")
+	}
+	guest := f.post("/v1/hosts/auto", map[string]string{}, "", 201)
+	id := guest["hostId"].(string)
+	r.mu.Lock()
+	r.records[id].PendingUntil = time.Now().Unix() - 1
+	r.mu.Unlock()
+	f.post("/v1/hosts/auto", map[string]string{}, "", 201)
+	f.post("/v1/hosts/auto", map[string]string{}, "", 429)
+	reloaded, err := newRelay(file, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.records[id] != nil || len(reloaded.records[h["hostId"].(string)].Devices) != 1 ||
+		reloaded.records[h["hostId"].(string)].PendingUntil != 0 || reloaded.records[admin["hostId"].(string)] == nil {
+		t.Fatal("registration retention")
+	}
+}

@@ -1,11 +1,11 @@
-import { binaryFiles, checkBinary, mediaSuffix } from './media';
+import { fileBytes, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { readAccountQuota, kimiQuotaAccount, kimiQuota } from './quota';
 import { checkedArtifact, type ArtifactFile } from './artifacts';
 import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
 import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, type ModelOption, textAttachments } from './agent';
-type FileUpload = { name: string; data: string; boundary: string };
+type FileUpload = { name: string; data: string; boundary: string; mime: string };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean };
@@ -107,7 +107,36 @@ const kimiActionErrors: Record<number, string> = {
 const kimiActionError = (error: unknown) => error instanceof ApiError && kimiActionErrors[error.code] ? new ApiError(error.status, error.code, kimiActionErrors[error.code]) : error;
 export const emptyConversation = (): Conversation => ({ turns: [], interactions: [], hasMore: false });
 
-// Snapshots and final items replace prior state; deltas only append between them.
+const stops = new Set(['interrupted', 'cancelled', 'canceled', 'aborted', 'stopped']);
+export function interrupted(turn: Turn) {
+  return stops.has(turn.outcome) || stops.has(turn.status ?? '');
+}
+
+// Codex does not persist an unfinished message on interrupt. Even a "full"
+// read can end just before the last text we displayed. Only fill that gap
+// within the same turn. Never manufacture a turn, tool, question or thought.
+function keepReply(next: Turn, previous?: Turn): Turn {
+  if (!previous || !(interrupted(next) || next.status === 'running' && previous.status === 'running')) return next;
+  const reply = (i: Item) => i.type === 'assistant_message' && !i.questions?.length && i.delivery !== 'async';
+  const previousAnswers = previous.items.filter(reply), last = previousAnswers.at(-1);
+  if (!last?.text?.trim()) return next;
+  const current = next.items.find(i => i.item_id === last.item_id);
+  if (current) {
+    if (!reply(current) || current.text === last.text || !last.text.startsWith(current.text || '')) return next;
+    return { ...next, items: next.items.map(i => i === current ? { ...i, text: last.text } : i) };
+  }
+  // Replaying a rollout can regenerate item IDs. An equivalent or newer
+  // assistant message already occupying this position takes precedence.
+  const answers = next.items.filter(reply);
+  if (answers.length >= previousAnswers.length || answers.some(i => i.text === last.text)) return next;
+  return { ...next, items: [...next.items, last] };
+}
+
+export function retainReplies(turns: Turn[], prior: Turn[]) {
+  if (!prior.length || !turns.length) return turns;
+  const byId = new Map(prior.map(t => [t.turn_id, t]));
+  return turns.map(t => keepReply(t, byId.get(t.turn_id)));
+}
 export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   if (frame.type === 'model' || frame.type === 'agent' && frame.agent_id === 'main') {
     // Kimi `agent` frames carry the session's model, thinking level and permission mode; Codex
@@ -146,7 +175,10 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   // Latest aggregated unified diff for a turn (Codex turn/diff/updated).
   if (frame.type === 'turn.diff') return { ...state, diffs: { ...state.diffs, [frame.turn_id]: frame.diff || '' } };
   if (frame.type === 'interaction') return { ...state, interactions: [...state.interactions.filter(x => x.interaction_id !== frame.interaction_id), ...(frame.status === 'pending' ? [frame] : [])] };
-  if (frame.type === 'turns') return { ...state, turns: frame.history_replay === false ? [...new Map([...state.turns, ...frame.turns].map(t => [t.turn_id, t])).values()] : frame.turns, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
+  if (frame.type === 'turns') {
+    const turns = retainReplies(frame.turns, state.turns);
+    return { ...state, turns: frame.history_replay === false ? [...new Map([...state.turns, ...turns].map(t => [t.turn_id, t])).values()] : turns, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
+  }
   if (frame.type === 'turns.removed') return { ...state, turns: state.turns.filter(t => !(frame.turn_ids || []).includes(t.turn_id)) };
   if (frame.type === 'turn.started' || frame.type === 'turn.ended') {
     const old = state.turns.find(t => t.turn_id === frame.turn.turn_id);
@@ -155,7 +187,7 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     const items = frame.turn.items_complete === false
       ? [...new Map([...(old?.items || []), ...(frame.turn.items || [])].map(item => [item.item_id, item])).values()]
       : frame.turn.items?.length ? frame.turn.items : old?.items || [];
-    return { ...state, turns: [...state.turns.filter(t => t !== old), { ...frame.turn, items }].sort((a, b) => a.ordinal - b.ordinal) };
+    return { ...state, turns: [...state.turns.filter(t => t !== old), keepReply({ ...frame.turn, items }, old)].sort((a, b) => a.ordinal - b.ordinal) };
   }
   if (!frame.type?.startsWith('item.')) return state;
   return { ...state, turns: state.turns.map(turn => {
@@ -163,7 +195,10 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     let items = turn.items;
     if (frame.type === 'item.started' || frame.type === 'item.ended') {
       const index = items.findIndex(i => i.item_id === frame.item.item_id);
-      items = index < 0 ? [...items, frame.item] : items.map((x, i) => i === index ? frame.item : x);
+      const before = items[index], incoming = frame.item;
+      const item = before?.type === 'assistant_message' && incoming.type === before.type && before.text && !incoming.text && !incoming.questions?.length
+        ? { ...incoming, text: before.text } : incoming;
+      items = index < 0 ? [...items, item] : items.map((x, i) => i === index ? item : x);
     } else if (frame.type === 'item.removed') items = items.filter(i => i.item_id !== frame.item_id);
     else items = items.map(item => {
       if (item.item_id !== frame.item_id) return item;
@@ -312,14 +347,26 @@ export class KimiClient {
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
   createSession(device: string, cwd: string) { return this.request<Session>(this.path(device, '/api/v1/sessions'), { metadata: { cwd } }); }
   private async promptContent(device: string, text: string, options?: SendOptions) {
-    const content: any[] = [{ type: 'text', text: text + textAttachments(options) + mediaSuffix(options) }];
-    for (const a of binaryFiles(options)) {
+    const files = options?.attachments || [];
+    // Hosts which advertise file inputs own and retain the bytes. Attach the
+    // returned ID to this prompt, including images, in the original order.
+    const api = files.length ? await this.schemas.get(device)?.catch(() => undefined) : undefined;
+    const uploadFiles = !api?.paths || !!api.paths['/api/v1/files']?.post;
+    const content: any[] = [{ type: 'text', text: text + (uploadFiles ? '' : textAttachments(options)) + mediaSuffix(options) }];
+    for (const a of files) {
+      const image = a.mime.startsWith('image/');
+      if (!uploadFiles) {
+        if (image) content.push({type:'image',name:a.name,source:{kind:'base64',media_type:a.mime,data:a.data}});
+        else if (a.text == null) throw Error('此 Kimi 主机不支持文件上传');
+        continue;
+      }
       const upload = await this.request(this.path(device, '/api/v1/files'), undefined,
-        { name: a.name, data: checkBinary(a), boundary: 'agentconnect-' + this.io.uuid() });
+        { name: a.name, data: fileBytes(a), boundary: 'agentconnect-' + this.io.uuid(), mime: image ? a.mime : 'application/octet-stream' });
       if (!upload?.id || upload.size !== a.size) throw Error('Kimi 附件上传不完整');
-      content.push({ type: 'file', file_id: upload.id, name: a.name, media_type: upload.media_type || a.mime, size: a.size });
+      content.push(image
+        ? { type:'image', name:a.name, source:{kind:'file',file_id:upload.id} }
+        : { type:'file', file_id:upload.id, name:a.name, media_type:upload.media_type || a.mime, size:a.size });
     }
-    for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) content.push({ type: 'image', name: a.name, source: { kind: 'base64', media_type: a.mime, data: a.data } });
     return content;
   }
   async send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {

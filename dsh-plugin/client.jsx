@@ -163,7 +163,8 @@ export function apply(ctx) {
     if (existing?.binding === binding) return existing;
     existing?.release();
     const catalog = store({ value: null, status: 'idle', error: null }),
-      selection = store(undefined), questions = store(null);
+      selection = store(undefined),
+      questions = store(null);
     const life = new AbortController();
     let inflight,
       dirty = false,
@@ -191,15 +192,22 @@ export function apply(ctx) {
         active: true,
         agentConnect: true,
         origin: value.origin,
-        upload: value.files && a.request?.asyncTurn ? async (file) => {
-          const params = new URLSearchParams({name:file.name});
-          if (file.type.startsWith('image/')) params.set('mediaType',file.type);
-          const response = await fetch(route('upload', id) + '&' + params, {method:'POST',body:file,signal:life.signal});
-          if (!response.ok) throw Error('上传失败，请重试');
-          const result = await response.json();
-          if (!result.ok) throw Error(result.error.message);
-          return { type:'file', receiptId:result.value.receiptId };
-        } : undefined,
+        upload:
+          value.files && a.request?.asyncTurn
+            ? async (file) => {
+                const params = new URLSearchParams({ name: file.name });
+                if (file.type.startsWith('image/')) params.set('mediaType', file.type);
+                const response = await fetch(route('upload', id) + '&' + params, {
+                  method: 'POST',
+                  body: file,
+                  signal: life.signal,
+                });
+                if (!response.ok) throw Error('上传失败，请重试');
+                const result = await response.json();
+                if (!result.ok) throw Error(result.error.message);
+                return { type: 'file', receiptId: result.value.receiptId };
+              }
+            : undefined,
         async reply(input) {
           if (!p.active) throw Error('问题已失效');
           await invoke('answer', id, { key: a.key, reply: input }, life.signal);
@@ -274,7 +282,8 @@ export function apply(ctx) {
       () => false,
     );
     const entry = {
-      binding, questions,
+      binding,
+      questions,
       directory,
       refresh,
       release() {
@@ -377,14 +386,74 @@ export function apply(ctx) {
   ctx.on('connection/reset', () => {
     for (const entry of bindings.values()) void entry.refresh();
   });
-  ctx.slots.inject('conversation.input.dock', () =>
-    ctx.slots.register({
-      name:'conversation.input.dock', id:'agent-connect-async', order:0,
-      inject:(id) => {
-        const binding = owned(id) && ctx.sessions.binding(id);
-        return {questions: binding ? attach(binding).questions : noQuestion};
+  ctx.slots.inject('conversation.chat.user.before', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.user.before',
+        select: ({ kind, source }) => {
+          const questions = source?.agentConnectQuestions;
+          return kind === 'user' &&
+            Array.isArray(questions) &&
+            questions.length &&
+            questions.every((v) => typeof v === 'string')
+            ? { questions }
+            : null;
+        },
       },
-    },QuestionDock),
+      function AnswerContext({ matched: { questions } }) {
+        return (
+          <details className="ac-answer-context">
+            <summary>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 20 20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M16.5 15v-3.4a4 4 0 0 0-4-4H3m4.4-4.4L3 7.6 7.4 12" />
+              </svg>
+              <span>{questions.length === 1 ? questions[0] : '回答了 ' + questions.length + ' 个问题'}</span>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                aria-hidden="true"
+              >
+                <path d="m2 4 4 4 4-4" />
+              </svg>
+            </summary>
+            {questions.map((question, i) => (
+              <div key={i}>
+                {questions.length > 1 && i + 1 + '. '}
+                {question}
+              </div>
+            ))}
+          </details>
+        );
+      },
+    ),
+  );
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'agent-connect-async',
+        order: 0,
+        inject: (id) => {
+          const binding = owned(id) && ctx.sessions.binding(id);
+          return { questions: binding ? attach(binding).questions : noQuestion };
+        },
+      },
+      QuestionDock,
+    ),
   );
   ctx.slots.inject('conversation.composer', () =>
     ctx.slots.register(

@@ -672,3 +672,48 @@
   user-select: text;
   overflow-wrap: anywhere;
 }
+
+/* The reply remains DSH's native user message. Its question is secondary
+   context, available without repeating the entire prompt in the transcript. */
+.ac-answer-context {
+  max-width: min(440px, 48vw); min-width:0; margin:0 0 5px auto;
+  font-size:12px; line-height:1.55; font-weight:400;
+  color:var(--dsw-alias-label-secondary); text-align:left; user-select:text;
+}
+.ac-answer-context summary {
+  display:flex; align-items:center; gap:6px; cursor:pointer; list-style:none;
+}
+.ac-answer-context summary::-webkit-details-marker { display:none }
+.ac-answer-context summary span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+.ac-answer-context svg { flex:none; color:var(--dsw-alias-label-tertiary) }
+.ac-answer-context summary:hover { color:var(--dsw-alias-label-primary) }
+.ac-answer-context[open] summary svg:last-child { transform:rotate(180deg) }
+.ac-answer-context[open] summary span { font-size:0 }
+.ac-answer-context[open] summary span:before { content:'收起问题';font-size:12px }
+.ac-answer-context div { margin:6px 0 8px 6px; border-left:2px solid var(--dsw-alias-border-l1); padding:1px 10px; white-space:pre-wrap; overflow-wrap:anywhere }
+.ac-advanced > fieldset { margin:0; padding:0; min-width:0; border:0 }
+.ac-advanced > fieldset.ac-form { padding:16px; border:1px solid var(--dsw-alias-settings-card-stroke) }
+.ac-advanced .ac-advanced-mark { border-radius:7px; width:26px; height:26px; flex:none }
+.ac-local-list > section + section { border-top:1px solid var(--dsw-alias-border-l1) }
+.ac-local-list .ac-line { min-height:74px; gap:13px }
+.ac-configure { display:inline-flex; align-items:center; gap:4px; font:inherit; font-size:12px; color:var(--dsw-alias-label-secondary); border:0; background:none; padding:6px; cursor:pointer; border-radius:8px }
+.ac-configure:is(:hover,[aria-expanded=true]) { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-interactive-bg-hover) }
+.ac-configure[aria-expanded=true] svg { transform:rotate(180deg) }
+.ac-tools.ac-launch { gap:14px; border-top:1px solid var(--dsw-alias-border-l1); padding:16px 0 16px 39px }
+.ac-launch > label:not(.ac-flag) { display:grid; grid-template-columns:90px minmax(0,1fr); align-items:center; gap:10px }
+.ac-launch .ac-flag,.ac-advanced .ac-stack > label { display:flex; align-items:center; gap:7px; cursor:pointer }
+.ac-launch .ac-bar:last-child, .ac-tools.ac-pause { justify-content:end }
+.ac-pair { display:flex; align-items:center; gap:24px; padding:22px; flex-wrap:wrap }
+.ac-pair-info { flex:1 1 182px; min-width:0; display:grid; gap:9px }
+.ac-pair-info p,.ac-pair-info h3 { margin:0 }
+.ac-pair-info .ac-actions { justify-content:start }
+.ac-qr { padding:13px; border-radius:15px; background:white; border:1px solid #0001; margin:auto; line-height:0 }
+.ac-qr img { image-rendering:pixelated }
+.ac-pause button:not(.ac-warn) { border:none; background:transparent; color:var(--dsw-alias-label-secondary); font-size:12px }
+@container (max-width: 475px) {
+  .ac-pair { justify-content:center; gap:16px; padding:16px }
+  .ac-pair-info { flex-basis:100%; text-align:center }
+  .ac-pair-info .ac-actions { justify-content:center }
+  .ac-tools.ac-launch { padding-left:0 }
+  .ac-local-list .ac-line { gap:6px }
+}

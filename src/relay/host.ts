@@ -26,28 +26,41 @@ export class RelayHost {
     if (this.credentials?.enabled) this.connect();
   }
   get registered() { return !!this.credentials; }
-  async configure(registrationKey: string) {
+  private setup?: Promise<void>;
+  private rejected = false;
+  autoConnect() {
+    if (this.setup) return this.setup;
+    if (!this.rejected && this.credentials?.enabled && this.transport) return Promise.resolve();
+    this.setup = this.configure('', true).finally(() => { this.setup = undefined; });
+    return this.setup;
+  }
+  async configure(registrationKey: string, automatic = false) {
     const server = relayServer();
-    let credentials = this.credentials;
+    let credentials = this.rejected ? undefined : this.credentials;
+    if (automatic && !credentials && !this.rejected) {
+      const saved = await this.io.load();
+      if (saved?.server === server) credentials = saved;
+    }
     if (!credentials || credentials.server !== server || registrationKey.trim()) {
-      if (registrationKey.trim().length < 32) throw new Error('首次接入需要服务器接入密钥（至少 32 位）');
-      const response = await this.io.request(server + '/v1/hosts', { method: 'POST', headers: { Authorization: `Bearer ${registrationKey.trim()}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Agent Connect Mac' }) });
+      if (!automatic && registrationKey.trim().length < 32) throw new Error('首次接入需要服务器接入密钥（至少 32 位）');
+      const response = await this.io.request(server + (automatic ? '/v1/hosts/auto' : '/v1/hosts'), { method: 'POST', headers: { ...(!automatic && {Authorization:'Bearer ' + registrationKey.trim()}), 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Agent Connect Mac' }) });
+      if (automatic && [404, 405].includes(response.status)) throw Error('中转服务尚未启用自动配对');
       const result = JSON.parse(response.text);
       if (response.status !== 201) throw new Error(result.error || '服务器接入失败');
       if (typeof result.hostId !== 'string' || typeof result.token !== 'string') throw new Error('服务器返回了无效凭据');
       credentials = { server, hostId: result.hostId, token: result.token, enabled: true };
     }
     credentials = { server, hostId: credentials.hostId, token: credentials.token, enabled: true };
-    await this.io.save(credentials); this.credentials = credentials; this.connect();
+    await this.io.save(credentials); this.credentials = credentials; this.rejected = false; this.connect();
   }
   private disconnect() { this.generation++; this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
   private clearPeers() { for (const peer of this.peers) this.io.leave(peer); this.peers.clear(); this.inflight.clear(); }
   private connect() {
     this.disconnect(); const credentials = this.credentials!;
-    this.publish({ server: credentials.server, enabled: true, qr: '', expiresAt: 0 });
+    this.publish({ server: credentials.server, enabled: true, connected:false, devices:[], qr: '', expiresAt: 0 });
     const transport = this.transport = new RelayTransport({ server: credentials.server, auth: { role: 'host', hostId: credentials.hostId, token: credentials.token }, socket: this.io.socket,
       status: (status, connected) => { if (!connected) this.clearPeers(); this.publish({ status, connected, ...(!connected ? { qr: '', expiresAt: 0 } : {}) }); },
-      unauthorized: () => { this.publish({ connected: false, status: '服务器身份已失效，请填写接入密钥重新启用', qr: '', expiresAt: 0 }); this.clearPeers(); },
+      unauthorized: () => { this.rejected=true; this.publish({ enabled:false, connected: false, status: '中转身份已失效，请重新连接', devices:[], qr: '', expiresAt: 0 }); this.clearPeers(); },
       message: message => this.receive(message),
     }); transport.start();
   }

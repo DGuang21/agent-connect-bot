@@ -133,6 +133,22 @@ export function checkedAsyncReply(request: any, body: any) {
   return asyncReply(request, questionReply(request, { answers }));
 }
 
+// Keep plain text for search and copy, but let conversation views place the
+// question in a separate disclosure. Only an entire reply gets this treatment.
+export function answeredQuestions(clean = ''): {question:string; answer:string}[] {
+  const match = /^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/.exec(clean);
+  if (!match) return [];
+  try {
+    const data = JSON.parse(match[1]);
+    if (!Array.isArray(data) || data.length > 50 || data.some(q => typeof q?.question !== 'string' || !q.question.trim())) return [];
+    return data.map(q => ({
+      question:q.question.trim(),
+      answer:(typeof q.answer === 'string' && q.answer.trim()) ||
+        (Array.isArray(q.answers) && q.answers.filter((a: unknown) => typeof a === 'string').join('、')) || '已跳过',
+    }));
+  } catch { return []; }
+}
+
 export function visibleReplies(clean: string) {
   return clean.replace(/<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/g,
     (raw, payload) => {

@@ -22,7 +22,7 @@ import { localAvailable, processRPC, processTransport } from './process';
 import { native, emit, socket, qoderStream } from './platform';
 import { CodexAccounts } from '../core/codex-accounts';
 import { CodexClient, type CodexIO } from '../core/codex';
-import { KimiClient, emptyConversation, type Runtime } from '../core/kimi';
+import { KimiClient, emptyConversation, interrupted, type Runtime } from '../core/kimi';
 import { AgentHub, providers, visiblePrompt, type ProviderID, type HubSnapshot, type HubAdapter } from '../core/hub';
 import { RelayHost } from '../relay/host';
 import { RequestMeter } from '../core/request-governor';
@@ -56,7 +56,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     // Only the plugin's private child. Leave the user's Codex config and
     // the remote host's unload policy untouched.
     const rpc = await processRPC('codex-local', undefined, hostedByDSH ? ['-c', 'thread_unload_delay_secs=0'] : undefined);
-    try { await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: '0.4.0' }, capabilities: { experimentalApi: true } }); rpc.notify('initialized'); return rpc; }
+    try { const init = await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: '0.4.0' }, capabilities: { experimentalApi: true } }); rpc.codexHome = init?.codexHome; rpc.notify('initialized'); return rpc; }
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
@@ -117,7 +117,13 @@ function cacheConversation(entry: PooledConversation, settled = false) {
 // Workspace diffs are fetched only on demand and cached briefly per conversation.
 const workspaceDiffs = new Map<string, { value: { sha: string; diff: string }; until: number }>();
 const pool = new ConversationPool((entry, frame) => {
-  cacheConversation(entry, frame?.type === 'turn.ended');
+  if (frame?.type === 'turn.ended' && interrupted(frame.turn)) {
+    // The reader can be released immediately on switch. Persist its last
+    // streamed answer now instead of losing the deferred write on close.
+    clearTimeout(cacheWrites.get(entry.key));
+    cacheWrites.delete(entry.key);
+    saveInterrupted(entry.key, entry);
+  } else cacheConversation(entry, frame?.type === 'turn.ended');
   dispatchJournal.event(entry.key, entry.conversation, frame);
   textDispatch.observe(entry, frame);
   if (frame) {
@@ -162,8 +168,14 @@ const hub = new AgentHub(clients, snapshot => {
     if (s && d?.access === 'ready' && d.status === 'online') setTimeout(() => { void select(chatKey).catch(() => {}); }, 0);
   }
 }, id => !hostedByDSH || (id !== 'qoder' && preferences.localAgents?.[id]?.enabled !== false));
+function saveInterrupted(key: string, { conversation, capabilities }: CachedConversation) {
+  void native('conversationCacheWrite', { key, value: { conversation, capabilities } }).catch(() => {});
+}
 const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand,
-  key => { if (hostedByDSH) emit('dshInteraction', { key }); });
+  key => { if (hostedByDSH) emit('dshInteraction', { key }); }, {
+    read: async key => (await native<CachedConversation | null>('conversationCacheRead', { key }))?.conversation.turns,
+    save: (key, value) => { if (!pool.get(key)?.loaded) saveInterrupted(key, value); },
+  });
 export const interactionState = relayWorkspace.interactions;
 const relay = new RelayHost({
   load: () => native('load', { provider: 'relay' }),
@@ -691,6 +703,7 @@ async function command(method: string, p: any) {
     case 'resumeConnections':
       if (warmingEnabled) { activeCodex.nudgeConnections(); remote.kimi.nudgeConnections(); activeCodex.wake(); background.reconcile(hub.snapshot().devices); void hub.refresh(); void warmRecent(); }
       return null;
+    case 'relayAutoConnect': await relay.autoConnect(); return null;
     case 'relayConfigure': await relay.configure(typeof p.registrationKey === 'string' ? p.registrationKey : ''); return null;
     case 'relayPair': relay.pair(); return null;
     case 'relayRevoke': relay.revoke(p.deviceId); return null;

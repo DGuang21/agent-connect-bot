@@ -21,7 +21,6 @@ const sessionActions = new Set([
   'fork',
 ]);
 const settings = new Set(['access', 'accessSave', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options']);
-const directAI = new Set(['list', 'profile', 'remove', 'send', 'stop', 'approve', 'decline', 'delete']);
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 
@@ -61,7 +60,6 @@ export async function runTool(source, input) {
       source: source.localIds.has(origin) ? origin : visible(origin),
     }));
   }
-  if (action === 'ai' && directAI.has(input.op)) return source.call('directAI', input);
   if (action === 'phoneState') return source.call('phoneState');
   if (action === 'mapModel' && valid(input.provider, 100) && valid(input.raw, 300) && valid(input.target, 300))
     return source.call('mapModel', { provider: input.provider, raw: input.raw, target: input.target });

@@ -31,6 +31,7 @@ export type CodexSocketIO = {
   decodeChunks?(chunks: string[], size: number): string;
 };
 export class CodexRemoteStream {
+  codexHome?: string;
   private socket?: Socket; private seq = 0; private rpcId = 0; private serverSeq = 0;
   private pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
   private chunks = new Map<number, { parts: (string | undefined)[]; size: number; received: number }>();
@@ -70,7 +71,7 @@ export class CodexRemoteStream {
         try { this.receive(message); } catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 消息解析失败')); }
       };
     });
-    try { await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: '0.2.0' }, capabilities: { experimentalApi: true } }, 30000); }
+    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: '0.2.0' }, capabilities: { experimentalApi: true } }, 30000); this.codexHome = init?.codexHome; }
     catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 初始化失败')); throw error; }
     this.notify('initialized', {});
     this.ping = setInterval(() => {

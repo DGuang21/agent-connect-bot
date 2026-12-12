@@ -23,10 +23,12 @@ type deviceRecord struct {
 	CreatedAt string `json:"createdAt"`
 }
 type hostRecord struct {
-	ID        string                  `json:"id"`
-	Name      string                  `json:"name"`
-	TokenHash string                  `json:"tokenHash"`
-	Devices   map[string]deviceRecord `json:"devices"`
+	Automatic    bool                    `json:"automatic,omitempty"`
+	PendingUntil int64                   `json:"pendingUntil,omitempty"`
+	ID           string                  `json:"id"`
+	Name         string                  `json:"name"`
+	TokenHash    string                  `json:"tokenHash"`
+	Devices      map[string]deviceRecord `json:"devices"`
 }
 type ticket struct {
 	Host    string
@@ -47,6 +49,7 @@ type relay struct {
 	connections            map[*peer]bool
 	closed                 bool
 	trustProxy             bool
+	autoRegistration       bool
 }
 type envelope struct {
 	Type     string          `json:"type"`
@@ -169,6 +172,11 @@ func (r *relay) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /v1/hosts", r.register)
+	if r.autoRegistration {
+		mux.HandleFunc("POST /v1/hosts/auto", func(w http.ResponseWriter, req *http.Request) {
+			r.createHost(w, req, true)
+		})
+	}
 	mux.HandleFunc("DELETE /v1/hosts/{host}", r.retire)
 	mux.HandleFunc("POST /v1/pair", r.pair)
 	mux.HandleFunc("GET /v1/socket", r.socket)
@@ -200,6 +208,10 @@ func (r *relay) handler() http.Handler {
 				delete(r.rates, k)
 			}
 		}
+		limit := 60
+		if req.URL.Path == "/v1/hosts/auto" {
+			ip, limit = "enroll:"+ip, 3
+		}
 		v := r.rates[ip]
 		if v.Until.IsZero() {
 			v.Until = now.Add(time.Minute)
@@ -216,7 +228,7 @@ func (r *relay) handler() http.Handler {
 			fail(w, 503, "中转服务正在关闭")
 			return
 		}
-		if v.Count > 60 {
+		if v.Count > limit {
 			fail(w, 429, "请求过于频繁，请稍后重试")
 			return
 		}
@@ -237,6 +249,12 @@ func (r *relay) register(w http.ResponseWriter, req *http.Request) {
 		fail(w, 401, "服务器接入密钥无效")
 		return
 	}
+	r.createHost(w, req, false)
+}
+
+// A self-registered identity is newly generated. The request cannot name
+// an existing host, attach a device, or mint a ticket for another host.
+func (r *relay) createHost(w http.ResponseWriter, req *http.Request, automatic bool) {
 	var body struct {
 		Name string `json:"name"`
 	}
@@ -251,6 +269,31 @@ func (r *relay) register(w http.ResponseWriter, req *http.Request) {
 	h := &hostRecord{ID: id, Name: body.Name, TokenHash: digest(token), Devices: map[string]deviceRecord{}}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := time.Now()
+	autoCount, pending := 0, 0
+	for k, old := range r.records {
+		if !old.Automatic {
+			continue
+		}
+		if old.PendingUntil != 0 && len(old.Devices) == 0 {
+			if old.PendingUntil < now.Unix() && r.hosts[k] == nil {
+				delete(r.records, k)
+				continue
+			}
+			pending++
+		}
+		autoCount++
+	}
+	if automatic {
+		// Reserve capacity for pre-existing and admin-provisioned installations.
+		if pending >= 48 || autoCount >= 192 || len(r.records) >= 224 {
+			fail(w, 429, "自动注册暂时繁忙，请稍后重试")
+			return
+		}
+		h.Name = "Agent Connect Mac"
+		h.Automatic = true
+		h.PendingUntil = now.Add(24 * time.Hour).Unix()
+	}
 	if len(r.records) >= 256 {
 		fail(w, 409, "主机数量已达上限")
 		return
@@ -328,7 +371,10 @@ func (r *relay) pair(w http.ResponseWriter, req *http.Request) {
 		name = "我的手机"
 	}
 	h.Devices[id] = deviceRecord{ID: id, Name: name, TokenHash: digest(token), CreatedAt: time.Now().UTC().Format(time.RFC3339)}
+	deadline := h.PendingUntil
+	h.PendingUntil = 0
 	if r.persist() != nil {
+		h.PendingUntil = deadline
 		delete(h.Devices, id)
 		fail(w, 500, "无法保存配对信息")
 		return

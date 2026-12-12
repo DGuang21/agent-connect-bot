@@ -19,12 +19,13 @@ import AppKit
         }
         let statistics = TokenStatistics()
         statistics.start()
-        let tools = DesktopTools(host: host, stats: statistics)
+        let tools = DesktopTools()
         host.event = { kind, data in
             switch kind {
             case "usageRecords", "usageModel", "usageModels", "usageSources", "usageSummaryStatus":
                 statistics.receive(kind, data)
             case "settings":
+                tools.paused = (data["preferences"] as? [String: Any])?["relayEnabled"] as? Bool == false
                 let settings = (data["preferences"] as? [String: Any])?["localAgents"] as? [String: [String: Any]] ?? [:]
                 let catalog = data["localAgents"] as? [[String: Any]] ?? []
                 let flags = Dictionary(uniqueKeysWithValues: catalog.compactMap { row -> (String, Bool)? in
@@ -44,7 +45,7 @@ import AppKit
         }
         let commands: Set<String> = ["boot", "index", "watch", "unwatch", "history", "send", "steer", "stop", "answer",
                                       "features", "dshDispatch", "workspaceDiff", "quotas", "tokenStats", "refresh", "more", "create", "sessionAction", "login", "desktopLogin", "verify", "pair",
-                                      "studio", "phoneState", "directAI", "mapModel", "codexAccounts", "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
+                                      "studio", "phoneState", "kimiAttachment", "mapModel", "codexAccounts", "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
                 guard let frame = try? jsonObject(line) as? [String: Any],
@@ -54,9 +55,7 @@ import AppKit
                 DispatchQueue.main.async {
                     Task { @MainActor in
                         do {
-                            if method == "directAI" {
-                                write(["id": id, "result": try tools.request(params)])
-                            } else if method == "phoneState" {
+                            if method == "phoneState" {
                                 write(["id": id, "result": tools.phoneInfo()])
                             } else if method == "mapModel" {
                                 guard let provider = params["provider"] as? String, let raw = params["raw"] as? String, let target = params["target"] as? String else { throw appError("无效模型映射") }

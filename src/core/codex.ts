@@ -601,14 +601,14 @@ export class CodexClient {
       }
     }, write);
   }
-  private async messageInput(stream: AppStream, text: string, options?: SendOptions) {
-    const paths = await stageCodexFiles(stream, options, () => this.io.randomSecret());
+  private async messageInput(stream: AppStream, threadId: string, text: string, options?: SendOptions) {
+    const paths = await stageCodexFiles(stream, options, () => this.io.randomSecret(), threadId);
     const input: any[] = [{ type: 'text', text: text + textAttachments(options) + mediaSuffix(options, paths), text_elements: [] }];
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
     return input;
   }
   private async startTurn(stream: AppStream, device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
-    const input = await this.messageInput(stream, text, options);
+    const input = await this.messageInput(stream, threadId, text, options);
     if (options?.skill) input.push({ type: 'skill', name: options.skill.name, path: options.skill.path });
     if (options?.goal) await this.goal(device, threadId, options.goal);
     const extra: any = {};
@@ -762,7 +762,7 @@ export class CodexClient {
   // Steering requires the active turn id; a mismatch fails instead of misdirecting.
   async steer(device: string, session: string, text: string, messageId: string, options?: SendOptions) {
     const expectedTurnId = this.activeTurns.get(this.threadKey(device, session)); if (!expectedTurnId) throw new Error('当前没有正在运行的任务，请直接发送消息');
-    const input = await this.messageInput(await this.stream(device), text, options);
+    const input = await this.messageInput(await this.stream(device), session, text, options);
     return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input });
   }
   // Only rewrites conversation history; files changed by the agent are untouched.

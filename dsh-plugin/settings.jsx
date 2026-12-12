@@ -1,4 +1,4 @@
-import { registerBalance, useQuota } from './balance.jsx';
+import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, Advanced, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
@@ -10,7 +10,6 @@ import {
   Button,
   IconEllipsisOutlineRegular,
   IconLinkOutlineRegular,
-  IconGaugeOutlineRegular,
   IconDataOutlineRegular,
   IconRefreshOutlineRegular,
   IconAgentPresetOutlineRegular,
@@ -118,93 +117,6 @@ function Fold({ title, count, children }) {
       </summary>
       <div className="ac-card ac-list">{children}</div>
     </details>
-  );
-}
-function Quota() {
-  const q = useQuota();
-  const rows = q.data?.rows || [];
-  const hasData = (r) => r.windows.length > 0 || r.balances.length > 0;
-  const reported = rows.filter(hasData),
-    missing = rows.filter((r) => !hasData(r));
-  const unavailableRows = missing.map((r) => (
-    <Line key={r.id} title={r.accountName || r.deviceName} detail={r.error || r.note || '尚无额度数据'}>
-      <span className="ac-caption">{names[r.provider] || r.provider}</span>
-    </Line>
-  ));
-  return (
-    <section className="ac-panel">
-      <PageHead
-        title="余额"
-        action={<Refresh label="刷新额度" busy={q.busy} onClick={() => q.load({ refresh: true })} />}
-      />
-      <Status {...q} />
-      {q.data && !rows.length && <p className="ac-empty">连接 Agent 后可查看账号额度。</p>}
-      {reported.length > 0 && (
-        <div className="ac-stack">
-          {reported.map((r) => (
-            <section key={r.id} className="ac-card">
-              <header className="ac-card-head ac-title-line">
-                <span className="ac-line-icon">
-                  <IconGaugeOutlineRegular size={17} />
-                </span>
-                <div className="ac-main">
-                  <h3>{names[r.provider] || r.provider}</h3>
-                  <div className="ac-muted">{r.accountName || r.deviceName}</div>
-                </div>
-                {r.plan && <span className="ac-caption">{r.plan}</span>}
-              </header>
-              <div className="ac-meters">
-                {r.windows.map((w) => (
-                  <div className="ac-meter" key={w.id}>
-                    <div className="ac-meter-head">
-                      <span>{w.label}</span>
-                      <span className="ac-num">剩余 {fmt(w.remainingPercent)}%</span>
-                    </div>
-                    <Track percent={w.remainingPercent} />
-                    {w.resetsAt && (
-                      <div className="ac-caption">
-                        {new Date(w.resetsAt).toLocaleString(undefined, {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}{' '}
-                        重置
-                      </div>
-                    )}
-                  </div>
-                ))}
-                {r.balances.map((b, i) => (
-                  <div className="ac-meter-head" key={i}>
-                    <span>{b.label}</span>
-                    <span className="ac-num">
-                      {b.amount} {b.currency || b.unit}
-                    </span>
-                  </div>
-                ))}
-              </div>
-              {(r.stale || r.error || r.note || r.source) && (
-                <div className="ac-quota-foot ac-caption">
-                  {[r.stale && '上次读数', r.error || r.note || r.source].filter(Boolean).join(' · ')}
-                </div>
-              )}
-            </section>
-          ))}
-        </div>
-      )}
-      {missing.length > 0 &&
-        (q.busy || !refreshed.current && missing.some((r) => !r.updatedAt) ? (
-          <p className="ac-muted ac-note" role="status">正在刷新额度…</p>
-        ) : reported.length ? (
-          <Fold title="暂无额度数据" count={missing.length}>
-            {unavailableRows}
-          </Fold>
-        ) : (
-          <Group title="暂无额度数据" list>
-            {unavailableRows}
-          </Group>
-        ))}
-    </section>
   );
 }
 function Usage() {
@@ -914,7 +826,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   );
   const pages = [
     ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
-    ['quota', '余额', Quota, IconGaugeOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
     ['advanced', '连接与调度', Advanced, IconAgentPresetOutlineRegular],
     ['groups', '对话分组', Groups, IconLayersOutlineRegular],

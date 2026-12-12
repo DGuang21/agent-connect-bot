@@ -58,6 +58,7 @@ func main() {
 		log.Fatal("cannot load relay state: ", err)
 	}
 	defer r.close()
+	r.autoRegistration = os.Getenv("RELAY_AUTO_REGISTER") == "1"
 	r.trustProxy = os.Getenv("RELAY_TRUST_PROXY") == "1"
 	srv := &http.Server{Addr: env("RELAY_LISTEN", "127.0.0.1:8787"), Handler: r.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

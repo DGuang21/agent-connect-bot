@@ -1,6 +1,6 @@
 import { mediaBlocks } from './media-history.mjs';
 import { splitMedia } from '../src/core/media.ts';
-import { visibleReplies } from '../src/core/questions.ts';
+import { answeredQuestions, visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
 import { applyChatPatch } from '../src/relay/sync.ts';
@@ -18,7 +18,7 @@ const millis = (value) => {
 const block = (value) => ({ type: 'text', text: value });
 // Agent Connect prepends routing rules and handoff briefs to prompts; the person
 // sees and matches only what they typed. Stacked blocks end at the last closing tag.
-export function visibleUserText(value) {
+function stripRouting(value) {
   let clean = String(value || '');
   for (const tag of ['agent_connect_dispatch_context', 'system-reminder']) {
     const open = clean.indexOf('<' + tag + '>');
@@ -26,7 +26,10 @@ export function visibleUserText(value) {
     const close = clean.lastIndexOf('</' + tag + '>');
     clean = close > open ? clean.slice(0, open) + clean.slice(close + tag.length + 3) : clean.slice(0, open);
   }
-  return visibleReplies(clean);
+  return clean.trim();
+}
+export function visibleUserText(value) {
+  return visibleReplies(stripRouting(value));
 }
 const stream = (value, time, reasoning) =>
   value
@@ -96,7 +99,10 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       const rpcId = receipt?.id;
       const media = splitMedia(item.text);
       const blocks = receipt?.blocks?.length ? receipt.blocks : item[mediaBlocks] || [];
-      const plain = receipt?.text ?? visibleUserText(media.text);
+      const replies = answeredQuestions(stripRouting(media.text));
+      const plain = replies.length
+        ? replies.map((q,i) => replies.length > 1 ? (i+1) + '. ' + q.answer : q.answer).join('\n')
+        : receipt?.text ?? visibleUserText(media.text);
       const names = media.names.length ? media.names : (item.attachments || []).map(a => a?.name || '附件');
       const fallback = [plain, ...names.map(n => '附件 · ' + n)].filter(Boolean).join('\n');
       add(
@@ -105,7 +111,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         {
           id,
           role: 'user',
-          source: { kind: 'user', ...(rpcId && { rpcId }) },
+          source: { kind: 'user', ...(rpcId && { rpcId }), ...(replies.length && {agentConnectQuestions:replies.map(q=>q.question)}) },
           content: blocks.length ? [...(plain ? [block(plain)] : []), ...blocks] : [block(fallback)],
         },
         itemTime(item) ?? start,

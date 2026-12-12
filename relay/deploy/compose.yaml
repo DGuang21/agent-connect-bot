@@ -8,6 +8,7 @@ services:
     environment:
       RELAY_REGISTRATION_KEY: ${RELAY_REGISTRATION_KEY:?Set registration key}
       RELAY_TRUST_PROXY: "1"
+      RELAY_AUTO_REGISTER: ${RELAY_AUTO_REGISTER:-0}
     volumes:
       - relay-data:/data
     read_only: true

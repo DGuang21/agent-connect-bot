@@ -1,6 +1,6 @@
 import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent, type SendOptions } from '../core/agent';
 import type { AgentHub, HubSnapshot } from '../core/hub';
-import { emptyConversation, reduceFrame, type Conversation, type Frame } from '../core/kimi';
+import { emptyConversation, interrupted, reduceFrame, retainReplies, type Turn, type Conversation, type Frame } from '../core/kimi';
 import { InteractionState, checkedAsyncReply, questionsFor } from '../core/questions';
 import { ChatSync, SnapshotSync } from './sync';
 import { leadingThrottle } from '../core/throttle';
@@ -58,9 +58,13 @@ export type WorkspaceBridge = (method: WorkspaceMethod, params: any) => Promise<
 type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content: string; total: number; updated: number };
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
 type Reader = { codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
+type ReplyCache = {
+  read(key: string): Promise<Turn[] | undefined>;
+  save(key: string, value: { conversation: Conversation; capabilities: AgentCapabilities }): void;
+};
 export class RelayWorkspace {
   private readers = new Map<string, Reader>();
-  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void) {}
+  constructor(private hub: AgentHub, private client: (provider: string) => ChatAgent, private event: (peer: string, event: string, data: any) => void, private bridge?: WorkspaceBridge, private changed?: (key: string) => void, private cache?: ReplyCache) {}
   readonly interactions = new InteractionState(key => {
     for (const [peer, r] of this.readers) if (r.key === key) this.publish(peer, r);
     this.changed?.(key);
@@ -117,6 +121,19 @@ export class RelayWorkspace {
     if (d.access !== 'ready' && !d.offlineCache) throw new Error('请先在 Mac 完成这台主机的配对');
     if (d.status !== 'online') { r.status = '设备离线，等待恢复连接'; this.publish(peer, r); return; }
     const update = leadingThrottle(() => { if (this.readers.get(peer) === r && r.generation === generation) this.publish(peer, r); }, 40, Date.now, r);
+    // Read in parallel with the subscription. Only restore text for turns
+    // confirmed by this device, never replay a stale prompt or approval.
+    let prior: Turn[] | undefined, received = false;
+    const restore = () => {
+      if (!received || !prior?.length || r.generation !== generation) return;
+      const turns = retainReplies(r.conversation.turns, prior);
+      prior = undefined;
+      if (turns.some((turn, i) => turn !== r.conversation.turns[i])) {
+        r.conversation = { ...r.conversation, turns };
+        update();
+      }
+    };
+    void this.cache?.read(key).then(turns => { prior = turns; restore(); }).catch(() => {});
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
     void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (r.generation === generation) { r.capabilities = capabilities; update(); } }).catch(error => { if (r.generation === generation) { r.capabilities = { ...noCapabilities(), note: error.message }; update(); } });
@@ -125,6 +142,8 @@ export class RelayWorkspace {
       if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
       if (frame.session_id !== s.remoteId) return;
       r.conversation = reduceFrame(r.conversation, frame);
+      if (frame.type === 'turns') { received = true; restore(); }
+      if (frame.type === 'turn.ended' && interrupted(frame.turn)) this.cache?.save(key, r);
       if (frame.type === 'turn.started' || frame.type === 'turn.ended' || frame.type === 'interaction') this.hub.activity(key, r.conversation.turns.some(t => t.status === 'running'), r.conversation.interactions.length > 0);
       update();
     }, status => { if (r.generation === generation) { r.status = status; update(); } });

@@ -1,3 +1,4 @@
+import { base64 } from './codex-stream';
 import type { Attachment, SendOptions } from './agent';
 import type { AppStream } from './stdio';
 
@@ -65,42 +66,52 @@ export function splitMedia(text = '') {
   return { id, names: names.length ? names : files.map((f) => f.name), files, text: plain.trim() };
 }
 
+// Codex owns the session root on the target host. Use a separate subtree,
+// never write into its rollout log or trust a path from a message.
+export function fileBytes(file: Attachment) {
+  if (file.text == null) return checkBinary(file);
+  return checkBinary({ ...file, data: base64(file.text) });
+}
+
 export async function stageCodexFiles(
   stream: AppStream,
   options: SendOptions | undefined,
   nonce: () => string,
+  threadId: string,
 ) {
-  const files = binaryFiles(options);
+  const files = options?.attachments || [];
   if (!files.length) return [];
-  const data = files.map(checkBinary);
-  const suffix =
-    'agent-connect-' +
-    nonce()
-      .replace(/[^a-z0-9-]/gi, '')
-      .slice(0, 40);
-  // fs/createUniqueDirectory follows the host umask (typically 0755).
-  // mktemp creates a private directory before any user bytes are written.
-  const result = await stream.rpc('command/exec', {
-    command: ['/usr/bin/mktemp', '-d', '/tmp/' + suffix + '-XXXXXXXX'],
-    timeoutMs: 10000,
-    outputBytesCap: 512,
-    sandboxPolicy: {
-      type: 'workspaceWrite',
-      writableRoots: [],
-      networkAccess: false,
-      excludeTmpdirEnvVar: true,
-      excludeSlashTmp: false,
-    },
-  });
-  const dir = result.stdout?.trim();
-  if (
-    result.exitCode !== 0 ||
-    typeof dir !== 'string' ||
-    !new RegExp('^/(private/)?tmp/' + suffix + '-[a-zA-Z0-9]{8}$').test(dir)
-  )
-    throw Error('远程主机没有创建可用的附件目录');
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(threadId)) throw Error('无效的会话标识');
+  const home = stream.codexHome?.replace(/\/+$/, '');
+  if (home && (!home.startsWith('/') || home.split('/').includes('..') || /[\x00-\x1f]/.test(home)))
+    throw Error('无效的 Codex 会话目录');
+  const data = files.map(fileBytes);
+  const token = nonce()
+    .replace(/[^a-z0-9-]/gi, '')
+    .slice(0, 40);
+  if (!token) throw Error('无法生成附件目录');
+  const root = home || '/tmp';
+  const path = root + (home ? '/sessions/agent-connect/' : '/agent-connect/') + threadId + '/' + token;
+  const result = await stream.rpc('fs/createUniqueDirectory', { path, resolveSymlinksThrough: root });
+  const dir = result.path;
+  if (typeof dir !== 'string' || (dir !== path && dir !== '/private' + path))
+    throw Error('远程主机没有创建可用的会话附件目录');
   const paths = [];
   try {
+    // A new directory can inherit a 0755 umask. Restrict it before writing.
+    const mode = await stream.rpc('command/exec', {
+      command: ['/bin/chmod', '700', dir],
+      timeoutMs: 10000,
+      outputBytesCap: 512,
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: [dir],
+        networkAccess: false,
+        excludeTmpdirEnvVar: true,
+        excludeSlashTmp: true,
+      },
+    });
+    if (mode.exitCode !== 0) throw Error('无法保护会话附件目录');
     for (const [i, file] of files.entries()) {
       const path = dir + '/' + (files.length > 1 ? i + 1 + '-' : '') + file.name;
       await stream.rpc('fs/writeFile', { path, dataBase64: data[i] });

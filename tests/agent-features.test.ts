@@ -85,10 +85,16 @@ test('A Codex thread another window is writing still shows its history, read-onl
 
 test('Codex routes images, skills, goal and plan through their native protocol fields', async () => {
   const { CodexClient } = await import('../src/core/codex'); const calls: any[] = [];
-  const stream: any = { isClosed: false, close() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string, params: any) => { calls.push({ method, params }); if (method === 'model/list') return { data: [{ model: 'test-model', isDefault: true }] }; return {}; } };
-  const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  const stream: any = { isClosed: false, close() {}, subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string, params: any) => { calls.push({ method, params });
+    if (method === 'fs/createUniqueDirectory') return {path:params.path};
+    if (method === 'command/exec') return {exitCode:0};
+    if (method === 'fs/getMetadata') return {isFile:true,sizeBytes:1};
+    if (method === 'model/list') return { data: [{ model: 'test-model', isDefault: true }] }; return {}; } };
+  stream.codexHome='/remote/codex';
+  const client = new CodexClient({randomSecret: () => 'test'} as any, { available: async () => true, connect: async () => stream });
   await client.send('local', 's', 'work', 'message', { plan: true, goal: 'test goal', skill: { name: 'review', description: '', path: '/skills/review/SKILL.md' }, attachments: [{ id: 'a', name: 'a.png', mime: 'image/png', size: 1, data: 'AA==' }] });
   assert.equal(calls.find(c => c.method === 'thread/goal/set').params.objective, 'test goal'); const turn = calls.find(c => c.method === 'turn/start').params;
+  assert.deepEqual(calls.find(c => c.method === 'fs/writeFile').params, {path:'/remote/codex/sessions/agent-connect/s/test/a.png',dataBase64:'AA=='});
   assert.equal(turn.collaborationMode.mode, 'plan'); assert.equal(turn.input[1].url, 'data:image/png;base64,AA=='); assert.equal(turn.input[2].path, '/skills/review/SKILL.md'); assert.equal(turn.clientUserMessageId, 'message'); client.suspend();
 });
 

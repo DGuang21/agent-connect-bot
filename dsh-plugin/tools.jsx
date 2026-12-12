@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
+import { brandIcon } from './brand.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
 
 const labels = {
@@ -724,7 +725,11 @@ function Controls({ cap, run, ctx, sid }) {
             <option value="custom">自定义要求</option>
           </select>
           {target !== 'uncommittedChanges' && (
-            <input placeholder="分支名、提交哈希或要求" value={arg} onChange={(e) => setArg(e.target.value)} />
+            <input
+              placeholder="分支名、提交哈希或要求"
+              value={arg}
+              onChange={(e) => setArg(e.target.value)}
+            />
           )}
           <button
             onClick={() =>
@@ -811,8 +816,7 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
     }
   };
   const provider = ctx.sessions.list.getSnapshot().byId[sid]?.projectionValues?.agentConnectOrigin?.provider;
-  const Body =
-    { 'ac-tasks': Tasks, 'ac-history': Transcript, 'ac-activity': Activity, 'ac-ai': Direct }[kind] || Details;
+  const Body = { 'ac-tasks': Tasks, 'ac-history': Transcript, 'ac-activity': Activity }[kind] || Details;
   return (
     <section className="ac-tools ac-pane">
       {error && (
@@ -833,7 +837,6 @@ const tabs = [
   ['ac-history', '记录与引用'],
   ['ac-side', '侧聊与接手'],
   ['ac-controls', '对话工具'],
-  ['ac-ai', 'AI 直连'],
 ];
 export function registerStudio(ctx) {
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
@@ -932,142 +935,15 @@ export function registerStudio(ctx) {
       ),
     );
   }
-  ctx.slots.inject('conversation.session.header.actions', () =>
-    ctx.slots.register(
-      {
-        name: 'conversation.session.header.actions',
-        id: 'agent-connect.actions',
-        order: 19,
-      },
-      function Launcher({ sessionId }) {
-        const [show, set] = useState(false);
-        const imported = sessionId?.startsWith('agent-connect-');
-        const options = tabs.filter(([k]) => imported || k === 'ac-tasks' || k === 'ac-ai');
-        const origin = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentConnectOrigin;
-        if (!imported || (origin?.local && ['codex-local', 'claude'].includes(origin.provider)))
-          options.push(['terminal', '本机终端']);
-        return (
-          <Menu
-            dense
-            portal
-            open={show}
-            onClose={() => set(false)}
-            align="end"
-            anchor={
-              <button
-                type="button"
-                className="ac-seat"
-                aria-haspopup="menu"
-                aria-expanded={show}
-                onClick={() => set(!show)}
-              >
-                调度 ▾
-              </button>
-            }
-            items={options.map(([id, label]) => ({ id, label }))}
-            onSelect={(id) => {
-              set(false);
-              openPane(ctx, sessionId, id);
-            }}
-          />
-        );
-      },
-    ),
-  );
 }
-function Direct({ run, quote }) {
-  const [chat, select] = useState(''),
-    [profile, choose] = useState(''),
-    [prompt, input] = useState(''),
-    [allowTools, allow] = useState(false);
-  const q = useTool(undefined, 'ai', { op: 'list', chat }, (v) => (v.running ? 1500 : 0));
-  const d = q.data;
-  const request = async (op, extra = {}) => {
-    const r = await run('ai', { op, profile, chat, ...extra });
-    if (!r) return;
-    if (op === 'send') input('');
-    if (chat !== r.id) select(r.id);
-    else await q.load();
-  };
-  return (
-    <>
-      <Title name="AI 直连" query={q} />
-      <select aria-label="选择对话" value={chat} onChange={(e) => select(e.target.value)}>
-        <option value="">新对话</option>
-        {d?.chats.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.title}
-          </option>
-        ))}
-      </select>
-      {!chat && (
-        <select aria-label="直连模型" value={profile} onChange={(e) => choose(e.target.value)}>
-          <option value="">选择模型</option>
-          {d?.profiles.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name} · {p.model}
-            </option>
-          ))}
-        </select>
-      )}
-      {!d?.profiles.length && <small>先在设置的「连接与调度」添加兼容 OpenAI 的模型。</small>}
-      {d?.items.map((i) => (
-        <article key={i.id}>
-          <small>{i.name || i.role}</small>
-          <div className="ac-prose">{i.text}</div>
-          {i.text && <button onClick={() => quote(i.text)}>引用</button>}
-        </article>
-      ))}
-      {d?.approval && (
-        <article>
-          <strong>批准派发任务？</strong>
-          <pre>{info(d.approval.task)}</pre>
-          <div className="ac-bar">
-            {['approve', 'decline'].map((op) => (
-              <button key={op} onClick={() => request(op, { token: d.approval.token })}>
-                {op === 'approve' ? '批准' : '拒绝'}
-              </button>
-            ))}
-          </div>
-        </article>
-      )}
-      {d?.error && <div role="alert">{d.error}</div>}
-      <label>
-        <input type="checkbox" checked={allowTools} onChange={(e) => allow(e.target.checked)} />
-        允许本轮模型读取设备、项目和对话，派发前需确认
-      </label>
-      <textarea
-        rows={4}
-        placeholder="消息会发往所选模型的服务商"
-        value={prompt}
-        onChange={(e) => input(e.target.value)}
-      />
-      <div className="ac-bar">
-        {d?.running ? (
-          <button onClick={() => request('stop')}>停止</button>
-        ) : (
-          <>
-            <button
-              className="ac-primary"
-              disabled={(!chat && !profile) || !prompt.trim()}
-              onClick={() => request('send', { text: prompt, allowTools })}
-            >
-              发送
-            </button>
-            {chat && <Confirm label="删除此对话" onConfirm={() => request('delete')} />}
-          </>
-        )}
-      </div>
-    </>
-  );
-}
-function Local({ id, run }) {
+function LaunchSettings({ id, run }) {
   const q = useTool(undefined, 'localGet', { id }),
     data = q.data;
+  const [replace, change] = useState(false);
   if (!data) return <Status {...q} />;
   return (
     <form
-      className="ac-stack"
+      className="ac-launch ac-tools"
       onSubmit={async (e) => {
         e.preventDefault();
         const f = new FormData(e.currentTarget);
@@ -1077,116 +953,216 @@ function Local({ id, run }) {
             path: f.get('path'),
             args: f.get('args'),
             fullAccess: f.has('full'),
-            ...(f.has('replace') && { env: f.get('env') }),
+            ...(replace && { env: f.get('env') }),
           })
-        )
+        ) {
+          change(false);
           await q.load();
+        }
       }}
     >
       <label>
         可执行文件
-        <input name="path" defaultValue={data.path} placeholder="留空自动发现" />
+        <input name="path" defaultValue={data.path} placeholder="自动查找" />
       </label>
       <label>
-        额外启动参数
-        <input name="args" defaultValue={(data.args || []).map((v) => JSON.stringify(v)).join(' ')} />
+        启动参数
+        <input
+          name="args"
+          defaultValue={(data.args || []).map((v) => JSON.stringify(v)).join(' ')}
+          placeholder="使用默认参数"
+        />
       </label>
-      <label>
+      <label className="ac-flag">
         <input name="full" type="checkbox" defaultChecked={data.fullAccess} />
         完全访问本机文件和网络
       </label>
-      <small>当前环境变量 · {data.envNames.join('、') || '无'}</small>
-      <label>
-        <input type="checkbox" name="replace" />
-        替换环境变量，留空会清除
-      </label>
-      <textarea name="env" placeholder="每行 KEY=VALUE" autoComplete="off" />
-      <button>保存并重载本机配置</button>
+      <div className="ac-bar">
+        <span>
+          环境变量 <small>{data.envNames?.join('、') || '未设置'}</small>
+        </span>
+        <button type="button" onClick={() => change(!replace)}>
+          {replace ? '保留原值' : '编辑'}
+        </button>
+      </div>
+      {replace && (
+        <label>
+          替换环境变量，留空会清除
+          <textarea name="env" placeholder="每行 KEY=VALUE" autoComplete="off" />
+        </label>
+      )}
+      <div className="ac-bar">
+        <button className="ac-primary">保存并重载</button>
+      </div>
     </form>
   );
 }
-function Phone({ run }) {
-  const q = useTool(undefined, 'phoneState', {}, (v) => (v.enabled ? 3500 : 0)),
-    d = q.data;
-  const [registrationKey, setKey] = useState('');
-  const act = async (op, deviceId) => {
-    await run('phone', { op, deviceId, ...(op === 'enable' && { registrationKey }) });
-    setKey('');
-    await q.load();
-  };
+
+function Local({ run }) {
+  const q = useRequest('connections', {});
+  const [expanded, pick] = useState('');
   return (
-    <>
-      <Title name="手机连接" query={q} />
-      <small>
-        {d?.status} {d?.server}
-      </small>
-      {d?.enabled ? (
-        <>
-          <div className="ac-bar">
-            <button disabled={!d.connected} onClick={() => act('pair')}>
-              生成配对二维码
-            </button>
-            <Confirm label="停用手机连接" onConfirm={() => act('disable')} />
+    <div className="ac-stack">
+      <Status {...q} />
+      <div className="ac-card ac-list ac-local-list">
+        {[
+          ['codex-local', 'Codex'],
+          ['claude', 'Claude Code'],
+        ].map(([id, label]) => {
+          const enabled = !!q.data?.local?.[id],
+            open = expanded === id;
+          return (
+            <section key={id}>
+              <div className="ac-line">
+                <img className="ac-advanced-mark" src={brandIcon(id)} alt="" />
+                <div className="ac-main">
+                  <div className="ac-name">{label}</div>
+                  <div className="ac-muted">{enabled ? '已启用 · 读取这台 Mac 上的对话' : '已停用'}</div>
+                </div>
+                <button
+                  type="button"
+                  className="ac-configure"
+                  aria-expanded={open}
+                  onClick={() => pick(open ? '' : id)}
+                >
+                  启动设置{' '}
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  >
+                    <path d="m2 4 4 4 4-4" />
+                  </svg>
+                </button>
+                <Switch
+                  label={label}
+                  checked={enabled}
+                  disabled={!q.data || q.busy}
+                  onChange={() => q.load({ action: 'local', provider: id, enabled: !enabled })}
+                />
+              </div>
+              {open && <LaunchSettings id={id} run={run} />}
+            </section>
+          );
+        })}
+      </div>
+      <p className="ac-caption ac-note">
+        默认自动查找本机已安装的命令行工具。需要指定路径、参数或权限时，展开启动设置。
+      </p>
+    </div>
+  );
+}
+
+function Phone({ run }) {
+  const q = useTool(undefined, 'phoneState', {}, (d) =>
+    d.enabled ? (d.connected && (d.image || d.devices?.length) ? 3500 : 1100) : 0,
+  );
+  const d = q.data,
+    started = useRef(false),
+    requested = useRef(false);
+  const devices = d?.devices || [];
+  const qr = d?.image && d.expiresAt > Date.now();
+  async function act(op, deviceId) {
+    if (op === 'enable') requested.current = false;
+    if (op === 'pair') requested.current = true;
+    if (await run('phone', { op, deviceId })) await q.load({}, true);
+  }
+  // Opening this tab is the setup gesture. Respect an explicit pause and
+  // never rotate an existing QR or create new tickets after pairing.
+  useEffect(() => {
+    if (!d || q.busy || q.error) return;
+    if (!started.current && !d.enabled && !d.paused && !d.status) {
+      started.current = true;
+      void act('enable');
+    } else if (
+      d.enabled &&
+      d.connected &&
+      Array.isArray(d.devices) &&
+      !devices.length &&
+      !d.image &&
+      !requested.current
+    ) {
+      requested.current = true;
+      void act('pair');
+    }
+  }, [d, q.busy, q.error]);
+  if (!d) return <Status {...q} />;
+  return (
+    <div className="ac-stack ac-phone">
+      <Status {...q} />
+      {!d.enabled && !d.paused && d.status && <span role="alert">{d.status}</span>}
+      <section className="ac-card ac-pair">
+        {qr && (
+          <div className="ac-qr">
+            <img width="160" height="160" alt="手机配对二维码" src={'data:image/png;base64,' + d.image} />
           </div>
-          {d.image && <img width="208" alt="手机配对二维码" src={'data:image/png;base64,' + d.image} />}
-          {d.devices?.map((v) => (
-            <div className="ac-bar" key={v.id}>
-              {v.name} · {v.online ? '在线' : '离线'}
-              <Confirm label="移除设备" onConfirm={() => act('revoke', v.id)} />
+        )}
+        <div className="ac-pair-info">
+          <h3>
+            {qr
+              ? '用手机 App 扫码配对'
+              : d.paused
+                ? '已停用手机连接'
+                : devices.length
+                  ? '手机已配对'
+                  : d.image
+                    ? '二维码已过期'
+                    : '连接手机'}
+          </h3>
+          <p className="ac-muted">
+            {qr
+              ? '打开 Agent Connect 手机 App，选择「扫描配对二维码」。手机将通过 Agent Connect 中转服务连接这台 Mac 上的 DSH。'
+              : d.paused
+                ? '启用后可恢复已配对手机的访问。'
+                : d.enabled && !d.connected
+                  ? d.status || '正在连接…'
+                  : devices.length
+                    ? '已配对的手机可以在这台 Mac 在线时继续对话。'
+                    : '用 Agent Connect 手机 App 扫码，通过中转服务连接这台 Mac。'}
+          </p>
+          {qr && (
+            <div className="ac-caption">
+              一次有效 ·{' '}
+              {new Date(d.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}{' '}
+              前可用
+            </div>
+          )}
+          <div className="ac-actions">
+            {d.enabled ? (
+              <Button disabled={!d.connected} variant="ghost" size="sm" onClick={() => act('pair')}>
+                {qr ? '重置二维码' : devices.length ? '配对另一台手机' : '生成二维码'}
+              </Button>
+            ) : (
+              <Button variant="ghost" size="sm" onClick={() => act('enable')}>
+                {d.paused ? '启用手机连接' : '重新连接'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </section>
+      {devices.length > 0 && (
+        <div className="ac-card ac-list ac-tools">
+          {devices.map((v) => (
+            <div className="ac-line" key={v.id}>
+              <span className="ac-main ac-name">{v.name}</span>
+              <span className="ac-muted">{v.online ? '在线' : '离线'}</span>
+              <Confirm label="移除" onConfirm={() => act('revoke', v.id)} />
             </div>
           ))}
-        </>
-      ) : (
-        <div className="ac-bar">
-          <input
-            placeholder="中继注册密钥"
-            type="password"
-            value={registrationKey}
-            onChange={(e) => setKey(e.target.value)}
-          />
-          <button onClick={() => act('enable')}>启用</button>
         </div>
       )}
-    </>
-  );
-}
-function Profiles({ run }) {
-  const q = useTool(undefined, 'ai', { op: 'list' });
-  return (
-    <>
-      <Title name="AI 直连模型" query={q} />
-      {q.data?.profiles.map((p) => (
-        <div className="ac-bar" key={p.id}>
-          {p.name} · {p.model}
-          <Confirm
-            label="移除模型"
-            onConfirm={async () => {
-              await run('ai', { op: 'remove', profile: p.id });
-              await q.load();
-            }}
-          />
+      {d.enabled && (
+        <div className="ac-tools ac-pause">
+          <Confirm label="停用手机连接" onConfirm={() => act('disable')} />
         </div>
-      ))}
-      <form
-        className="ac-stack"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const f = e.currentTarget;
-          if (await run('ai', { op: 'profile', ...Object.fromEntries(new FormData(f)) })) {
-            f.reset();
-            await q.load();
-          }
-        }}
-      >
-        <input required name="name" placeholder="显示名称" />
-        <input required type="url" name="url" placeholder="兼容 OpenAI 的 API 地址，包含 /v1" />
-        <input required name="model" placeholder="模型 ID" />
-        <input type="password" autoComplete="new-password" name="secret" placeholder="API Key" />
-        <button>添加模型</button>
-      </form>
-    </>
+      )}
+    </div>
   );
 }
+
 function Access({ run }) {
   const q = useTool(undefined, 'access'),
     d = q.data;
@@ -1234,14 +1210,14 @@ function Access({ run }) {
 export function Advanced() {
   const [note, show] = useState(''),
     [busy, set] = useState(false),
-    [page, pick] = useState('access');
+    [page, pick] = useState('local');
   const run = async (action, extra) => {
     if (busy) return;
     set(true);
     show('');
     try {
       await rpc('tools', { action, ...extra });
-      show(action === 'mcpCopy' ? '已复制，请妥善保管' : '已提交');
+      if (action !== 'phone') show(action === 'mcpCopy' ? '已复制，请妥善保管' : '已保存');
       return true;
     } catch (e) {
       show(e.message);
@@ -1249,34 +1225,36 @@ export function Advanced() {
       set(false);
     }
   };
-  const Body = { access: Access, models: Profiles, phone: Phone }[page] || Local;
+  const Body = { access: Access, phone: Phone, local: Local }[page];
   return (
-    <section className="ac-panel ac-tools">
-      <h2>连接与调度</h2>
-      <div className="ac-bar">
-        {[
-          ['access', '权限'],
-          ['models', '直连模型'],
-          ['phone', '手机连接'],
-          ['codex-local', '本机 Codex'],
-          ['claude', 'Claude Code'],
-        ].map(([id, label]) => (
-          <button
-            key={id}
-            aria-pressed={id === page}
-            onClick={() => {
-              pick(id);
-              show('');
-            }}
-          >
-            {label}
-          </button>
-        ))}
+    <section className="ac-panel ac-advanced">
+      <div className="ac-page-head">
+        <h2>连接与调度</h2>
       </div>
-      <fieldset disabled={busy}>
-        <Body key={page} id={page} run={run} />
+      <div className="ac-controls">
+        <SegmentedControl
+          id="ac-advanced-page"
+          label="连接与调度"
+          value={page}
+          options={[
+            { value: 'local', label: '本机 Agent' },
+            { value: 'phone', label: '手机 App' },
+            { value: 'access', label: '权限' },
+          ]}
+          onChange={(id) => {
+            pick(id);
+            show('');
+          }}
+        />
+      </div>
+      <fieldset disabled={busy} className={page === 'access' ? 'ac-tools ac-card ac-form' : ''}>
+        <Body key={page} run={run} />
       </fieldset>
-      <div role="status">{note}</div>
+      {note && (
+        <div role="status" className="ac-muted">
+          {note}
+        </div>
+      )}
     </section>
   );
 }

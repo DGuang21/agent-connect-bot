@@ -26,6 +26,9 @@ test('the Codex async question and its user reply survive replay exactly once', 
   assert.equal(asyncQuestions(t).length, 0);
   const h = new History({ id: 'key', provider: 'codex' });
   h.update({ received: true, patch: { reset: { ...emptyConversation(), turns: [t] } } });
+  const answer = h.records.find((r:any) => r.type === 'user/message').data;
+  assert.deepEqual(answer.source.agentConnectQuestions, ['继续吗']);
+  assert.deepEqual(answer.content, [{ type:'text', text:'继续' }]);
   assert.equal(
     h.records.find((v: any) => v.type === 'assistant/message').data.message.content[0].text,
     q.text,
