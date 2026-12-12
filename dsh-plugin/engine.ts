@@ -1,4 +1,4 @@
-import { aiTool, clients, command, hub, open, pool } from '../src/native/service';
+import { aiTool, clients, command, hub, open, pool, releaseCodexReader } from '../src/native/service';
 import { native, emit } from '../src/native/platform';
 import { ChatSync } from '../src/relay/sync';
 import { emptyConversation, type Conversation } from '../src/core/kimi';
@@ -43,6 +43,7 @@ async function dispatch(method: string, params: any) {
   if (method === 'unwatch') {
     watches.get(params.key)?.();
     watches.delete(params.key);
+    releaseCodexReader(params.key);
     return null;
   }
   if (['send', 'steer', 'stop', 'answer'].includes(method)) {
@@ -96,7 +97,7 @@ async function dispatch(method: string, params: any) {
   let lastFeatures = '';
   function publish() {
     timer = undefined;
-    if (closed) return;
+    if (closed || !hub.findSession(key)) return;
     const next = features(key),
       signature = JSON.stringify(next);
     emit('dshChat', {

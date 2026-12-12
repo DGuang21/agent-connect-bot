@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { CodexAccounts } from '../src/core/codex-accounts';
 import { CodexRemoteStream, base64, decode64, unutf8, type Enrollment, type KeyIdentity } from '../src/core/codex-stream';
 import { CodexClient, codexTurn, codexInteraction, codexPermissionLines, codexAutomaticReply, type CodexIO } from '../src/core/codex';
 import { emptyConversation, reduceFrame, type Socket } from '../src/core/kimi';
@@ -121,6 +122,52 @@ test('Challenge expiry parses epoch seconds and rejects malformed values', async
   assert.throws(() => challengeExpiration('not a date'), /格式/);
 });
 
+function pairedIO(socket: Socket): CodexIO {
+  const token = 'header.' + base64(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace' } })) + '.signature';
+  return { load: async () => ({ accessToken: token, refreshToken: '', expiresAt: Date.now() + 3600000, clientId: enrollment.client_id, accountUserId: enrollment.account_user_id, key, enrollment, pairedEnvironmentIds: ['host'] }), uuid: () => 'stream', sha256: hash, sign: async () => ({ signatureDerBase64: 'sig', algorithm: key.algorithm }), socket: () => {
+    void hash(enrollment.remote_control_token).then(tokenHash => socket.onmessage?.({ data: JSON.stringify({ type: 'device_key_challenge', purpose: 'remote_control_client_websocket', audience: 'remote_control_client_websocket', clientId: enrollment.client_id, accountUserId: enrollment.account_user_id, targetOrigin: 'https://chatgpt.com', targetPath: '/backend-api/codex/remote/control/client', tokenSha256Base64url: tokenHash, tokenExpiresAt: Math.floor(Date.parse(enrollment.expires_at) / 1000), scopes: enrollment.scopes, nonce: 'a'.repeat(43), sessionId: 'connection' }) })); return socket;
+  } } as unknown as CodexIO;
+}
+
+test('DSH remote hosts unload all six writers while the shared socket stays connected', async t => {
+  let seq = 0, closed = false;
+  const writers = new Map<string, number | undefined>(), released: string[] = [];
+  const receive = (message: unknown) => socket.onmessage?.({ data: JSON.stringify({
+    type: 'server_message', client_id: 'controller', env_id: 'host', stream_id: 'stream', seq_id: ++seq, message,
+  }) });
+  const socket: Socket = { onopen: null, onmessage: null, onerror: null, onclose: null, close() { closed = true; }, send(raw) {
+    const m = JSON.parse(raw).message;
+    if (m?.id == null) return;
+    let result: any = {};
+    if (['thread/start', 'thread/resume', 'thread/fork'].includes(m.method)) {
+      const id = m.method === 'thread/resume' ? m.params.threadId : m.method === 'thread/fork' ? 'copy' : 'new';
+      writers.set(id, m.params.config?.thread_unload_delay_secs);
+      result = { thread: { id } };
+    }
+    if (m.method === 'thread/unsubscribe') {
+      // Even a delayed host acknowledges unsubscribe before the writer goes away.
+      result = { status: 'unsubscribed' };
+      released.push(m.params.threadId);
+      if (writers.get(m.params.threadId) === 0) writers.delete(m.params.threadId);
+    }
+    queueMicrotask(() => receive({ id: m.id, result }));
+  } };
+  const client = new CodexAccounts(pairedIO(socket), { load: async () => [], save: async () => {} });
+  t.after(() => client.suspend());
+  await client.restore();
+  const ids = ['a', 'b', 'c', 'd'];
+  await Promise.all(ids.map(id => client.send('host', id, 'sample', id)));
+  await client.createSession('host', '/tmp');
+  await client.send('host', 'new', 'sample', 'first');
+  await client.sessionAction('host', 'a', 'fork');
+  assert.equal(writers.size, 6);
+  for (const threadId of [...ids, 'new']) receive({ method: 'turn/completed', params: { threadId } });
+  await client.releaseIdleThreads();
+  assert.deepEqual(released.sort(), [...ids, 'copy', 'new'].sort());
+  assert.equal(writers.size, 0);
+  assert.equal(closed, false);
+});
+
 test('Newly started thread sends its first turn without resuming a missing rollout', async () => {
   const methods: string[] = []; let seq = 0, persisted = false;
   const socket: Socket = { onopen: null, onmessage: null, onerror: null, onclose: null, close() {}, send(raw) {
@@ -133,11 +180,7 @@ test('Newly started thread sends its first turn without resuming a missing rollo
     if (m.method === 'thread/turns/list') result = { data: [{ id: 'first-turn', status: 'completed', items: [] }], nextCursor: null };
     queueMicrotask(() => socket.onmessage?.({ data: JSON.stringify({ ...e, type: 'server_message', seq_id: ++seq, message: { id: m.id, ...(error ? { error } : { result }) } }) }));
   } };
-  const token = 'header.' + base64(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'workspace' } })) + '.signature';
-  const io = { load: async () => ({ accessToken: token, refreshToken: '', expiresAt: Date.now() + 3600000, clientId: enrollment.client_id, accountUserId: enrollment.account_user_id, key, enrollment, pairedEnvironmentIds: ['host'] }), uuid: () => 'stream', sha256: hash, sign: async () => ({ signatureDerBase64: 'sig', algorithm: key.algorithm }), socket: () => {
-    void hash(enrollment.remote_control_token).then(tokenHash => socket.onmessage?.({ data: JSON.stringify({ type: 'device_key_challenge', purpose: 'remote_control_client_websocket', audience: 'remote_control_client_websocket', clientId: enrollment.client_id, accountUserId: enrollment.account_user_id, targetOrigin: 'https://chatgpt.com', targetPath: '/backend-api/codex/remote/control/client', tokenSha256Base64url: tokenHash, tokenExpiresAt: Math.floor(Date.parse(enrollment.expires_at) / 1000), scopes: enrollment.scopes, nonce: 'a'.repeat(43), sessionId: 'connection' }) })); return socket;
-  } } as unknown as CodexIO;
-  const client = new CodexClient(io); await client.restore();
+  const client = new CodexClient(pairedIO(socket)); await client.restore();
   try {
     const session = await client.createSession('host', '/tmp');
     const watchOnce = async () => {

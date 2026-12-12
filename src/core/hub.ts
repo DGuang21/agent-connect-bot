@@ -55,7 +55,8 @@ export class AgentHub {
   private generations = new Map<ProviderID, number>();
   private refreshing = false;
   private refreshTask?: Promise<void>;
-  constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void) {}
+  constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void,
+    private enabled: (id: ProviderID) => boolean = () => true) {}
   snapshot(): HubSnapshot {
     const visible = [...this.sessions.values()].filter(s => this.devices.get(s.deviceId)?.access === 'ready' && (s.provider !== 'deepseek' || this.devices.get(s.deviceId)?.status === 'online'));
     // A Codex thread id is a global UUID. When this Mac is also paired as a remote
@@ -67,14 +68,15 @@ export class AgentHub {
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {
-    for (const device of value?.devices || []) if (device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
-    for (const session of value?.sessions || []) if (session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, cached: true, isRunning: false });
+    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
+    for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, cached: true, isRunning: false });
     this.emit();
   }
   unblock(provider?: ProviderID) { if (provider) this.authBlocked.delete(provider); else this.authBlocked.clear(); }
   async restore(only?: ProviderID[]) {
     await Promise.all(Object.entries(this.adapters).filter(([key]) => !only || only.includes(key as ProviderID)).map(async ([key, adapter]) => {
       const id = key as ProviderID;
+      if (!this.enabled(id)) return;
       const generation = this.generations.get(id);
       try {
         const connected = await adapter.restore();
@@ -96,7 +98,7 @@ export class AgentHub {
       // Each account publishes discovery independently. A slow/offline host
       // never holds back the other account's conversations.
       if (force) this.authBlocked.clear();
-      await Promise.all([...this.accounts.values()].filter(a => (a.connected || this.adapters[a.id]?.listsOffline) && !this.authBlocked.has(a.id)).map(async account => {
+      await Promise.all([...this.accounts.values()].filter(a => this.enabled(a.id) && (a.connected || this.adapters[a.id]?.listsOffline) && !this.authBlocked.has(a.id)).map(async account => {
         const generation = this.generations.get(account.id);
         try {
           const { devices } = await this.adapters[account.id]!.devices();
@@ -144,6 +146,8 @@ export class AgentHub {
     finally { device.loading = false; this.loadingDevices.delete(id); this.emit(); }
   }
   async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
+  findDevice(id: string) { return this.devices.get(id); }
+  findSession(id: string) { return this.sessions.get(id); }
   device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
   session(id: string) { const value = this.sessions.get(id); if (!value) throw new Error('会话不存在，请刷新'); return value; }
   upsert(device: HubDevice, session: Session, emit = true) {
@@ -185,6 +189,8 @@ export class AgentHub {
     for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); }
     for (const s of this.sessions.values()) if (s.provider === provider) this.sessions.delete(s.id);
     this.authBlocked.delete(provider);
-    this.accounts.set(provider, { id: provider, connected: false, authorized: false }); this.emit();
+    if (this.enabled(provider)) this.accounts.set(provider, { id: provider, connected: false, authorized: false });
+    else this.accounts.delete(provider);
+    this.emit();
   }
 }

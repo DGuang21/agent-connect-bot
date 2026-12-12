@@ -18,7 +18,7 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { brandIcon } from './brand.mjs';
 import { draftTarget } from './draft-client.mjs';
-import { AGENTS, PENDING, agentSections, deriveNodes, leaf, matches, projectSections, summary, timeSections } from './sidebar-sections.mjs';
+import { AGENTS, PAGE_SIZE, PENDING, agentSections, deriveNodes, groupOptions, leaf, matches, projectSections, sectionPage, summary, timeSections } from './sidebar-sections.mjs';
 
 // The sidebar's session region, after cove: one list of every Agent's sessions,
 // sectioned by recency or by project, with the Agent, project and device on
@@ -56,19 +56,37 @@ function readPrefs() {
     return { ...DEFAULTS };
   }
 }
-function usePrefs() {
-  const [prefs, setPrefs] = useState(readPrefs);
-  const update = useCallback((patch) => {
-    setPrefs((current) => {
-      const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
-      try {
-        localStorage.setItem(PREFS, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  }, []);
-  return [prefs, update];
+const prefListeners = new Set();
+let currentPrefs;
+function getPrefs() {
+  return (currentPrefs ??= readPrefs());
 }
+function notifyPrefs() {
+  for (const fn of prefListeners) fn();
+}
+function prefsChanged(event) {
+  if (event.key && event.key !== PREFS) return;
+  currentPrefs = readPrefs();
+  notifyPrefs();
+}
+function subscribePrefs(fn) {
+  if (!prefListeners.size) window.addEventListener('storage', prefsChanged);
+  prefListeners.add(fn);
+  return () => {
+    prefListeners.delete(fn);
+    if (!prefListeners.size) window.removeEventListener('storage', prefsChanged);
+  };
+}
+export function setSidebarPrefs(patch) {
+  const current = getPrefs();
+  currentPrefs = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
+  try { localStorage.setItem(PREFS, JSON.stringify(currentPrefs)); } catch {}
+  notifyPrefs();
+}
+export function useSidebarPrefs() {
+  return useSyncExternalStore(subscribePrefs, getPrefs);
+}
+
 function useNow() {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -100,6 +118,12 @@ function useMenuTarget(ctx) {
 const stop = (e) => e.stopPropagation();
 
 // Rows keep DSH's own geometry: a 16 px status seat, the title, then the time.
+// DSH's ongoing StateDot animates even when its row is outside the viewport.
+// Use a static ring for work in progress and the native dots for other states.
+function StatusMark({ state }) {
+  if (state === 'ongoing') return <span className="acs-running" role="img" aria-label="进行中" />;
+  return <StateDot state={state} />;
+}
 function Row({ node, selected, now, open, mark, search, snippet, props }) {
   const { useContextMenu, renderFactorySlot, ctx } = props;
   const { getTriggerProps } = useContextMenu();
@@ -124,6 +148,8 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
       }
       role="treeitem"
       aria-selected={selected}
+      aria-disabled={node.archived || undefined}
+      title={node.archived ? '已归档，可在菜单中恢复' : undefined}
       tabIndex={0}
       data-row-key={'session:' + node.id}
       onClick={() => open(node)}
@@ -138,7 +164,7 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
       <span className="acs-slot">
         {!node.blank &&
           !node.archived &&
-          (status.state !== 'idle' ? <StateDot state={status.state} /> : mark ? <Mark agent={node.agent} size={14} /> : null)}
+          (status.state !== 'idle' ? <StatusMark state={status.state} /> : mark ? <Mark agent={node.agent} size={14} /> : null)}
       </span>
       {search ? (
         <span className="acs-text">
@@ -189,7 +215,7 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
             </div>
           )}
           <div className="acs-hover-status">
-            <StateDot state={node.archived ? 'idle' : status.state} />
+            <StatusMark state={node.archived ? 'idle' : status.state} />
             {node.archived ? '已归档' : status.label}
           </div>
         </div>
@@ -209,12 +235,12 @@ function Section({ section, rows, more, onMore }) {
     <div className="acs-section" role="group" aria-label={section.label}>
       <div className="acs-heading">
         <span>{section.label}</span>
-        <span className="acs-count">{section.nodes.length}</span>
+        <span className="acs-count">{section.nodes.filter((n) => !n.blank).length || null}</span>
       </div>
       {rows}
       {more > 0 && (
         <button type="button" className="acs-more" onClick={onMore}>
-          展开其余 {more} 个
+          {more > PAGE_SIZE ? '再显示 ' + PAGE_SIZE + ' 个' : '展开其余 ' + more + ' 个'}
         </button>
       )}
     </div>
@@ -248,10 +274,10 @@ function Group({ icon, label, tag, offline, expanded, toggle, nodes, rows, more,
           <IconTriangleRightFillRegular className={'acs-arrow' + (expanded ? ' is-open' : '')} />
         </span>
         <span className="acs-group-title">{label}</span>
-        {tag && <span className="acs-group-tag">{tag}</span>}
+        {tag && <span className="acs-group-tag" title={tag}>{tag}</span>}
         {offline && <span className="acs-group-tag">离线</span>}
         <span className="acs-rest">
-          {state && <StateDot state={state} />}
+          {state && <StatusMark state={state} />}
           {count > 0 && <span className="acs-count">{count}</span>}
         </span>
         {onNew && (
@@ -267,7 +293,7 @@ function Group({ icon, label, tag, offline, expanded, toggle, nodes, rows, more,
       {expanded && rows}
       {expanded && more > 0 && (
         <button type="button" className="acs-more" onClick={onMore}>
-          展开其余 {more} 个
+          {more > PAGE_SIZE ? '再显示 ' + PAGE_SIZE + ' 个' : '展开其余 ' + more + ' 个'}
         </button>
       )}
     </div>
@@ -351,11 +377,13 @@ export function AgentSidebar(props) {
   const archivedIds = useWorkspaces((s) => s.archivedSessionIds);
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
   const scroller = useSectionScroller();
-  const [prefs, setPrefs] = usePrefs();
+  const prefs = useSidebarPrefs(), setPrefs = setSidebarPrefs;
   const [menu, setMenu] = useState('');
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState({});
+  const [filteredFolds, setFilteredFolds] = useState({});
+  const showMore = (key) => setShown((s) => ({ ...s, [key]: (s[key] || 0) + PAGE_SIZE }));
   const input = useRef(null);
   const now = useNow();
   const current = useMemo(
@@ -366,7 +394,12 @@ export function AgentSidebar(props) {
     () => deriveNodes(list, statuses, pinnedIds, archivedIds, current),
     [list, statuses, pinnedIds, archivedIds, current],
   );
-  const visible = useMemo(() => nodes.filter((n) => matches(n, prefs, current)), [nodes, prefs, current]);
+  const { scope, status, archived } = prefs;
+  const visible = useMemo(
+    () => nodes.filter((n) => matches(n, { scope, status, archived }, current)),
+    [nodes, scope, status, archived, current],
+  );
+  useEffect(() => setFilteredFolds({}), [scope, status]);
   const filtering = prefs.scope !== 'all' || prefs.status.length > 0;
   const remote = useSearch(ctx, searching ? query : '');
   const open = useCallback(
@@ -401,7 +434,15 @@ export function AgentSidebar(props) {
     for (const n of nodes) if (!n.blank && !n.archived) counts.set(n.agent, (counts.get(n.agent) || 0) + 1);
     return [...counts].sort((a, b) => b[1] - a[1]);
   }, [nodes]);
-  const total = visible.filter((n) => !n.blank).length;
+  const total = useMemo(() => visible.filter((n) => !n.blank).length, [visible]);
+  const day = new Date(now).toDateString();
+  const hasQuery = searching && !!query.trim();
+  const groups = useMemo(() => {
+    if (!wide || hasQuery) return [];
+    if (prefs.groupBy === 'agent') return agentSections(visible);
+    if (prefs.groupBy === 'project') return projectSections(visible, workspaces, filtering);
+    return timeSections(visible, Date.now());
+  }, [wide, hasQuery, prefs.groupBy, visible, workspaces, filtering, day]);
   const scopeLabel = prefs.scope === 'all' ? '全部对话' : AGENTS[prefs.scope] || prefs.scope;
 
   if (!wide)
@@ -435,21 +476,21 @@ export function AgentSidebar(props) {
       />
     ));
   const fold = (group, index, initiallyOpen) => {
-    const containsCurrent = group.nodes.some((n) => n.id === current);
+    if (filtering) return !filteredFolds[group.key];
+    const containsCurrent = current && group.nodes.some((n) => n.id === current);
     const saved = prefs.collapsed[group.key];
-    return filtering || (saved === undefined ? initiallyOpen(index) || containsCurrent : !saved);
+    return saved === undefined ? initiallyOpen(index) || !!containsCurrent : !saved;
   };
-  const visibleRows = (group, base) => {
-    let rows = group.nodes.slice(0, shown[group.key] ? Infinity : base);
-    const here = group.nodes.find((n) => n.id === current);
-    if (here && !rows.includes(here)) rows = [...rows, here];
-    return rows;
+  const toggleGroup = (key, expanded) => {
+    if (filtering) setFilteredFolds((old) => ({ ...old, [key]: expanded }));
+    else setPrefs((p) => ({ collapsed: { ...p.collapsed, [key]: expanded } }));
   };
+  const visibleRows = (group, base) => sectionPage(group.nodes, current, base + (shown[group.key] || 0));
 
   let body;
   const q = query.trim().toLowerCase();
   if (searching && q) {
-    const local = nodes.filter(
+    const local = visible.filter(
       (n) =>
         !n.blank &&
         (prefs.archived || !n.archived) &&
@@ -457,9 +498,9 @@ export function AgentSidebar(props) {
     );
     const seen = new Set(local.map((n) => n.id)),
       snippets = new Map();
-    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const byId = new Map(visible.map((n) => [n.id, n]));
     const found = [...local];
-    for (const item of remote.items) {
+    for (const item of remote.query.toLowerCase() === q ? remote.items : []) {
       const node = byId.get(item.sessionId);
       if (item.snippet) snippets.set(item.sessionId, item.snippet);
       if (node && !node.blank && !seen.has(node.id) && (prefs.archived || !node.archived)) {
@@ -473,7 +514,7 @@ export function AgentSidebar(props) {
           <span>{remote.pending ? '正在搜索对话内容…' : '搜索结果'}</span>
           <span className="acs-count">{found.length}</span>
         </div>
-        {found.slice(0, 50).map((node) => (
+        {found.slice(0, 50 + (shown.search || 0)).map((node) => (
           <Row
             key={node.id}
             node={node}
@@ -484,57 +525,58 @@ export function AgentSidebar(props) {
             {...rowProps}
           />
         ))}
+        {found.length > 50 + (shown.search || 0) && (
+          <button type="button" className="acs-more" onClick={() => showMore('search')}>显示更多结果</button>
+        )}
         {!found.length && !remote.pending && <div className="acs-empty">没有匹配的对话</div>}
       </div>
     );
   } else if (prefs.groupBy === 'agent') {
-    body = agentSections(visible).map((group, index) => {
+    body = groups.map((group, index) => {
       const expanded = fold(group, index, () => true);
-      const rows = visibleRows(group, AGENT_ROWS);
+      const rows = expanded ? visibleRows(group, AGENT_ROWS) : [];
       return (
         <AgentGroup
           key={group.key}
           group={group}
           expanded={expanded}
-          toggle={() => setPrefs((p) => ({ collapsed: { ...p.collapsed, [group.key]: expanded } }))}
-          rows={renderRows(rows, 'agent')}
+          toggle={() => toggleGroup(group.key, expanded)}
+          rows={expanded && renderRows(rows, 'agent')}
           more={group.nodes.length - rows.length}
-          onMore={() => setShown((s) => ({ ...s, [group.key]: true }))}
+          onMore={() => showMore(group.key)}
           start={startOn}
           props={props}
         />
       );
     });
   } else if (prefs.groupBy === 'project') {
-    const groups = projectSections(visible, workspaces, filtering);
     body = groups.map((group, index) => {
       const expanded = fold(group, index, (i) => i < 6);
-      const rows = visibleRows(group, PROJECT_ROWS);
+      const rows = expanded ? visibleRows(group, PROJECT_ROWS) : [];
       return (
         <ProjectGroup
           key={group.key}
           group={group}
           expanded={expanded}
-          toggle={() => setPrefs((p) => ({ collapsed: { ...p.collapsed, [group.key]: expanded } }))}
-          rows={renderRows(rows, 'project')}
+          toggle={() => toggleGroup(group.key, expanded)}
+          rows={expanded && renderRows(rows, 'project')}
           more={group.nodes.length - rows.length}
-          onMore={() => setShown((s) => ({ ...s, [group.key]: true }))}
+          onMore={() => showMore(group.key)}
           start={start}
           props={props}
         />
       );
     });
   } else {
-    body = timeSections(visible, now).map((section) => {
-      const limit = section.limit && !shown[section.key] ? section.limit : Infinity;
-      const rows = section.nodes.slice(0, limit);
+    body = groups.map((section) => {
+      const rows = visibleRows(section, PAGE_SIZE);
       return (
         <Section
           key={section.key}
           section={section}
           rows={renderRows(rows, 'time')}
           more={section.nodes.length - rows.length}
-          onMore={() => setShown((s) => ({ ...s, [section.key]: true }))}
+          onMore={() => showMore(section.key)}
         />
       );
     });
@@ -560,9 +602,7 @@ export function AgentSidebar(props) {
     ...STATUS.map((s) => ({ id: 'status:' + s.id, label: s.label })),
     { id: 'sep-1', type: 'separator' },
     { id: 'h-group', type: 'label', text: '分组方式' },
-    { id: 'group:agent', label: '按 Agent' },
-    { id: 'group:time', label: '按时间' },
-    { id: 'group:project', label: '按项目' },
+    ...groupOptions.map(({ value, label }) => ({ id: 'group:' + value, label })),
     { id: 'sep-2', type: 'separator' },
     { id: 'archived', label: '显示已归档' },
     ...(filtering ? [{ id: 'clear', label: '清除筛选' }] : []),
@@ -599,7 +639,10 @@ export function AgentSidebar(props) {
               value={query}
               placeholder="搜索标题、项目或对话内容"
               aria-label="搜索会话"
-              onChange={(e) => setQuery(e.target.value.replaceAll('\0', ''))}
+              onChange={(e) => {
+                setQuery(e.target.value.replaceAll('\0', ''));
+                if (shown.search) setShown((s) => ({ ...s, search: 0 }));
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
                   e.preventDefault();
@@ -677,11 +720,6 @@ export function AgentSidebar(props) {
               items={viewItems}
               onSelect={pickView}
             />
-            <Tooltip label="新建会话" side="bottom" delayMs={500} portal>
-              <button type="button" className="acs-tool" aria-label="新建会话" onClick={() => start()}>
-                <IconNewChatOutlineRegular size={16} />
-              </button>
-            </Tooltip>
           </>
         )}
       </div>

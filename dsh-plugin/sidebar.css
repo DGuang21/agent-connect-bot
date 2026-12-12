@@ -259,6 +259,15 @@
   height: 20px;
   color: var(--dsw-alias-label-tertiary);
 }
+.acs-running {
+  display: block;
+  box-sizing: border-box;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--dsw-alias-state-business-primary);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
+}
 .acs-mark {
   display: block;
   flex: none;
@@ -291,6 +300,9 @@
   line-height: 20px;
   color: var(--dsw-alias-label-tertiary);
 }
+.acs-group-tag[title] {
+  cursor: default;
+}
 .acs-rest {
   flex: none;
   display: inline-flex;
@@ -301,7 +313,7 @@
 }
 .acs-time {
   flex: none;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
   margin-inline-end: -1px;
@@ -319,6 +331,9 @@
 }
 .acs-row.is-archived .acs-title {
   color: var(--dsw-alias-label-caption);
+}
+.acs-row.is-archived {
+  cursor: default;
 }
 .acs-actions {
   flex: none;
@@ -343,11 +358,15 @@
     background-color: var(--dsw-alias-interactive-bg-hover);
   }
   .acs-row:hover .acs-actions,
+  .acs-row:focus-within .acs-actions,
+  .acs-group-head:focus-within .acs-actions,
   .acs-row.is-menu .acs-actions,
   .acs-group-head:hover .acs-actions {
     display: inline-flex;
   }
   .acs-row:hover .acs-rest,
+  .acs-row:focus-within .acs-rest,
+  .acs-group-head:focus-within .acs-rest:has(+ .acs-actions),
   .acs-row.is-menu .acs-rest,
   .acs-group-head:hover .acs-actions ~ .acs-rest,
   .acs-group-head:hover .acs-rest:has(+ .acs-actions) {

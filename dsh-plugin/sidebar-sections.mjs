@@ -15,7 +15,20 @@ export const PENDING = {
   question: { label: '等待回答', short: '待回答' },
 };
 const shortDevice = (name) => String(name || '').replace(/\.local\.?$/i, '');
-const OLDER_ROWS = 30;
+export const PAGE_SIZE = 30;
+export const groupOptions = [
+  { value: 'agent', label: '按 Agent' },
+  { value: 'time', label: '按时间' },
+  { value: 'project', label: '按工作区' },
+];
+export function sectionPage(nodes, current, limit) {
+  const rows = nodes.slice(0, limit);
+  if (current && rows.length < nodes.length) {
+    const selected = nodes.find((n) => n.id === current);
+    if (selected && !rows.includes(selected)) rows.push(selected);
+  }
+  return rows;
+}
 export const leaf = (path) => String(path || '').replace(/\/+$/, '').split('/').pop() || '';
 function agentOf(origin) {
   const key = String(origin?.provider || origin?.agent || 'deepseek').toLowerCase();
@@ -56,14 +69,15 @@ export function deriveNodes(list, statuses, pinnedIds, archivedIds, current) {
       deviceId: origin?.id || origin?.deviceId,
       local: !origin || Boolean(origin.local),
       native: !origin,
-      offline: Boolean(origin) && !origin.local && s.agentAvailable === false,
+      offline: Boolean(origin) && (origin.online ?? s.agentAvailable) === false,
     });
   }
   return nodes;
 }
 const byRecent = (a, b) => b.updatedAt - a.updatedAt;
+const byPriority = (a, b) => Number(b.blank) - Number(a.blank) || Number(b.pinned) - Number(a.pinned) || byRecent(a, b);
 export function matches(node, prefs, current) {
-  if (node.blank) return true;
+  if (node.blank) return prefs.scope === 'all' && !prefs.status.length;
   if (node.archived && !prefs.archived && node.id !== current) return false;
   if (prefs.scope !== 'all' && node.agent !== prefs.scope) return false;
   if (!prefs.status.length) return true;
@@ -82,9 +96,9 @@ export function timeSections(nodes, now) {
     { key: 'yesterday', label: '昨天', nodes: [] },
     { key: 'week', label: '近 7 天', nodes: [] },
     { key: 'month', label: '近 30 天', nodes: [] },
-    { key: 'older', label: '更早', nodes: [], limit: OLDER_ROWS },
+    { key: 'older', label: '更早', nodes: [] },
   ];
-  for (const node of [...nodes].sort(byRecent)) {
+  for (const node of nodes) {
     const at = node.updatedAt;
     const index = node.blank
       ? 1
@@ -101,7 +115,7 @@ export function timeSections(nodes, now) {
                 : 5;
     sections[index].nodes.push(node);
   }
-  for (const s of sections) s.nodes.sort((a, b) => Number(b.blank) - Number(a.blank));
+  for (const s of sections) s.nodes.sort(byPriority);
   return sections.filter((s) => s.nodes.length);
 }
 export function projectSections(nodes, workspaces, filtering) {
@@ -112,18 +126,19 @@ export function projectSections(nodes, workspaces, filtering) {
     const members = (w.sessionIds || []).map((id) => byId.get(id)).filter((n) => n && !taken.has(n.id));
     for (const n of members) taken.add(n.id);
     const synthetic = String(w.workspaceId).startsWith('agent-connect-view/');
+    const custom = String(w.workspaceId).startsWith('agent-connect-view/agent-connect-group-');
     if (!members.length && (filtering || synthetic)) continue;
     groups.push({
       key: w.workspaceId,
       workspaceId: w.workspaceId,
       label: w.title || leaf(w.path) || '未命名项目',
       path: synthetic ? '' : w.path,
-      nodes: members.sort(byRecent).sort((a, b) => Number(b.blank) - Number(a.blank) || Number(b.pinned) - Number(a.pinned)),
+      nodes: members.sort(byPriority),
+      latest: custom ? Number.MAX_SAFE_INTEGER : members.reduce((m, n) => Math.max(m, n.updatedAt), 0),
     });
   }
   const rest = nodes.filter((n) => !taken.has(n.id)).sort(byRecent);
-  const latest = (g) => g.nodes.reduce((m, n) => Math.max(m, n.updatedAt), 0);
-  groups.sort((a, b) => latest(b) - latest(a));
+  groups.sort((a, b) => b.latest - a.latest);
   if (rest.length) groups.push({ key: '__other', label: '其他对话', nodes: rest });
   return groups;
 }
@@ -152,8 +167,8 @@ export function agentSections(nodes) {
   const rank = (g) => (g.native ? 0 : g.local ? 1 : 2);
   const groups = [...map.values()];
   for (const g of groups) {
-    g.nodes.sort(byRecent).sort((a, b) => Number(b.blank) - Number(a.blank) || Number(b.pinned) - Number(a.pinned));
-    g.offline = !g.local && g.nodes.length > 0 && g.nodes.every((n) => n.offline);
+    g.nodes.sort(byPriority);
+    g.offline = !g.native && g.nodes.every((n) => n.offline);
   }
   return groups.sort(
     (a, b) =>

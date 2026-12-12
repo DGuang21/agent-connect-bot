@@ -46,3 +46,166 @@ test('turn diff frames are stored per turn and replaced by later updates', () =>
   state = reduceFrame(state, { type: 'turn.diff', turn_id: 't2', diff: 'c' });
   assert.deepEqual(state.diffs, { t1: 'b', t2: 'c' });
 });
+
+test('DSH reads history without a writer, shares model queries and retries a busy thread only on send', async (t) => {
+  let busy = true;
+  const f = local({
+    'thread/read': () => ({ thread: { model: 'example', updatedAt: 5 } }),
+    'thread/turns/list': () => ({ data: [{ id: 'old', status: 'completed', items: [] }] }),
+    'model/list': () => ({ data: [{ model: 'example' }] }),
+    'thread/resume': () => {
+      if (busy) throw Object.assign(Error('thread test already has an active writer'), { code: -32600 });
+      return {};
+    },
+    'turn/start': () => ({}),
+    'thread/unsubscribe': () => ({}),
+  });
+  f.client.useOnDemandThreads();
+  t.after(() => f.client.suspend());
+  const frames: any[] = [];
+  await new Promise<void>((resolve) => {
+    const stop = f.client.watch('localhost', 'test', frame => frames.push(frame), status => {
+      if (status === '已连接') resolve();
+    });
+    t.after(stop);
+  });
+  const caps = await Promise.all(['test', 'other'].map(id => f.client.capabilities('localhost', id, '/')));
+  assert.equal(caps[1].models[0].id, 'example');
+  assert.deepEqual(f.calls.map(c => c.method).sort(), ['model/list', 'thread/read', 'thread/turns/list']);
+  assert.equal(frames.find(frame => frame.type === 'turns').turns[0].turn_id, 'old');
+  assert.equal(frames.find(frame => frame.type === 'model').model, 'example');
+  assert.equal(f.client.holdsThread('test'), false);
+  const send = () => f.client.send('localhost', 'test', 'hello', 'm');
+  await assert.rejects(send(), /消息尚未发送/);
+  assert.equal(f.client.holdsThread('test'), false);
+  assert.equal(f.calls.some(c => c.method === 'turn/start'), false);
+  busy = false;
+  await send();
+  await assert.rejects(send(), /仍在运行/);
+  assert.equal(f.client.holdsThread('test'), true);
+  f.emit({ method: 'turn/completed', params: { threadId: 'test', turn: { id: '1', status: 'completed' } } });
+  await send();
+  f.emit({ method: 'turn/completed', params: { threadId: 'test', turn: { id: '2', status: 'completed' } } });
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(f.client.holdsThread('test'), false);
+  assert.deepEqual(f.calls.slice(3).map(c => c.method), ['thread/resume', 'thread/resume', 'turn/start', 'turn/start', 'thread/unsubscribe']);
+});
+
+test('DSH releases implicit subscriptions for forks and new threads even when completion precedes the reply', async (t) => {
+  const f = local({
+    'thread/start': () => ({ thread: { id: 'new' } }),
+    'thread/fork': () => ({ thread: { id: 'child' } }),
+    'turn/start': ({ threadId }) => {
+      f.emit({ method: 'turn/completed', params: { threadId } });
+      return {};
+    },
+    'thread/unsubscribe': () => ({}),
+  });
+  f.client.useOnDemandThreads();
+  t.after(() => f.client.suspend());
+  await f.client.sessionAction('localhost', 'source', 'fork');
+  await f.client.createSession('localhost', '/');
+  await f.client.send('localhost', 'new', 'first', '1');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.deepEqual(f.calls.filter(c => c.method === 'thread/unsubscribe').map(c => c.params.threadId), ['child', 'new']);
+  assert.equal(f.calls.some(c => c.method === 'thread/resume'), false);
+});
+
+test('DSH refreshes external changes once without resuming and stops on unwatch', async (t) => {
+  let updatedAt = 1;
+  const f = local({
+    'thread/list': () => ({ data: [{ id: 'test', updatedAt }] }),
+    'thread/read': () => ({ thread: { updatedAt } }),
+    'thread/turns/list': () => ({ data: [{ id: String(updatedAt), status: 'completed' }] }),
+  });
+  f.client.useOnDemandThreads();
+  t.after(() => f.client.suspend());
+  let state = emptyConversation();
+  const stop = f.client.watch('localhost', 'test', frame => { state = reduceFrame(state, frame); }, () => {});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  updatedAt++;
+  await f.client.sessions('localhost');
+  await f.client.sessions('localhost');
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.deepEqual(state.turns.map(turn => turn.turn_id), ['1', '2']);
+  updatedAt++;
+  await f.client.sessions('localhost');
+  stop();
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.equal(f.calls.filter(c => c.method === 'thread/turns/list').length, 2);
+  assert.equal(f.calls.some(c => c.method === 'thread/resume'), false);
+});
+
+test('DSH separates writers, approvals and active turns on two hosts with the same thread ID', async t => {
+  const hosts = ['left', 'right'].map(() => {
+    const listeners = new Set<(m: any) => void>(), answers: any[] = [];
+    const calls: any[] = [];
+    const stream = {
+      rpc: async (method: string, params: any) => {
+        calls.push({ method, params });
+        if (method === 'thread/turns/list') return { data: [] };
+        return {};
+      },
+      subscribe: (listener: (m: any) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+      subscribeClose: () => () => {}, close() {}, notify() {},
+      respond: (id: number, answer: unknown) => answers.push({ id, answer }),
+    };
+    return { answers, stream, calls, emit: (m: any) => { for (const l of listeners) l(m); } };
+  });
+  let next = 0;
+  const client = new CodexClient({} as CodexIO, { available: async () => true, connect: async () => hosts[next++].stream as any });
+  client.useOnDemandThreads();
+  t.after(() => client.suspend());
+  const devices = ['left', 'right'];
+  for (const [index, device] of devices.entries()) {
+    await new Promise<void>(resolve => {
+      const stop = client.watch(device, 'copy', () => {}, status => { if (status === '已连接') resolve(); });
+      t.after(stop);
+    });
+    await client.send(device, 'copy', 'hello', 'message-' + index);
+    hosts[index].emit({ method: 'turn/started', params: { threadId: 'copy', turn: { id: device, status: 'inProgress', items: [] } } });
+    hosts[index].emit({ method: 'item/commandExecution/requestApproval', id: 1, params: { threadId: 'copy', command: 'echo test' } });
+  }
+  await client.answer('left', 'copy', '1', { decision: 'declined' });
+  assert.equal(hosts[0].answers.length, 1);
+  assert.equal(hosts[1].answers.length, 0);
+  await client.answer('right', 'copy', '1', { decision: 'declined' });
+  assert.equal(hosts[1].answers.length, 1);
+  await client.abort('left', 'copy');
+  assert.equal(hosts[0].calls.at(-1)?.params.turnId, 'left');
+  hosts[0].emit({ method: 'turn/completed', params: { threadId: 'copy', turn: { id: 'left', status: 'completed', items: [] } } });
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(client.holdsThread('copy', 'left'), false);
+  assert.equal(client.holdsThread('copy', 'right'), true);
+  assert.equal(hosts[0].calls.at(-1)?.method, 'thread/unsubscribe');
+  assert.equal(hosts[1].calls.at(-1)?.method, 'turn/start');
+});
+
+test('DSH scopes immediate unloading to every writer and preserves local dispatch settings', async t => {
+  const f = local({
+    'thread/start': () => ({ thread: { id: 'new' } }),
+    'thread/fork': () => ({ thread: { id: 'copy' } }),
+    'thread/resume': () => ({}),
+    'turn/start': () => ({}),
+    'thread/unsubscribe': () => ({ status: 'unsubscribed' }),
+  });
+  f.client.useOnDemandThreads();
+  t.after(() => f.client.suspend());
+  const servers = [{ name: 'test', type: 'http' as const, url: 'http://127.0.0.1:3333', headers: [] }];
+  await f.client.createSession('localhost', '/', { mcpServers: servers });
+  await f.client.sessionAction('localhost', 'source', 'fork');
+  await f.client.send('localhost', 'existing', 'hello', 'm');
+  const writes = f.calls.filter(c => ['thread/start', 'thread/resume', 'thread/fork'].includes(c.method));
+  assert.equal(writes.length, 3);
+  for (const call of writes) assert.equal(call.params.config.thread_unload_delay_secs, 0);
+  assert.equal(writes[0].params.config.mcp_servers.test.url, servers[0].url);
+  assert.ok(writes[0].params.developerInstructions);
+  assert.equal(writes[2].params.developerInstructions, undefined);
+  await f.client.releaseIdleThreads();
+  assert.deepEqual(f.calls.filter(c => c.method === 'thread/unsubscribe').map(c => c.params.threadId).sort(), ['copy', 'new']);
+  assert.ok(f.client.holdsThread('existing'));
+  f.emit({ method: 'thread/status/changed', params: { threadId: 'existing', status: { type: 'idle' } } });
+  await Promise.all([f.client.releaseIdleThreads(), f.client.releaseIdleThreads()]);
+  assert.equal(f.client.holdsThread('existing'), false);
+  assert.equal(f.calls.filter(c => c.method === 'thread/unsubscribe' && c.params.threadId === 'existing').length, 1);
+});

@@ -39,7 +39,7 @@ import AppKit
         }
         let commands: Set<String> = ["boot", "index", "watch", "unwatch", "history", "send", "steer", "stop", "answer",
                                       "features", "dshDispatch", "workspaceDiff", "quotas", "tokenStats", "refresh", "more", "create", "sessionAction", "login", "desktopLogin", "verify", "pair",
-                                      "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
+                                      "codexAccounts", "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
                 guard let frame = try? jsonObject(line) as? [String: Any],

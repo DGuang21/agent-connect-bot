@@ -14,6 +14,8 @@ export function originOf(row, device) {
   const local = device.remoteId === 'localhost';
   return {
     local,
+    // DSH session selectors can omit the top-level agentAvailable flag.
+    online: device.status === 'online',
     device: local ? '本机' : device.name || row.provider,
     deviceId: local ? 'localhost' : row.deviceId,
     id: row.deviceId,
@@ -32,6 +34,7 @@ export function editGroups(state, input) {
     if (!name || name.length > 60 || next.groups.some((g) => g.name === name && g !== group))
       throw Error('请输入唯一的分组名称（最多 60 字）');
     if (input.action === 'create') {
+      next.mode = 'groups';
       if (input.sessionId)
         for (const g of next.groups) g.members = g.members.filter((id) => id !== input.sessionId);
       next.groups.push({
@@ -45,7 +48,10 @@ export function editGroups(state, input) {
   } else if (input.action === 'assign') {
     if (!input.sessionId || (input.id && !group)) throw Error('会话或分组不存在');
     for (const g of next.groups) g.members = g.members.filter((s) => s !== input.sessionId);
-    group?.members.push(input.sessionId);
+    if (group) {
+      group.members.push(input.sessionId);
+      next.mode = 'groups';
+    }
   } else if (!group) throw Error('分组已移除');
   else if (input.action === 'delete') next.groups = next.groups.filter((g) => g !== group);
   else if (input.action === 'move') {

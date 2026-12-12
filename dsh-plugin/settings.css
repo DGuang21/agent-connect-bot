@@ -592,3 +592,26 @@
 [data-ac-remote] .ac-seat {
   max-width: min(36vw, 260px);
 }
+
+.ac-account-choice {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 13px;
+}
+.ac-account-choice select {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-fill-l1);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-md);
+  font: inherit;
+}
+.ac-auth-hint {
+  display: block;
+  margin-top: 4px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}

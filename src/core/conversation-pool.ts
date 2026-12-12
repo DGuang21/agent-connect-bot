@@ -36,6 +36,7 @@ export class ConversationPool {
   }
   constructor(private changed: (entry: PooledConversation, frame?: Frame) => void, private limit = 6) {}
   get(key: string) { return this.entries.get(key); }
+  observed(key: string) { return this.observers.has(key) || this.waiters.has(key); }
   open(key: string, client: ChatAgent, device: string, session: string, cwd: string, force = false) {
     if (force) this.close(key);
     let entry = this.entries.get(key);

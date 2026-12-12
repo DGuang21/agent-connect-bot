@@ -20,6 +20,7 @@ import { decorateConversation } from '../core/dispatch-view';
 import { agentTools, TaskDeduplicator } from '../core/ai-tools';
 import { localAvailable, processRPC, processTransport } from './process';
 import { native, emit, socket, qoderStream } from './platform';
+import { CodexAccounts } from '../core/codex-accounts';
 import { CodexClient, type CodexIO } from '../core/codex';
 import { KimiClient, emptyConversation, type Runtime } from '../core/kimi';
 import { AgentHub, providers, visiblePrompt, type ProviderID, type HubSnapshot, type HubAdapter } from '../core/hub';
@@ -46,12 +47,15 @@ const codexIO: CodexIO = {
   authorize: (url, state) => native('authorize', { url, state }),
 };
 const remote = { kimi: new KimiClient(kimiIO), codex: new CodexClient(codexIO) };
+let activeCodex: CodexClient | CodexAccounts = remote.codex;
 const dsh = new DSHRemoteClient({ load: () => base.load('dsh-remote'), save: value => base.save('dsh-remote', value), connect: () => processRPC('deepseek-remote'), uuid: base.uuid });
 dsh.onUsage = records => emit('usageRecords', { records });
 const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   ...remote,
   'codex-local': new CodexClient(codexIO, { available: () => localAvailable('codex-local'), connect: async () => {
-    const rpc = await processRPC('codex-local');
+    // Only the plugin's private child. Leave the user's Codex config and
+    // the remote host's unload policy untouched.
+    const rpc = await processRPC('codex-local', undefined, hostedByDSH ? ['-c', 'thread_unload_delay_secs=0'] : undefined);
     try { await rpc.rpc('initialize', { clientInfo: { name: 'agent-connect', title: 'Agent Connect', version: '0.4.0' }, capabilities: { experimentalApi: true } }); rpc.notify('initialized'); return rpc; }
     catch (e) { rpc.close(); throw e; }
   } }),
@@ -65,7 +69,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
   (clients[provider] as CodexClient).onUsage = (device, frame) => {
-    const agentID = JSON.stringify([provider, device]), known = hub.snapshot().devices.find(d => d.id === agentID);
+    const agentID = JSON.stringify([provider, device]), known = hub.findDevice(agentID);
     const records = recordsFromFrame({ provider, session: frame.session_id!, agentID, agentName: known?.name || (provider === 'codex-local' ? '本机 · Codex' : '远程 Codex'), channel: provider === 'codex-local' ? '本机 Agent' : '远程 Agent' }, frame);
     if (records.length) emit('usageRecords', { records });
   };
@@ -88,6 +92,13 @@ let warming = false, warmingEnabled = false, hostedByDSH = false, recentTimer: R
 let selectedCache: { key: string; value: CachedConversation } | undefined;
 const chatProjection = new NativeChatProjection();
 const cacheWrites = new Map<string, ReturnType<typeof setTimeout>>();
+export function releaseCodexReader(key: string) {
+  const entry = pool.get(key);
+  if (!hostedByDSH || !entry || pool.observed(key) || entry.conversation.interactions.length) return;
+  const { client, session, device } = entry;
+  if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
+  pool.close(key);
+}
 // Each write stores the whole conversation, so streaming turns are coalesced
 // to one write per 15 s; a finished turn (or idle change) is written after 1 s.
 function cacheConversation(entry: PooledConversation, settled = false) {
@@ -97,7 +108,10 @@ function cacheConversation(entry: PooledConversation, settled = false) {
   if (cacheWrites.has(entry.key)) return;
   cacheWrites.set(entry.key, setTimeout(() => {
     cacheWrites.delete(entry.key);
-    if (pool.get(entry.key) === entry && entry.loaded) void native('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } }).catch(() => {});
+    if (pool.get(entry.key) === entry && entry.loaded) {
+      void native('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } }).catch(() => {});
+      releaseCodexReader(entry.key);
+    }
   }, running && !settled ? 15000 : 1000));
 }
 // Workspace diffs are fetched only on demand and cached briefly per conversation.
@@ -107,7 +121,7 @@ const pool = new ConversationPool((entry, frame) => {
   dispatchJournal.event(entry.key, entry.conversation, frame);
   textDispatch.observe(entry, frame);
   if (frame) {
-    const row = hub.snapshot().sessions.find(s => s.id === entry.key);
+    const row = hub.findSession(entry.key);
     if (row) {
       const device = hub.device(row.deviceId), identity = { provider: row.provider, session: row.remoteId, agentID: row.deviceId, agentName: device.name, channel: device.remoteId === 'localhost' ? '本机 Agent' : '远程 Agent' };
       const records = recordsFromFrame(identity, frame), reference = sessionModelFromFrame(identity, frame);
@@ -118,7 +132,11 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame?.type === 'read_state') hub.setRead(entry.key, !frame.unread);
   if (frame?.type === 'turn.ended') hub.setRead(entry.key, entry.key === chatKey);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
-  if (frame?.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) hub.remove(entry.key); else hub.upsert(hub.device(hub.session(entry.key).deviceId), frame.session); }
+  if (frame?.type === 'session' && frame.session) {
+    const row = hub.findSession(entry.key);
+    if (['deleted', 'archived'].includes(frame.change)) hub.remove(entry.key);
+    else if (row) hub.upsert(hub.device(row.deviceId), frame.session);
+  }
   if (frame && ['turn.started', 'turn.ended', 'interaction'].includes(frame.type)) hub.activity(entry.key, entry.conversation.turns.some(t => t.status === 'running'), entry.conversation.interactions.length > 0);
   if (entry.key === chatKey) pushChat();
   if (entry.key === sideKey) pushSide();
@@ -143,7 +161,7 @@ const hub = new AgentHub(clients, snapshot => {
     const s = snapshot.sessions.find(s => s.id === chatKey), d = snapshot.devices.find(d => d.id === s?.deviceId);
     if (s && d?.access === 'ready' && d.status === 'online') setTimeout(() => { void select(chatKey).catch(() => {}); }, 0);
   }
-});
+}, id => !hostedByDSH || (id !== 'qoder' && preferences.localAgents?.[id]?.enabled !== false));
 const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand);
 const relay = new RelayHost({
   load: () => native('load', { provider: 'relay' }),
@@ -226,12 +244,12 @@ async function saveSettings(p: any) {
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
   if (typeof p.textDispatch === 'boolean') preferences.textDispatch = p.textDispatch;
   await native('preferencesSave', preferences);
-  if (restart) { hub.forget(restart); clients[restart].suspend?.(); await hub.restore(); void hub.refresh(true); }
+  if (restart) { hub.forget(restart); clients[restart].suspend?.(); await hub.restore([restart]); void hub.refresh(true); }
   await settings();
 }
 // User actions re-arm parked connections and auth-blocked discovery.
 function rearm(provider?: string, device?: string) {
-  if (!provider || provider === 'codex') remote.codex.resetConnections(provider ? device : undefined);
+  if (!provider || provider === 'codex') activeCodex.resetConnections(provider ? device : undefined);
   if (!provider || provider === 'kimi') remote.kimi.resetConnections(provider ? device : undefined);
   if (provider === 'codex' || provider === 'kimi') hub.unblock(provider); else if (!provider) hub.unblock();
 }
@@ -256,18 +274,30 @@ async function qoderWebLogin(generation: number) {
   if (generation !== loginGeneration) void native('qoderLoginClose').catch(() => {});
   return null;
 }
-async function login(provider: 'kimi' | 'codex' | 'qoder' | 'qoder-web') {
+async function login(provider: 'kimi' | 'codex' | 'qoder' | 'qoder-web', accountId?: string) {
   const generation = ++loginGeneration;
   if (provider === 'qoder') return qoderLocalLogin(generation);
   if (provider === 'qoder-web') return qoderWebLogin(generation);
-  const client = remote[provider], flow = await client.beginLogin(); loginFlows.set(provider, flow);
+  const client = provider === 'codex' ? activeCodex : remote.kimi;
+  const flow = client instanceof CodexAccounts ? await client.beginLogin(accountId) : await client.beginLogin();
+  if (generation !== loginGeneration) return;
+  loginFlows.set(provider, flow);
   emit('login', { provider, code: flow.user_code, url: flow.verification_uri_complete || flow.verification_uri });
   let interval = Math.max(5, Number(flow.interval) || 5) * 1000;
   const poll = async () => { if (generation !== loginGeneration) return; try {
-    const result = await client.pollLogin(flow); if (generation !== loginGeneration) return;
-    if (result === 'success') { loginFlows.delete(provider); rearm(provider); emit('login', { provider, complete: true }); await hub.restore(); void hub.refresh(); return; }
+    const result = client instanceof CodexAccounts
+      ? await client.pollLogin(flow, () => generation === loginGeneration)
+      : await client.pollLogin(flow);
+    if (generation !== loginGeneration) return;
+    if (result === 'success') {
+      loginFlows.delete(provider); rearm(provider);
+      await hub.restore([provider]);
+      if (generation === loginGeneration) emit('login', { provider, complete: true });
+      void hub.refresh(true);
+      return;
+    }
     if (result === 'slow_down') interval += 5000; setTimeout(poll, interval);
-  } catch (e) { emit('login', { provider, error: e instanceof Error ? e.message : '登录失败' }); } };
+  } catch (e) { if (generation === loginGeneration) emit('login', { provider, error: e instanceof Error ? e.message : '登录失败' }); } };
   setTimeout(poll, interval); return null;
 }
 const tasks = new Map<string, TaskDeduplicator>();
@@ -304,7 +334,7 @@ async function usageSummaries(kimiTargets: { device: string; session: string }[]
         try {
           // Independent device discovery, without listing conversations. Do not
           // infer remote availability from an old sidebar snapshot.
-          const { devices } = await remote[provider].devices();
+          const { devices } = await (provider === 'codex' ? activeCodex : remote.kimi).devices();
           const sources = devices.map(d => ({ id: JSON.stringify([provider, d.device_id]), provider, name: d.alias || provider, remote: true, state: 'probing', detail: '正在探测设备用量接口' }));
           emit('usageSources', { provider, replace: true, sources });
           for (let i = 0; i < devices.length; i += 2) {
@@ -328,9 +358,9 @@ async function usageSummaries(kimiTargets: { device: string; session: string }[]
                   }
                   return { ...source, ...quota, detail: sessions.length ? `模型元数据 ${matched}/${sessions.length} 已补全${failed ? ` · ${failed} 个暂不可读` : ''}；无设备级 Token 汇总` : quota.detail, updated: Date.now() / 1000, models: matched, modelRequests: sessions.length, modelFailures: failed };
                 }
-                const rows = await remote.codex.usageSummary(d.device_id);
+                const rows = await activeCodex.usageSummary(d.device_id);
                 emitCodex(rows, d.device_id, source.name);
-                const breakdown = await remote.codex.usageBreakdown(d.device_id, rows, found => emitCodex(found, d.device_id, source.name));
+                const breakdown = await activeCodex.usageBreakdown(d.device_id, rows, found => emitCodex(found, d.device_id, source.name));
                 return { ...source, state: 'ready', detail: `用量索引 ${rows.length} 个会话 · ${codexUsageDescription(breakdown)}`, updated: Date.now() / 1000, rows: rows.length, models: rows.filter(r => r.model).length, breakdown };
               } catch (e) { return { ...source, state: 'unavailable', detail: e instanceof Error ? e.message : '设备用量探测失败' }; }
             }));
@@ -611,6 +641,13 @@ async function command(method: string, p: any) {
       return result;
     }
     case 'boot':
+      hostedByDSH = p.dshPlugin === true;
+      if (hostedByDSH && !(activeCodex instanceof CodexAccounts)) {
+        activeCodex = new CodexAccounts(codexIO, base);
+        activeCodex.onUsage = remote.codex.onUsage;
+        clients.codex = shareConversations(activeCodex);
+        (clients['codex-local'] as CodexClient).useOnDemandThreads();
+      }
       preferences = await native('preferencesLoad'); dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
       if (!p.localOnly) hub.seed(await native<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined); await settings();
@@ -619,14 +656,13 @@ async function command(method: string, p: any) {
         if (!p.dshPlugin) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
-      hostedByDSH = p.dshPlugin === true;
       void native('conversationCacheTouch', { keys: [] }).catch(() => {});
       void hub.refresh();
       clearInterval(refreshTimer);
       refreshTimer = setInterval(() => { void hub.refresh(); void native('conversationCacheTouch', { keys: pool.connectedKeys() }).catch(() => {}); }, 60000);
       return { providers };
     case 'resumeConnections':
-      if (warmingEnabled) { remote.codex.nudgeConnections(); remote.kimi.nudgeConnections(); remote.codex.wake(); background.reconcile(hub.snapshot().devices); void hub.refresh(); void warmRecent(); }
+      if (warmingEnabled) { activeCodex.nudgeConnections(); remote.kimi.nudgeConnections(); activeCodex.wake(); background.reconcile(hub.snapshot().devices); void hub.refresh(); void warmRecent(); }
       return null;
     case 'relayConfigure': await relay.configure(typeof p.registrationKey === 'string' ? p.registrationKey : ''); return null;
     case 'relayPair': relay.pair(); return null;
@@ -639,8 +675,8 @@ async function command(method: string, p: any) {
     case 'usageSummary': void usageSummaries(Array.isArray(p.kimiSessions) ? p.kimiSessions : [], Array.isArray(p.localCodexRows) ? p.localCodexRows : []); return null;
     case 'usageSummaryProbe': return usageSummaries(Array.isArray(p.kimiSessions) ? p.kimiSessions : [], Array.isArray(p.localCodexRows) ? p.localCodexRows : []);
     case 'codexUsageProtocolProbe': {
-      const devices = (await remote.codex.devices()).devices.filter(d => d.status === 'online' && d.pairing === 'paired');
-      return Promise.all(devices.map(async d => ({ name: d.alias, ...await remote.codex.usageProtocolProbe(d.device_id).catch(error => ({ error: error.message })) })));
+      const devices = (await activeCodex.devices()).devices.filter(d => d.status === 'online' && d.pairing === 'paired');
+      return Promise.all(devices.map(async d => ({ name: d.alias, ...await activeCodex.usageProtocolProbe(d.device_id).catch(error => ({ error: error.message })) })));
     }
     case 'usageSync': throw new Error('统计仅允许读取用量摘要，已停用历史遍历');
     case 'usageSyncCancel': return null;
@@ -763,11 +799,16 @@ async function command(method: string, p: any) {
       const page = await e.client.older(e.device, e.session, c.agentId, c.turns[0].ordinal);
       e.conversation = { ...e.conversation, hasMore: page.has_more, turns: [...new Map([...page.turns, ...e.conversation.turns].map(t => [t.turn_id, t])).values()].sort((a, b) => a.ordinal - b.ordinal) }; cacheConversation(e); publishChat(); return null;
     }
-    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex');
+    case 'codexAccounts': {
+      if (!(activeCodex instanceof CodexAccounts)) throw Error('当前未启用多账号');
+      await activeCodex.restore();
+      return activeCodex.list();
+    }
+    case 'login': return login(p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder' ? 'qoder' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex', p.accountId);
     case 'cancelLogin': loginGeneration++; loginFlows.clear(); qoderLoginProcess?.close(); qoderLoginProcess = undefined; await native('cancelAuthorization'); void native('qoderLoginClose').catch(() => {}); return null;
-    case 'desktopLogin': await remote.codex.useDesktopLogin(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
-    case 'verify': await remote.codex.authorizeDevice(); rearm('codex'); await hub.restore(); void hub.refresh(); return null;
-    case 'pair': try { return await remote.codex.pair(p.code, p.environmentId || undefined); } finally { rearm('codex'); await hub.refresh(true); }
+    case 'desktopLogin': await activeCodex.useDesktopLogin(); rearm('codex'); await hub.restore(['codex']); void hub.refresh(true); return null;
+    case 'verify': await activeCodex.authorizeDevice(p.accountId); rearm('codex'); await hub.restore(['codex']); void hub.refresh(true); return null;
+    case 'pair': try { return await activeCodex.pair(p.code, p.environmentId || undefined, p.accountId); } finally { rearm('codex'); await hub.refresh(true); }
     case 'logout': {
       const provider = p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex';
       loginGeneration++; const keys = hub.snapshot().sessions.filter(s => s.provider === provider).map(s => s.id);
@@ -778,7 +819,19 @@ async function command(method: string, p: any) {
     }
     case 'shutdown': if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await native('cacheSave', { devices: pendingSummary.devices, sessions: pendingSummary.sessions.slice(0, 3000) }).catch(() => {}); pendingSummary = undefined; }
       for (const key of [...cacheWrites.keys()]) { const e = pool.get(key); if (e?.loaded) await native('conversationCacheWrite', { key, value: { conversation: e.conversation, capabilities: e.capabilities } }).catch(() => {}); }
-      await persistDispatch(); warmingEnabled = false; background.closeAll(); relay.shutdown(); clearInterval(refreshTimer); clearTimeout(recentTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll(); for (const client of Object.values(clients)) client.suspend?.(); return null;
+      await persistDispatch(); warmingEnabled = false; background.closeAll(); relay.shutdown(); clearInterval(refreshTimer); clearTimeout(recentTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll();
+      if (hostedByDSH) {
+        // The worker has a four-second grace period. Leave time for the sockets
+        // to shut down even when a remote host is no longer reachable.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          Promise.all([activeCodex.releaseIdleThreads(), (clients['codex-local'] as CodexClient).releaseIdleThreads()]),
+          new Promise<void>(resolve => { timer = setTimeout(resolve, 1500); }),
+        ]);
+        clearTimeout(timer);
+      }
+      for (const client of Object.values(clients)) client.suspend?.();
+      return null;
     default: throw new Error('不支持的操作');
   }
 }

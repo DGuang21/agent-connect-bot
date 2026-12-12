@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
 import { SessionSource, latestActivity } from '../dsh-plugin/host.mjs';
 import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
-import { agentSections, deriveNodes, matches, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
+import { editGroups } from '../dsh-plugin/groups.mjs';
+import { agentSections, deriveNodes, matches, projectSections, sectionPage, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
 
 const row = {
   id: 'kimi-1',
@@ -732,5 +733,90 @@ test('A prompt sent while the remote turn runs waits in DSH\'s queue and goes ou
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(calls.filter((c) => c.method === 'send').map((c) => c.params.text), ['first', 'second!']);
   await assert.rejects(source.updateQueue({ sessionId: id, itemId: inbox[0].id, action: { kind: 'remove' } }));
+  source.close();
+});
+
+test('A failed queued prompt keeps its attachments, waits for manual editing and then retries once', async (t) => {
+  const attempts: any[] = [];
+  const source = new SessionSource({ emit() {} }, () => ({
+    call: async (method: string, params: any) => {
+      if (method === 'index') return { ...snapshot, sessions: [{ ...row, isRunning: true }] };
+      if (method === 'send' && attempts.push(params) === 1) throw Error('已占用');
+    }, close() {},
+  }) as any);
+  t.after(() => source.close());
+  await source.start();
+  const id = sessionId(row.id);
+  const image = { type: 'image', mediaType: 'image/png', data: 'YQ==' };
+  const request = { sessionId: id, requestId: 'q', content: [{ type: 'text', text: 'first' }, image] };
+  await source.write('prompt', request);
+  source.updateIndex(snapshot);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  source.updateIndex(snapshot);
+  await assert.rejects(source.write('prompt', request), /编辑重试/);
+  const queued = source.inbox(id)['next-turn'][0];
+  assert.deepEqual(queued.content, request.content);
+  assert.equal(attempts.length, 1);
+  await source.updateQueue({ sessionId: id, itemId: queued.id, action: { kind: 'edit', content: [{ type: 'text', text: 'retry' }] } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].text, 'retry');
+  assert.equal(attempts[1].options.attachments[0].data, image.data);
+  assert.deepEqual(source.inbox(id)['next-turn'], []);
+});
+
+test('Repeated snapshots keep row identity and skip workspace projections until activity or metadata changes', () => {
+  const source = new SessionSource({ emit() {} });
+  let updates = 0;
+  source.groupListeners.add(() => updates++);
+  const id = sessionId(row.id);
+  source.updateIndex(snapshot);
+  const original = source.rows.get(id)!.summary;
+  source.updateIndex(structuredClone(snapshot));
+  assert.equal(source.rows.get(id)!.summary, original);
+  assert.equal(updates, 1);
+  source.touch(id, original.updatedAt + 60000);
+  assert.equal(updates, 2);
+  source.updateIndex({ ...snapshot, devices: [{ ...snapshot.devices[0], name: 'Renamed' }] });
+  assert.equal(source.rows.get(id)!.summary.projections.values.agentConnectOrigin.device, 'Renamed');
+  assert.equal(updates, 3);
+  source.updateIndex({ ...snapshot, sessions: [] });
+  assert.equal(source.rowIds.size, 0);
+  assert.equal(updates, 4);
+  source.close();
+});
+
+test('Sidebar pages keep the selection visible, hide filtered drafts and mark unavailable local agents offline', () => {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ id: String(i) }));
+  assert.deepEqual(sectionPage(rows, '55', 3).map((r: any) => r.id), ['0', '1', '2', '55']);
+  assert.equal(sectionPage(rows, '2', 3).length, 3);
+  const list = { ids: ['draft', 'local'], byId: {
+    draft: { id: 'draft', blank: true },
+    local: { id: 'local', agentAvailable: false, projectionValues: { agentConnectOrigin: { local: true, provider: 'claude' } } },
+  } };
+  const nodes = deriveNodes(list, new Map(), [], [], 'draft');
+  assert.equal(matches(nodes[0], { scope: 'all', status: ['running'] }, 'draft'), false);
+  assert.deepEqual(agentSections(nodes).map((g: any) => g.offline), [false, true]);
+});
+
+test('Custom groups retain their chosen order above newer projects', () => {
+  const groups = editGroups({ groups: [], mode: 'devices' }, { action: 'create', name: 'Pinned' });
+  assert.equal(groups.mode, 'groups');
+  const sections = projectSections([{ id: 'a', updatedAt: 10 }, { id: 'b', updatedAt: 50 }], [
+    { workspaceId: 'agent-connect-view/' + groups.groups[0].id, title: 'Pinned', sessionIds: ['a'] },
+    { workspaceId: 'project', title: 'Latest', sessionIds: ['b'] },
+  ], false);
+  assert.deepEqual(sections.map((g: any) => g.label), ['Pinned', 'Latest']);
+});
+
+test('Agent availability survives a DSH selector that only forwards projection values', () => {
+  const source = new SessionSource({ emit() {} });
+  const id = sessionId(row.id);
+  for (const status of ['offline', 'online']) {
+    source.updateIndex({ ...snapshot, devices: [{ ...snapshot.devices[0], remoteId: 'localhost', status }] });
+    const projectionValues = source.rows.get(id)!.summary.projections.values;
+    const nodes = deriveNodes({ ids: [id], byId: { [id]: { id, projectionValues } } }, new Map(), [], [], id);
+    assert.equal(agentSections(nodes)[0].offline, status === 'offline');
+  }
   source.close();
 });

@@ -1,0 +1,199 @@
+import { CodexClient, type CodexCredentials, type CodexIO } from './codex';
+import { codexAccountKey } from './codex-auth';
+import type { Device } from './kimi';
+
+type Account = { id: string; client: CodexClient; error?: string };
+type Storage = {
+  load(key: string): Promise<any>;
+  save(key: string, value: unknown): Promise<void>;
+};
+const indexKey = 'codex-dsh-index';
+const primary = 'primary';
+const prefix = 'codex-account/';
+const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+
+// The original account keeps its Keychain entry and all existing DSH session
+// IDs. Additional accounts get independent device keys, pairings and streams.
+// Only the original environment ID is ever sent upstream.
+export class CodexAccounts {
+  private accounts = new Map<string, Account>();
+  private initialized?: Promise<void>;
+  private loginClient: CodexClient;
+  private saving = false;
+  onUsage?: CodexClient['onUsage'];
+
+  constructor(private io: CodexIO, private store: Storage) {
+    this.loginClient = new CodexClient(io);
+  }
+  private create(id: string): Account {
+    const key = 'codex-dsh-' + id;
+    const client = new CodexClient(id === primary ? this.io : {
+      ...this.io, load: () => this.store.load(key), save: value => this.store.save(key, value),
+    });
+    client.useOnDemandThreads();
+    client.onUsage = (env, frame) => this.onUsage?.(this.deviceId(id, env), frame);
+    return { id, client };
+  }
+  private async initialize() {
+    const ids = await this.store.load(indexKey) ?? [];
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && uuid.test(id))) {
+      throw Error('无法读取 Codex 账号列表，请检查钥匙串');
+    }
+    const entries = await Promise.all([primary, ...new Set<string>(ids)].map(async id => {
+      const entry = this.create(id);
+      return await entry.client.restore() ? entry : undefined;
+    }));
+    for (const entry of entries) if (entry) this.accounts.set(entry.id, entry);
+  }
+  async restore() {
+    this.initialized ??= this.initialize().catch(error => { this.initialized = undefined; throw error; });
+    await this.initialized;
+    return this.accounts.size > 0;
+  }
+  get authorized() { return [...this.accounts.values()].some(a => a.client.authorized); }
+  list() {
+    return [...this.accounts.values()].map(({ id, client, error }, i) => ({
+      id, label: '账号 ' + (i + 1), email: client.accountEmail, authorized: client.authorized, error,
+    }));
+  }
+  private account(id?: string) {
+    if (!id && this.accounts.size > 1) throw Error('请先选择 Codex 账号');
+    const account = id ? this.accounts.get(id) : this.accounts.values().next().value;
+    if (!account) throw Error('请先登录所选 Codex 账号');
+    return account;
+  }
+  async beginLogin(accountId?: string) {
+    await this.restore();
+    if (accountId) this.account(accountId);
+    return { ...await this.loginClient.beginLogin(), accountId };
+  }
+  pollLogin(flow: any, valid = () => true) {
+    return this.loginClient.pollLogin(flow, credentials => this.accept(credentials, flow.accountId, valid));
+  }
+  async useDesktopLogin() {
+    if (!this.io.readDesktopLogin) throw Error('请使用设备授权登录');
+    await this.accept(await this.io.readDesktopLogin());
+  }
+  private async accept(next: CodexCredentials, target?: string, valid = () => true) {
+    await this.restore();
+    if (!valid()) throw Error('登录已取消');
+    if (this.saving) throw Error('已有账号正在保存，请稍后重试');
+    if (!codexAccountKey(next.accessToken)) throw Error('未能确认 Codex 账号身份，请重新授权');
+    const existing = [...this.accounts.values()].find(a => a.client.matchesLogin(next));
+    if (target && existing?.id !== target) throw Error('授权的账号或工作区不匹配。要登录其他账号，请选择「添加账号」。');
+    if (existing && !target && next.source !== 'desktop') throw Error('该账号已添加。请在授权页切换账号，或选择「重新授权」。');
+    this.saving = true;
+    try {
+      if (existing) {
+        await existing.client.replaceLogin(next);
+        existing.error = undefined;
+        return;
+      }
+      const id = this.accounts.has(primary) ? this.io.uuid() : primary;
+      if (this.accounts.has(id) || (id !== primary && !uuid.test(id))) throw Error('无法创建独立的账号编号，请重试');
+      const entry = this.create(id);
+      // Persist the new credentials before publishing their ID. A failed or
+      // cancelled login must never overwrite another account.
+      if (id === primary) {
+        await this.io.save(next);
+      } else {
+        await this.store.save('codex-dsh-' + id, next);
+        const ids = [...this.accounts.keys(), id].filter(key => key !== primary);
+        try { await this.store.save(indexKey, ids); }
+        catch (error) { await this.store.save('codex-dsh-' + id, null).catch(() => {}); throw error; }
+      }
+      if (!await entry.client.restore()) throw Error('无法读取新保存的 Codex 账号');
+      this.accounts.set(id, entry);
+    } finally { this.saving = false; }
+  }
+  async authorizeDevice(id?: string) {
+    const account = this.account(id);
+    await account.client.authorizeDevice();
+    account.error = undefined;
+  }
+  async pair(code: string, expected?: string, id?: string) {
+    const account = this.account(id);
+    if (expected && this.resolve(expected).client !== account.client) throw Error('该设备不属于所选账号');
+    return account.client.pair(code, expected ? this.resolve(expected).env : undefined);
+  }
+  private deviceId(id: string, env: string) {
+    if (id !== primary) return prefix + id + '/' + env;
+    if (env.startsWith(prefix)) throw Error('无效的设备编号');
+    return env;
+  }
+  private resolve(device: string) {
+    if (!device.startsWith(prefix)) return { client: this.account(primary).client, env: device };
+    const split = device.indexOf('/', prefix.length);
+    const id = device.slice(prefix.length, split);
+    if (!uuid.test(id) || split < 0 || split === device.length - 1) throw Error('无效的设备编号');
+    return { client: this.account(id).client, env: device.slice(split + 1) };
+  }
+  async devices() {
+    const entries = [...this.accounts.values()];
+    const pages = await Promise.all(entries.map(async (account, index): Promise<Device[]> => {
+      try {
+        const { devices } = await account.client.devices();
+        account.error = undefined;
+        const names = new Map<string, number>();
+        return devices.map(device => {
+          const count = (names.get(device.alias) ?? 0) + 1;
+          names.set(device.alias, count);
+          const name = device.alias + (count > 1 ? ' (' + count + ')' : '');
+          return { ...device, device_id: this.deviceId(account.id, device.device_id),
+            alias: entries.length > 1 ? '账号 ' + (index + 1) + ' · ' + name : name };
+        });
+      } catch {
+        account.error = '无法获取设备，请刷新或重新授权';
+        return [];
+      }
+    }));
+    return { devices: pages.flat() };
+  }
+  private route<A extends unknown[], R>(method: (c: CodexClient) => (device: string, ...args: A) => R) {
+    return (device: string, ...args: A) => {
+      const { client, env } = this.resolve(device);
+      return method(client).call(client, env, ...args);
+    };
+  }
+  sessions = this.route(c => c.sessions);
+  archived = this.route(c => c.archived);
+  watch = this.route(c => c.watch);
+  older = this.route(c => c.older);
+  capabilities = this.route(c => c.capabilities);
+  setRead = this.route(c => c.setRead);
+  goal = this.route(c => c.goal);
+  review = this.route(c => c.review);
+  rollback = this.route(c => c.rollback);
+  compact = this.route(c => c.compact);
+  sessionAction = this.route(c => c.sessionAction);
+  createSession = this.route(c => c.createSession);
+  createWorkspace = this.route(c => c.createWorkspace);
+  deviceOptions = this.route(c => c.deviceOptions);
+  send = this.route(c => c.send);
+  steer = this.route(c => c.steer);
+  abort = this.route(c => c.abort);
+  answer = this.route(c => c.answer);
+  readFile = this.route(c => c.readFile);
+  workspaceDiff = this.route(c => c.workspaceDiff);
+  mcpStatus = this.route(c => c.mcpStatus);
+  quota = this.route(c => c.quota);
+  usageSummary = this.route(c => c.usageSummary);
+  usageBreakdown = this.route(c => c.usageBreakdown);
+  usageProtocolProbe = this.route(c => c.usageProtocolProbe);
+  holdsThread(device: string, thread: string) {
+    const { client, env } = this.resolve(device);
+    return client.holdsThread(thread, env);
+  }
+  resetConnections(device?: string) {
+    if (device) {
+      const { client, env } = this.resolve(device);
+      client.resetConnections(env);
+    } else for (const a of this.accounts.values()) a.client.resetConnections();
+  }
+  nudgeConnections() { for (const a of this.accounts.values()) a.client.nudgeConnections(); }
+  wake() { for (const a of this.accounts.values()) a.client.wake(); }
+  async releaseIdleThreads() {
+    await Promise.all([...this.accounts.values()].map(a => a.client.releaseIdleThreads()));
+  }
+  suspend() { for (const a of this.accounts.values()) a.client.suspend(); }
+}

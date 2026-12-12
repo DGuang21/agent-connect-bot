@@ -1,5 +1,6 @@
 import { registerSidebar } from './sidebar.jsx';
-import { registerAgentSidebar, setNativeList, usesNativeList } from './agent-sidebar.jsx';
+import { registerAgentSidebar, setNativeList, setSidebarPrefs, useSidebarPrefs, usesNativeList } from './agent-sidebar.jsx';
+import { groupOptions } from './sidebar-sections.mjs';
 import { brandIcon } from './brand.mjs';
 import React, { useEffect, useState, useRef, useSyncExternalStore } from 'react';
 import {
@@ -56,14 +57,14 @@ function useRequest(endpoint, params, poll) {
   const life = useRef(),
     serial = useRef(0);
   const key = JSON.stringify(params);
-  async function load(input = {}) {
+  async function load(input = {}, background = false) {
     const signal = life.current?.signal,
       seq = ++serial.current;
-    setBusy(true);
+    if (!background) setBusy(true);
     try {
       const value = await rpc(endpoint, { ...params, ...input }, signal);
       if (!signal?.aborted && seq === serial.current) {
-        setData(value);
+        setData((previous) => background && JSON.stringify(previous) === JSON.stringify(value) ? previous : value);
         setError('');
       }
       return value;
@@ -80,11 +81,28 @@ function useRequest(endpoint, params, poll) {
     void load();
     return () => c.abort();
   }, [endpoint, key]);
+  const interval = data && !busy && !error && poll?.(data);
   useEffect(() => {
-    if (!poll?.(data) || busy || error) return;
-    const t = setTimeout(() => void load(), 2500);
-    return () => clearTimeout(t);
-  }, [data, busy, error]);
+    if (!interval) return;
+    let timer, disposed = false, running = false;
+    const schedule = () => {
+      clearTimeout(timer);
+      if (!disposed && !document.hidden && !running) timer = setTimeout(refresh, interval);
+    };
+    async function refresh() {
+      running = true;
+      await load({}, true);
+      running = false;
+      schedule();
+    }
+    schedule();
+    document.addEventListener('visibilitychange', schedule);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedule);
+    };
+  }, [interval, key, endpoint]);
   return { data, busy, error, load };
 }
 function Status({ error, busy, data }) {
@@ -257,7 +275,9 @@ function Quota() {
         </div>
       )}
       {missing.length > 0 &&
-        (reported.length ? (
+        (q.busy || !refreshed.current && missing.some((r) => !r.updatedAt) ? (
+          <p className="ac-muted ac-note" role="status">正在刷新额度…</p>
+        ) : reported.length ? (
           <Fold title="暂无额度数据" count={missing.length}>
             {unavailableRows}
           </Fold>
@@ -271,7 +291,7 @@ function Quota() {
 }
 function Usage() {
   const [period, setPeriod] = useState('全部');
-  const u = useRequest('usage', { period }, (v) => v?.refreshing);
+  const u = useRequest('usage', { period }, (v) => v.refreshing && 2500);
   const d = u.data;
   const periods = ['今天', '7 天', '30 天', '全部'];
   return (
@@ -316,6 +336,9 @@ function Usage() {
                 </div>
               ))}
             </dl>
+            {d.total > d.input + d.output && (
+              <p className="ac-caption ac-note">部分来源只提供总量，其中 {fmt(d.total - d.input - d.output)} Token 未区分输入和输出。</p>
+            )}
           </div>
           {d.agents.length > 0 ? (
             <Group title="按 Agent 统计">
@@ -354,17 +377,23 @@ const connectionTabs = [
   { value: 'local', label: '本机 Agent' },
 ];
 function Connections() {
-  const c = useRequest('connections', {}, () => true);
   const [tab, setTab] = useState('devices'),
     [adding, setAdding] = useState(false),
     [method, setMethod] = useState('pair');
+  const c = useRequest('connections', {}, (v) =>
+    v.login && !v.login.complete && !v.login.error ? 2500 : tab === 'devices' ? 15000 : 0,
+  );
+  const [accountId, setAccountId] = useState('');
+  const codexAccounts = c.data?.codexAccounts || [];
+  const account = codexAccounts.find((a) => a.id === accountId) || (!accountId && codexAccounts.length === 1 ? codexAccounts[0] : undefined);
+  const authorizing = c.data?.login && !c.data.login.complete && !c.data.login.error;
   const [code, setCode] = useState(''),
     [url, setURL] = useState('');
   const submit = async (e) => {
     e.preventDefault();
     const value = (method === 'pair' ? code : url).trim();
-    if (!value || c.busy) return;
-    if (await c.load({ action: method, code: value })) {
+    if (!value || c.busy || (method === 'pair' && !account?.authorized)) return;
+    if (await c.load({ action: method, code: value, accountId: method === 'pair' ? account.id : undefined })) {
       if (method === 'pair') setCode('');
       else setURL('');
       setAdding(false);
@@ -377,7 +406,7 @@ function Connections() {
     seen = new Set();
   const listed = devices.filter((d) => {
     if (d.local && local[d.provider] === false) return false;
-    const key = [d.provider, d.name, d.access, d.status].join('\n');
+    const key = d.id || [d.provider, d.name, d.access, d.status].join('\n');
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -398,7 +427,7 @@ function Connections() {
               : '离线';
       return (
         <Line
-          key={d.provider + '-' + d.name + '-' + i}
+          key={d.id || d.provider + '-' + d.name + '-' + i}
           icon={d.local ? IconAgentPresetOutlineRegular : IconGlobeOutlineRegular}
           image={brandIcon(d.provider)}
           title={d.name}
@@ -424,6 +453,19 @@ function Connections() {
         />
       </div>
       <Status {...c} />
+      {data?.login && !data.login.complete && (
+        <div className="ac-actions" role="status">
+          <span className="ac-muted">
+            {data.login.error || '请在授权页完成登录 ' + (data.login.code || '')}
+            {data.login.provider === 'codex' && !data.login.error && (
+              <span className="ac-auth-hint">使用其他账号时，可在无痕窗口打开 https://auth.openai.com/codex/device 并输入上方验证码。</span>
+            )}
+          </span>
+          <Button variant="ghost" size="sm" onClick={() => c.load({ action: 'cancelLogin' })}>
+            取消授权
+          </Button>
+        </div>
+      )}
       {data && tab === 'devices' && (
         <>
           <Group
@@ -454,36 +496,50 @@ function Connections() {
                     onChange={setMethod}
                   />
                 </div>
-                <div className="ac-form-line">
-                  <Input
-                    key={method}
-                    autoFocus
-                    aria-label={method === 'pair' ? 'Codex 配对码' : 'DSH 登录链接'}
-                    placeholder={method === 'pair' ? '输入 Codex 配对码' : '粘贴 DSH 登录链接'}
-                    type={method === 'pair' ? 'text' : 'password'}
-                    autoComplete="off"
-                    value={method === 'pair' ? code : url}
-                    onChange={(e) => (method === 'pair' ? setCode : setURL)(e.target.value)}
-                  />
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    disabled={c.busy || !(method === 'pair' ? code : url).trim()}
-                  >
-                    {method === 'pair' ? '配对设备' : '接入 DSH'}
-                  </Button>
-                </div>
                 {method === 'pair' && (
-                  <div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={c.busy}
-                      onClick={() => c.load({ action: 'verify' })}
-                    >
-                      验证控制端
+                  codexAccounts.length ? (
+                    <label className="ac-account-choice">
+                      Codex 账号
+                      <select
+                        value={account?.id || ''}
+                        disabled={c.busy}
+                        onChange={(e) => { setCode(''); setAccountId(e.target.value); }}
+                      >
+                        <option value="" disabled>选择要配对的账号</option>
+                        {codexAccounts.map((a) => (
+                          <option key={a.id} value={a.id}>{[a.label, a.email].filter(Boolean).join(' · ')}</option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <div className="ac-controls">
+                      <span className="ac-muted">请先添加 Codex 账号。</span>
+                      <Button type="button" {...btn} onClick={() => setTab('accounts')}>前往账号</Button>
+                    </div>
+                  )
+                )}
+                {method === 'pair' && account && !account.authorized && (
+                  <div className="ac-controls">
+                    <span className="ac-muted">首次配对前，请用此账号验证控制端。</span>
+                    <Button type="button" {...btn} disabled={c.busy || authorizing}
+                      onClick={() => c.load({ action: 'verify', accountId: account.id })}>验证控制端</Button>
+                  </div>
+                )}
+                {(method !== 'pair' || account?.authorized) && (
+                  <div className="ac-form-line">
+                    <Input
+                      key={method}
+                      autoFocus
+                      aria-label={method === 'pair' ? 'Codex 配对码' : 'DSH 登录链接'}
+                      placeholder={method === 'pair' ? '输入这台设备的配对码或链接' : '粘贴 DSH 登录链接'}
+                      type={method === 'pair' ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={method === 'pair' ? code : url}
+                      onChange={(e) => (method === 'pair' ? setCode : setURL)(e.target.value)}
+                    />
+                    <Button type="submit" variant="primary" size="sm"
+                      disabled={c.busy || !(method === 'pair' ? code : url).trim()}>
+                      {method === 'pair' ? '配对设备' : '接入 DSH'}
                     </Button>
                   </div>
                 )}
@@ -511,15 +567,52 @@ function Connections() {
       )}
       {data && tab === 'accounts' && (
         <>
-          <Group title="Agent 账号" list>
-            {['kimi', 'codex', 'qoder-web'].map((id) => {
+          <Group
+            title="Codex 账号"
+            action={
+              <Button variant="ghost" size="sm" icon={<IconPlusOutlineRegular size={14} />}
+                disabled={c.busy || authorizing} onClick={() => c.load({ action: 'login', provider: 'codex' })}>
+                添加账号
+              </Button>
+            }
+            list
+          >
+            {codexAccounts.map((a) => (
+              <Line key={a.id} image={brandIcon('codex')} title={a.email || 'Codex · ' + a.label}
+                detail={[a.email && a.label, a.error || (a.authorized ? '控制端已验证' : '待验证控制端')].filter(Boolean).join(' · ')}>
+                <Button variant="ghost" size="sm" disabled={c.busy || authorizing}
+                  onClick={() => c.load({ action: 'login', provider: 'codex', accountId: a.id })}>
+                  重新授权
+                </Button>
+                {a.authorized ? (
+                  <Button {...btn} disabled={c.busy || authorizing} onClick={() => {
+                    setAccountId(a.id);
+                    setCode('');
+                    setMethod('pair');
+                    setAdding(true);
+                    setTab('devices');
+                  }}>配对设备</Button>
+                ) : (
+                  <Button {...btn} disabled={c.busy || authorizing}
+                    onClick={() => c.load({ action: 'verify', accountId: a.id })}>验证控制端</Button>
+                )}
+              </Line>
+            ))}
+            <Line title="使用本机账号" detail="导入这台 Mac 上已登录的 Codex 账号，保留其他账号。">
+              <Button {...btn} disabled={c.busy || authorizing} onClick={() => c.load({ action: 'desktopLogin' })}>
+                导入
+              </Button>
+            </Line>
+          </Group>
+          <Group title="其他 Agent" list>
+            {['kimi', 'qoder-web'].map((id) => {
               const connected = data.accounts.find((a) => a.id === id)?.connected;
               return (
                 <Line key={id} image={brandIcon(id)} title={names[id]}>
                   <Indicator tone={connected ? 'on' : ''}>{connected ? '已连接' : '待登录'}</Indicator>
                   <Button
                     {...btn}
-                    disabled={c.busy}
+                    disabled={c.busy || authorizing}
                     onClick={() => c.load({ action: 'login', provider: id })}
                   >
                     {connected ? '重新授权' : '授权登录'}
@@ -528,24 +621,7 @@ function Connections() {
               );
             })}
           </Group>
-          <div className="ac-card ac-list">
-            <Line title="本机 Codex 账号" detail="使用这台 Mac 上已登录的 Codex 账号。">
-              <Button {...btn} disabled={c.busy} onClick={() => c.load({ action: 'desktopLogin' })}>
-                使用本机账号
-              </Button>
-            </Line>
-          </div>
         </>
-      )}
-      {data?.login && !data.login.complete && (
-        <div className="ac-actions" role="status">
-          <span className="ac-muted">
-            {data.login.error || '请在授权页完成登录 ' + (data.login.code || '')}
-          </span>
-          <Button variant="ghost" size="sm" onClick={() => c.load({ action: 'cancelLogin' })}>
-            取消授权
-          </Button>
-        </div>
       )}
       {data && tab === 'local' && (
         <Group title="本机 Agent" list>
@@ -618,7 +694,7 @@ function GroupEditor({ store, edit, target, onClose }) {
       }
     >
       {del ? (
-        <p>移除「{g?.name}」后，会话将回到设备分组。</p>
+        <p>移除「{g?.name}」后，其中的会话会保留，并按当前方式重新分组。</p>
       ) : (
         <label>
           分组名称　
@@ -638,6 +714,7 @@ function GroupEditor({ store, edit, target, onClose }) {
   );
 }
 function Groups({ store, edit, open, dialog = false }) {
+  const prefs = useSidebarPrefs(), native = usesNativeList();
   const state = useGroups(store),
     [error, setError] = useState(''),
     [menuId, setMenuId] = useState();
@@ -653,29 +730,47 @@ function Groups({ store, edit, open, dialog = false }) {
     <section className="ac-panel">
       {!dialog && <PageHead title="对话分组" />}
       <Group title="侧栏" list>
-        <Line title="Agent Connect 会话列表" detail="按 Agent 分区、筛选和实时排序；关闭后使用 DSH 原生列表。切换后窗口会重新载入。">
+        <Line title="Agent Connect 会话列表" detail="关闭后使用 DSH 原生列表。切换列表会重新载入窗口。">
           <Switch
-            checked={!usesNativeList()}
+            checked={!native}
             label="Agent Connect 会话列表"
             onChange={() => setNativeList(!usesNativeList())}
           />
         </Line>
       </Group>
-      <Group title="列表显示">
-        <div className="ac-controls">
-          <SegmentedControl
-            id={dialog ? 'ac-dialog-list-mode' : 'ac-list-mode'}
-            label="列表显示"
-            value={state?.mode ?? 'groups'}
-            options={modes}
-            onChange={(mode) => act({ action: 'mode', mode })}
-          />
-        </div>
-      </Group>
+      {!native && (
+        <Group title="分组方式">
+          <div className="ac-controls">
+            <SegmentedControl
+              id={dialog ? 'ac-dialog-group-by' : 'ac-group-by'}
+              label="分组方式"
+              value={prefs.groupBy}
+              options={groupOptions}
+              onChange={(groupBy) => setSidebarPrefs({ groupBy })}
+            />
+          </div>
+        </Group>
+      )}
+      {(native || prefs.groupBy === 'project') && (
+        <Group title="工作区分组">
+          <div className="ac-controls">
+            <SegmentedControl
+              id={dialog ? 'ac-dialog-list-mode' : 'ac-list-mode'}
+              label="工作区分组"
+              value={state?.mode ?? 'groups'}
+              options={modes}
+              onChange={(mode) => act({ action: 'mode', mode })}
+            />
+          </div>
+        </Group>
+      )}
       {error && (
         <p className="ac-alert" role="alert">
           {error}
         </p>
+      )}
+      {((!native && prefs.groupBy !== 'project') || (state && state.mode !== 'groups')) && (
+        <p className="ac-muted ac-note">新建分组或移入会话后，侧栏会优先显示自定义分组。</p>
       )}
       <Group
         title="自定义分组"
@@ -753,6 +848,10 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
     if (n === generation) state.set(next);
   }
   function grouped() {
+    if (!usesNativeList()) {
+      setSidebarPrefs({ groupBy: 'project' });
+      return;
+    }
     const view = ctx.slots.entriesOfSlot('sidebar.workspaces').find((e) => e.store)?.store;
     view?.create?.().actions.setGroupBy('workspace');
   }
@@ -760,7 +859,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
     const n = ++generation;
     const next = await rpc('groups', input);
     if (n === generation) state.set(next);
-    grouped();
+    if (input.action === 'mode' || input.action === 'create' || (input.action === 'assign' && input.id)) grouped();
   }
   void refresh().catch(() => {});
   ctx.on('connection/reset', () => void refresh().catch(() => {}));

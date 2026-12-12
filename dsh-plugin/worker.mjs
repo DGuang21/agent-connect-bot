@@ -51,7 +51,7 @@ export class Worker {
         clearTimeout(timer);
         reject(error);
       };
-      const timer = setTimeout(() => fail(new Error('操作超时，请先检查当前状态')), 105000);
+      const timer = setTimeout(() => fail(new Error('操作超时，请先检查当前状态')), method === 'verify' ? 705000 : 105000);
       this.pending.set(id, { resolve, reject, timer });
       this.child.stdin.write(JSON.stringify({ id, method, params }) + '\n', (error) => {
         if (error) fail(error);

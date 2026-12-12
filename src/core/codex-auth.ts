@@ -1,12 +1,17 @@
 import { decode64 } from './codex-stream';
 export const tokenClaims = (token: string) => JSON.parse(decode64(token.split('.')[1]));
 export const tokenIdentity = (token: string) => tokenClaims(token)['https://api.openai.com/auth'] || {};
-export function sameCodexAccount(previousToken: string, nextToken: string) {
+export function codexAccountKey(token: string) {
   try {
-    const a = tokenIdentity(previousToken), b = tokenIdentity(nextToken);
-    const account = (v: any) => v.chatgpt_account_id || v.account_id, user = (v: any) => v.chatgpt_account_user_id || v.account_user_id || v.user_id;
-    return !!account(a) && account(a) === account(b) && !!user(a) && user(a) === user(b);
-  } catch { return false; }
+    const identity = tokenIdentity(token);
+    const account = identity.chatgpt_account_id || identity.account_id;
+    const user = identity.chatgpt_account_user_id || identity.account_user_id || identity.user_id;
+    if (typeof account === 'string' && account && typeof user === 'string' && user) return JSON.stringify([account, user]);
+  } catch { /* A malformed token must never match another login. */ }
+}
+export function sameCodexAccount(previousToken: string, nextToken: string) {
+  const key = codexAccountKey(previousToken);
+  return !!key && key === codexAccountKey(nextToken);
 }
 export function enrollmentAccountMatches(accountUserId: string, identity: Record<string, unknown>) {
   const accountId = identity.chatgpt_account_id || identity.account_id;

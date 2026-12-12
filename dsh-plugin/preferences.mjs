@@ -41,12 +41,14 @@ export function registerPreferences(ctx, source) {
             } else {
               await source.start();
               if (route === 'connections') {
-                const { action, provider, code } = input;
+                const { action, provider, code, accountId } = input;
+                if (accountId !== undefined && (typeof accountId !== 'string' || !accountId || accountId.length > 64))
+                  throw Error('无效的 Codex 账号');
                 if (action === 'login' && ['kimi', 'codex', 'qoder-web'].includes(provider)) {
                   source.login = null;
-                  await source.call('login', { provider });
+                  await source.call('login', { provider, accountId });
                 } else if (action === 'pair' && typeof code === 'string' && code.trim() && code.length < 4096)
-                  await source.call('pair', { code: code.trim() });
+                  await source.call('pair', { code: code.trim(), accountId });
                 else if (action === 'remote' && typeof code === 'string' && code.trim() && code.length < 8192)
                   await source.call('dshRemoteSave', { url: code.trim() });
                 else if (
@@ -56,13 +58,15 @@ export function registerPreferences(ctx, source) {
                 )
                   await source.call('localAgent', { id: provider, enabled: input.enabled });
                 else if (['verify', 'desktopLogin', 'refresh', 'cancelLogin'].includes(action)) {
-                  await source.call(action);
+                  await source.call(action, action === 'verify' ? { accountId } : {});
                   if (action === 'cancelLogin') source.login = null;
                 } else if (action) throw Error('连接参数无效');
                 const { accounts, devices } = source.index;
                 value = {
                   accounts,
-                  devices: devices.map(({ name, status, access, provider, remoteId }) => ({
+                  codexAccounts: await source.call('codexAccounts'),
+                  devices: devices.map(({ id, name, status, access, provider, remoteId }) => ({
+                    id,
                     name,
                     status,
                     access,

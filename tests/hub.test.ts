@@ -170,3 +170,28 @@ test('A Codex thread listed by both the relay host and the local app-server appe
   assert.ok(hub.snapshot().sessions.some(r => r.provider === 'codex' && r.remoteId === 'thread-1'));
 });
 
+
+test('DSH skips disabled local history on startup, toggles and refresh, but still lists enabled offline agents', async () => {
+  let enabled = true, scans = 0;
+  const claude = adapter({
+    restore: async () => false, listsOffline: true,
+    devices: async () => ({ devices: [{ device_id: 'localhost', alias: 'Claude Code', status: 'offline' }] }),
+    sessions: async () => { scans++; return { items: [session('local', '2026-12-01T12:00:00Z')], has_more: false }; },
+  });
+  const hub = new AgentHub({ claude, codex: adapter() }, () => {}, id => id !== 'claude' || enabled);
+  await hub.restore(); await hub.refresh();
+  const cached = hub.snapshot();
+  assert.equal(cached.sessions.length, 2);
+  enabled = false;
+  hub.forget('claude');
+  hub.seed(cached);
+  await hub.restore(); await hub.refresh(true);
+  assert.deepEqual(hub.snapshot().devices.map(d => d.provider), ['codex']);
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.provider), ['codex']);
+  assert.equal(scans, 1);
+  enabled = true;
+  await hub.restore(['claude']); await hub.refresh();
+  assert.equal(scans, 2);
+  assert.equal(hub.snapshot().devices.find(d => d.provider === 'claude')?.status, 'offline');
+  assert.equal(hub.snapshot().sessions.find(s => s.provider === 'claude')?.remoteId, 'local');
+});

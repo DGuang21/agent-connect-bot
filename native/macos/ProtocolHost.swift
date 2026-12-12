@@ -9,7 +9,8 @@ func jsonObject(_ text: String) throws -> Any { try JSONSerialization.jsonObject
 
 enum AccountStore {
     static func query(_ provider: String) throws -> [String: Any] {
-        guard ["kimi", "codex", "ai-access", "ai-models", "relay", "dsh-remote", "qoder-web"].contains(provider) else { throw appError("未知 Agent") }
+        let codexProfile = provider.hasPrefix("codex-dsh-") && UUID(uuidString: String(provider.dropFirst("codex-dsh-".count))) != nil
+        guard codexProfile || ["kimi", "codex", "codex-dsh-index", "ai-access", "ai-models", "relay", "dsh-remote", "qoder-web"].contains(provider) else { throw appError("未知 Agent") }
         return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.daguang.agentconnect.accounts", kSecAttrAccount as String: provider, kSecUseDataProtectionKeychain as String: true]
     }
     static func load(_ provider: String) throws -> Any {
@@ -74,7 +75,7 @@ enum AccountStore {
         let input = try jsonText(params)
         return try await withCheckedThrowingContinuation { continuation in
             let id = UUID().uuidString; continuations[id] = continuation
-            callTimers[id] = Timer.scheduledTimer(withTimeInterval: 100, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.callTimers.removeValue(forKey: id); self?.continuations.removeValue(forKey: id)?.resume(throwing: appError("操作等待超时。远端可能仍在处理，请先查看状态；不会自动重复提交。")) } }
+            callTimers[id] = Timer.scheduledTimer(withTimeInterval: method == "verify" ? 700 : 100, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.callTimers.removeValue(forKey: id); self?.continuations.removeValue(forKey: id)?.resume(throwing: appError("操作等待超时。远端可能仍在处理，请先查看状态；不会自动重复提交。")) } }
             engine.dispatch(id, method, input)
         }
     }
