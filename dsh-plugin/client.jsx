@@ -16,6 +16,8 @@ export const inject = [
   'slots',
   'remote',
   'remote.session',
+  'remote.fileReferences',
+  'remote.workspaceFiles',
   'modelDirectories',
   'fileUpload',
   'commandUi',
@@ -71,7 +73,14 @@ function approvalDescription(r) {
       ? r.tool_input_display
       : JSON.stringify(r.tool_input_display, null, 2);
   const task = r.dispatch_task;
-  return [task && [task.device_name || task.device_id, task.cwd, task.prompt].join('\n'), r.action, input, ...(r.permissions_text || []), r.remember_detail, r.link]
+  return [
+    task && [task.device_name || task.device_id, task.cwd, task.prompt].join('\n'),
+    r.action,
+    input,
+    ...(r.permissions_text || []),
+    r.remember_detail,
+    r.link,
+  ]
     .filter(Boolean)
     .join('\n');
 }
@@ -270,6 +279,14 @@ export function apply(ctx) {
     const binding = owned(id) && ctx.sessions.binding(id);
     return binding ? attach(binding).directory : original(id);
   });
+  extend(
+    ctx,
+    ctx.commandUi.directory,
+    'warm',
+    (original) =>
+      (id, ...args) =>
+        owned(id) ? undefined : original(id, ...args),
+  );
   // Imported agents have no DSH command receiver. Keep the native client actions
   // (including File and Model) without querying a nonexistent local Agent.
   extend(
@@ -280,6 +297,37 @@ export function apply(ctx) {
       (id, ...rest) =>
         owned(id) ? Promise.resolve([]) : original(id, ...rest),
   );
+  // The host feedback store has no entries for imported provider messages.
+  // Avoid a failing host request per conversation, keeping native ratings intact.
+  ctx.inject(['remote.messageFeedback'], (c) => {
+    extend(
+      c,
+      c.remote.messageFeedback,
+      'list',
+      (original) =>
+        (req, ...args) =>
+          owned(req.sessionId)
+            ? Promise.resolve({ ok: true, value: { ok: true, value: { items: [] } } })
+            : original(req, ...args),
+    );
+  });
+  // An imported session is not a DSH Agent. Resolve @ completions through
+  // the same scoped, read-only listing as the file pane, never on the host cwd.
+  extend(ctx, ctx.remote.fileReferences, 'list', (original) => async (id, query, signal) => {
+    if (!owned(id)) return original(id, query, signal);
+    const pivot = query.lastIndexOf('/') + 1;
+    const parent = query.slice(0, pivot),
+      match = query.slice(pivot).toLowerCase();
+    const result = await ctx.remote.workspaceFiles.list(id, parent, signal);
+    if (!result.ok) return result;
+    return {
+      ok: true,
+      value: result.value.entries
+        .filter((e) => e.type !== 'other' && e.name.toLowerCase().includes(match))
+        .slice(0, 80)
+        .map((e) => ({ path: parent + e.name, kind: e.type })),
+    };
+  });
   // Retain the native upload worker, progress, cancellation, receipt parsing and file picker.
   const fileUpload = ctx.fileUpload;
   const forward = (original) => (request) => {

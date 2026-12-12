@@ -48,8 +48,8 @@
 | `GET /api/v1/sessions/{id}/file-history/changes` / `content` | 每轮文件变更与快照 | 未支持 | — | 需要 `turn_number`，UI 已有基于工具调用的“本轮”diff |
 | `POST /api/v1/sessions/{id}/fs:git_status` | 工作区 git 状态 | **本次新增** | `workspaceDiff()` 约 382 行 | |
 | `POST /api/v1/sessions/{id}/fs:diff` | 单文件 git diff | **本次新增** | `workspaceDiff()` | 最多 60 个文件、4 并发 |
-| `POST /api/v1/sessions/{id}/fs:list/read/stat/search/grep/...` | 会话内文件操作 | 未支持 | — | 文件预览用 `fs:content` |
-| `GET /api/v1/sessions/{id}/fs/{path}:download` | 下载会话文件 | 未支持 | — | |
+| `POST /api/v1/sessions/{id}/fs:list/read/stat/search/grep/...` | 会话内文件操作 | 未支持 | — | 文件预览使用会话下载接口 |
+| `GET /api/v1/sessions/{id}/fs/{path}:download` | 下载会话文件 | 支持 | `readFile()` | 相对路径逐段编码，禁止外部符号链接 |
 | `GET /api/v1/sessions/{id}/skills` | Skill 列表 | 支持 | `capabilities()` | |
 | `POST /api/v1/sessions/{id}/skills/{name}` | 直接激活 Skill（斜杠命令） | 未用 | — | 我们通过 prompts 的 `skills` 字段实现 |
 | `GET /api/v1/workspaces/{id}/skills` | 工作区 Skill | 未支持 | — | |
@@ -69,7 +69,8 @@
 | `GET /api/v1/workspaces` / `POST` | 工作区 | 支持（创建） | `createWorkspace()` | 先 `fs:mkdir` 再登记 |
 | `PATCH/DELETE /workspaces/{id}`、`trust`、`primary` | 工作区管理 | 未支持 | — | |
 | `GET /api/v1/fs:browse` / `fs:home` / `fs:suggest` | 浏览主机目录 | 未支持 | — | 新建会话时手填路径 |
-| `GET /api/v1/fs:content` | 读主机文件 | 支持 | `readFile()` | 工件预览 |
+| `POST /api/v1/workspace/fs:list` | 文件树 | 支持 | `directory()` | 按工作区和相对路径列出直接子项 |
+| `GET /api/v1/fs:content` | 读主机文件 | 未使用 | — | 预览使用限定会话的下载接口 |
 | `PUT /api/v1/fs:content` | 写主机文件 | 未支持 | — | 有意不做 |
 | `POST /api/v1/fs:mkdir` | 建目录 | 支持 | `createWorkspace()` | |
 | `POST /api/v1/files` 等 | 上传附件 | 未支持 | — | 图片用 base64 内联，文本附件拼进正文 |

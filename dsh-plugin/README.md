@@ -9,10 +9,10 @@
 3. 按 DSH 的提示重启。在「设置 → Agent 连接 → 账号」里登录。使用远程 Codex 时，在这台 Mac 上完成控制端验证，再分别配对目标主机。
 
 ```text
-https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.38/dsh-agent-connect-0.4.38.tgz
+https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz
 ```
 
-也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.38/dsh-agent-connect-0.4.38.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.38)。
+也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.39)。
 
 **首次升级和换机**　通用版使用独立的 macOS 登录钥匙串和缓存目录。从 0.4.36 及以前的开发签名版升级，需要重新登录、验证和配对一次。原来的钥匙串、历史和配对记录保持原样。插件沿用原来的本机 Agent 设置。以后更新时，macOS 可能提示确认钥匙串访问。
 
@@ -25,7 +25,9 @@ https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.38/dsh-agen
 - 侧栏的会话区由插件替换（`agent-sidebar.jsx`），外观和行高沿用 DSH 原生列表。默认按 Agent 分区：DSH、本机其他 Agent、各远程设备的 Agent 依次排列，位置固定；分区内按最后更新时间排序，折叠后显示数量和汇总状态，分区上的「+」用该 Agent 和它最近的项目新建对话。顶部「全部对话」可只看某个 Agent，筛选菜单可按进行中、等待处理、有新回复过滤，或改为按时间、按工作区分组。工作区列表支持自定义分组优先、按项目和按设备三种方式。已启用但离线的 Agent 保留历史列表并隐藏新建入口。手动关闭本机 Agent 会停止加载其历史并隐藏列表，重新开启后恢复显示。设置「对话分组」页的开关、筛选菜单、会话或工作区右键菜单里都能在两种列表间切换，切换后窗口重新载入；原生列表下自定义分组、项目合并和 Agent 图标照旧生效，设备显示在悬停卡片里。正在运行或刚有新消息的会话按实际活动时间排序，不等 Agent 在轮次结束时更新索引。
 - 新会话打开 DSH 默认新对话页。左侧的 Agent 选择器列出当前 DSH 和在线 Agent，选中 Agent 时自动带上它最近的项目；旁边的项目选择器只列这个 Agent 的项目，可搜索或粘贴路径。从侧栏的项目分组新建，会自动选中最近在该项目工作的 Agent。选定远程 Agent 后，DSH 自己的工作区、预设、分支、模型和访问模式暂时隐藏；首条消息通过原有 create_task 调度，写入任务记录并打开目标对话。
 - 首页会记住上次成功发送的 Agent 和项目，能在「最近」跨设备打开对话。所选主机提供模型列表时，发送前可以选择模型、推理强度和权限。支持调度的本机主 Agent 可按新对话启用 MCP。
-- 标题栏「调度」打开 DSH 的右侧标签页。任务调度可以选择设备、项目并查看回传结果。导入的对话还可搜索与引用消息、侧聊、接手、查看技能和 MCP、管理对话。分叉来源只读，不会改变原对话归档状态。
+- 在导入对话的输入框键入 `/ac-` 可以选择历史、侧聊、任务、技能、计划、目标、回滚、审查和 MCP。原生的模型及附件命令继续可用。「记录与引用」支持筛选「我的提问」、定位原文、再次编辑和带到侧聊。编辑与引用不会自动发送。
+- 选择对话内的项目文件链接，或在「调度 → 对话工具」输入路径，使用 DSH 原生文件页打开 Markdown、图片、HTML、SVG 和 PDF。远程 Codex 与 Kimi Code 的文件从对应的已配对设备读取，限制在项目内和 8 MB 以内。远程文件按打开时的版本显示，外部修改后重新打开。Kimi 主机需支持会话文件下载。远程项目不会在本机打开同名路径。已启用的本机 Codex 和 Claude Code 也可以在项目目录中使用 DSH 交互终端。
+- 标题栏「调度」打开 DSH 的右侧标签页。任务调度可以选择设备、项目，在面板内查看任务对话、引用结果，或打开完整会话继续。导入的对话还可搜索与引用消息、侧聊、接手、查看技能和 MCP、管理对话。分叉来源只读，不会改变原对话归档状态。
 - Codex 和 Kimi Code 的问题直接显示在输入区。单选、多选、补充回答和跳过根据实际问题决定。Codex 的异步问题通过提问 ID 关联回答，已结束的历史问题只显示记录。
 - 「子 Agent 与后台任务」显示已载入的子 Agent、任务状态和结果。Codex 支持在主机提供接口时列出后台终端、逐项停止，Kimi Code 可以查看输出、转入后台或停止任务。停止前需要再次点击确认。
 - 临时无法获取设备或验证配对时，本次运行已经核验的 Codex 会话会保留在离线列表中。恢复网络后重新核验，再继续发送。主动取消配对、撤销授权、归档和删除仍会移除相应条目。长连接只预热设备和模型目录。
@@ -46,7 +48,7 @@ https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.38/dsh-agen
 也可先打开一次 DSH 初始化桌面配置，完全退出后运行以下命令，再重新打开 DSH。
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.38.tgz"
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.39.tgz"
 ```
 
 开发者从源码打包需要 Xcode、Node.js 和 Ruby 的 `xcodeproj`。在仓库根目录运行 `npm ci` 和 `npm run package:dsh`。构建脚本验证最终压缩包的双架构、执行权限、签名和资源完整性，并拒绝带开发配置描述文件或额外授权的包。使用 `npm test` 测试账号和设备密钥的跨进程恢复，测试仅使用随机生成的临时钥匙串条目。

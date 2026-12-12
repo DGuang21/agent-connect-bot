@@ -163,6 +163,8 @@
 .ac-fold > summary::-webkit-details-marker {
   display: none;
 }
+.ac-side-link.ac-seat { white-space: nowrap; flex: none; font-size: 12px; }
+[data-slot='conversation.chat.assistant-actions']:has(.ac-side-link) > button[aria-pressed] { display: none; }
 .ac-fold > summary:focus-visible,
 .ac-seat:focus-visible {
   outline: 2px solid var(--dsw-alias-border-selected);

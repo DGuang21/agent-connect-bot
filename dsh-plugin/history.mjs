@@ -503,11 +503,13 @@ export class History {
     );
     let start = Math.max(0, end),
       count = 0;
-    const max = Math.max(1, Math.min(request.maxMessages ?? 35, 250));
+    // DSH may request hundreds of prompts at once. Bound each render batch
+    // while retaining whole turns and the exact cursor for the previous page.
+    const max = Math.max(1, Math.min(request.maxMessages ?? 24, 24));
     while (start > 0) {
       const event = this.records[--start];
       if (event.type === 'user/message') count++;
-      if (count >= max && event.type === 'turn/start') break;
+      if ((count >= max || end - start >= 160) && event.type === 'turn/start') break;
     }
     return {
       records: this.records.slice(start, Math.max(start, end)).map((_, i) => this.record(start + i)),

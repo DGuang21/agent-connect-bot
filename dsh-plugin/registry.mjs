@@ -1,8 +1,14 @@
 // The native gateway starts before the controllers. Its schema view must only
 // depend on the native registry, so desktop startup never waits for a session.
-const lookup = 'agentConnectForgeSession';
+// Only rewrite these namespace/lookup pairs. Other Agent and Session consumers
+// must continue resolving through DSH's own identities.
+const routes = [
+  ['forgePanel', 'session', 'agentConnectForgeSession', 'agentConnectForgePanel'],
+  ['workspaceFiles', 'workspaceFileScope', 'agentConnectFileScope', 'agentConnectFiles'],
+  ['terminal', 'agent', 'agentConnectTerminalOwner', 'terminalController'],
+];
 
-export function forgeRegistry(original) {
+export function forgeRegistry(original, terminalOwner) {
   const local = original.local;
   const lookups = original.lookups;
   return {
@@ -10,24 +16,33 @@ export function forgeRegistry(original) {
       ...local,
       get(key) {
         const d = local.get(key);
-        if (d?.namespace !== 'forgePanel' || !d.parameters.some((p) => p.lookup === 'session')) return d;
+        if (key === 'skills/list' && d?.service === 'sessionSkillCatalog')
+          return { ...d, service: 'agentConnectSkills' };
+        const route = routes.find(([namespace]) => namespace === d?.namespace);
+        if (!route || !d.parameters.some((p) => p.lookup === route[1])) return d;
+        const [, originalLookup, lookup, service] = route;
         return {
           ...d,
-          service: 'agentConnectForgePanel',
-          parameters: d.parameters.map((p) => (p.lookup === 'session' ? { ...p, lookup } : p)),
+          service,
+          parameters: d.parameters.map((p) => (p.lookup === originalLookup ? { ...p, lookup } : p)),
         };
       },
     },
     lookups: {
       ...lookups,
       get(key) {
-        if (key !== lookup) return lookups.get(key);
-        const session = lookups.get('session');
+        const route = routes.find((r) => r[2] === key);
+        if (!route) return lookups.get(key);
+        const session = lookups.get(route[1]);
         if (!session) return undefined;
         return {
           ...session,
-          resolve: (id) =>
-            typeof id === 'string' && id.startsWith('agent-connect-') ? id : session.resolve(id),
+          resolve: (id, ...args) =>
+            typeof id === 'string' && id.startsWith('agent-connect-')
+              ? route[0] === 'terminal'
+                ? terminalOwner?.(id)
+                : id
+              : session.resolve(id, ...args),
         };
       },
     },
@@ -44,7 +59,10 @@ export function apply(ctx, config) {
     });
   } else {
     ctx.inject(['typert'], (c) => {
-      c.provide('agentConnectForgeTypes', forgeRegistry(c.typert));
+      c.provide(
+        'agentConnectForgeTypes',
+        forgeRegistry(c.typert, (id) => c.get('agentConnect')?.terminalOwner(id)),
+      );
     });
   }
 }

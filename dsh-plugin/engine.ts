@@ -124,6 +124,11 @@ async function studio(p: any): Promise<any> {
   const row = hub.session(key),
     device = hub.device(row.deviceId);
   if (device.access !== 'ready') throw Error('设备未配对');
+  if (action === 'directory') {
+    const client = clients[row.provider] as any;
+    if (device.status !== 'online' || !client.directory) throw Error('设备离线或未提供文件目录');
+    return client.directory(device.remoteId, row.cwd, p.path);
+  }
   if (['activity', 'job', 'child'].includes(action)) {
     const e = await pool.ready(open(key)),
       client = clients[row.provider] as any;
@@ -268,6 +273,11 @@ async function dispatch(method: string, params: any) {
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
+    if (method === 'send' && params.options && !params.options.skillName) {
+      const name = /^\/([\w.:-]+)(?:\s|$)/.exec(params.text || '')?.[1];
+      if (name && (await pool.ready(entry)).capabilities.skills.some((s) => s.name === name))
+        params.options.skillName = name;
+    }
     if (method === 'send' && params.options?.skillName) {
       const skill = (await pool.ready(entry)).capabilities.skills.find(
         (s) => s.name === params.options.skillName,
@@ -276,11 +286,7 @@ async function dispatch(method: string, params: any) {
       params.options.skill = skill;
     }
     if (method === 'send' && params.options?.model)
-      validateModel(
-        (await pool.ready(entry)).capabilities.models,
-        params.options.model,
-        params.options.effort,
-      );
+      validateModel((await pool.ready(entry)).capabilities.models, params.options.model, params.options.effort);
     if (method === 'answer') {
       const pending = features(params.key).approvals.find((a) => a?.id === params.interaction);
       if (!pending || approvalIdentity(pending.request) !== params.expected)
@@ -293,11 +299,7 @@ async function dispatch(method: string, params: any) {
       if (answering.has(token)) throw Error('这条审批正在提交');
       answering.add(token);
       try {
-        if (
-          pending.id.startsWith('async:') &&
-          pending.request.asyncTurn &&
-          row.provider.startsWith('codex')
-        ) {
+        if (pending.id.startsWith('async:') && pending.request.asyncTurn && row.provider.startsWith('codex')) {
           await command('steer', {
             key: params.key,
             text: asyncReply(pending.request, body),

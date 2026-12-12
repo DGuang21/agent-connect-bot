@@ -191,6 +191,7 @@ export class CodexAccounts {
   abort = this.route(c => c.abort);
   answer = this.route(c => c.answer);
   readFile = this.route(c => c.readFile);
+  directory = this.route(c => c.directory);
   workspaceDiff = this.route(c => c.workspaceDiff);
   mcpStatus = this.route(c => c.mcpStatus);
   quota = this.route(c => c.quota);

@@ -63,7 +63,75 @@ function Confirm({ label, onConfirm, warning }) {
     </button>
   );
 }
-function Transcript({ sid, run, quote, child, side, provider }) {
+// The Session is the identity for both the native input and the side pane.
+// Keep no global selection or clipboard listener.
+const sideDrafts = new Map();
+const paneEvents = new EventTarget();
+const paneIntents = new Map();
+function openPane(ctx, sid, kind, payload = {}) {
+  const key = sid + '/' + kind;
+  if (payload.quote) {
+    sideDrafts.delete(sid);
+    sideDrafts.set(sid, payload.quote);
+    if (sideDrafts.size > 16) sideDrafts.delete(sideDrafts.keys().next().value);
+  }
+  paneIntents.set(key, payload);
+  if (paneIntents.size > 24) paneIntents.delete(paneIntents.keys().next().value);
+  ctx.sidebarRight.openTab(kind);
+  paneEvents.dispatchEvent(new CustomEvent(key, { detail: payload }));
+}
+function usePane(sid, kind, apply) {
+  useEffect(() => {
+    const key = sid + '/' + kind;
+    const handle = () => {
+      const intent = paneIntents.get(key);
+      if (intent) {
+        paneIntents.delete(key);
+        apply(intent);
+      }
+    };
+    paneEvents.addEventListener(key, handle);
+    handle();
+    return () => paneEvents.removeEventListener(key, handle);
+  }, [sid, kind, apply]);
+}
+const nextPaint = () => new Promise((resolve) => requestAnimationFrame(resolve));
+async function locateMessage(ctx, sid, item) {
+  const session = ctx.sessions.binding(sid)?.session;
+  if (!session || !item.number) throw Error('记录尚未载入，请先刷新');
+  const find = () => {
+    const selector = '[data-chat-turn="' + Number(item.number) + '"]';
+    const key = item.messageId && CSS.escape(item.messageId);
+    return (
+      (key && document.querySelector(selector + '[data-chat-node-key*="' + key + '"]')) ||
+      document.querySelector(
+        selector + '[data-chat-flow-kind*="' + (item.type === 'user_message' ? 'user' : 'assistant') + '"]',
+      ) ||
+      document.querySelector(selector)
+    );
+  };
+  let el = find();
+  if (!el && item.seq != null && session.loadThrough) {
+    await session.loadThrough(item.seq);
+    await nextPaint();
+    await nextPaint();
+    el = find();
+  }
+  if (!el) throw Error('暂时未找到这一轮，请先在主对话中加载更早记录');
+  el.scrollIntoView({ block: 'center', behavior: 'instant' });
+  el.animate([{ backgroundColor: 'rgba(82,132,245,.19)' }, { backgroundColor: 'transparent' }], {
+    duration: 1350,
+  });
+}
+
+function Transcript({ sid, run, quote, child, side, provider, ctx, mine = false, task = false }) {
+  const [onlyMe, setOnlyMe] = useState(mine),
+    [notice, setNotice] = useState('');
+  const main = !child && !side;
+  usePane(sid, 'ac-history', (payload) => {
+    setOnlyMe(!!payload.mine);
+    setParent(false);
+  });
   const [parent, setParent] = useState(false),
     [filter, setFilter] = useState(''),
     [limit, setLimit] = useState(24);
@@ -75,7 +143,9 @@ function Transcript({ sid, run, quote, child, side, provider }) {
   );
   const items = [...prior, ...(query.data?.items || [])];
   const hits = items.filter(
-    (i) => !filter || (i.text + ' ' + (i.output || '')).toLowerCase().includes(filter.toLowerCase()),
+    (i) =>
+      (!onlyMe || i.type === 'user_message') &&
+      (!filter || (i.text + ' ' + (i.output || '')).toLowerCase().includes(filter.toLowerCase())),
   );
   const advance = prior.length ? cursor : query.data?.cursor;
   const older = async () => {
@@ -93,7 +163,15 @@ function Transcript({ sid, run, quote, child, side, provider }) {
     <>
       <Title
         name={
-          parent ? '分叉前的对话' : child ? query.data?.name || '子 Agent 记录' : side ? '侧聊' : '对话记录'
+          parent
+            ? '分叉前的对话'
+            : child
+              ? query.data?.name || '子 Agent 记录'
+              : task
+                ? '任务对话'
+                : side
+                  ? '侧聊'
+                  : '对话记录'
         }
         query={query}
       />
@@ -117,7 +195,11 @@ function Transcript({ sid, run, quote, child, side, provider }) {
           onChange={(e) => setFilter(e.target.value)}
         />
         <small>{hits.length} 条</small>
+        <button aria-pressed={onlyMe} onClick={() => setOnlyMe(!onlyMe)}>
+          我的提问
+        </button>
       </div>
+      {notice && <small role="status">{notice}</small>}
       {hits.length > limit ? (
         <button onClick={() => setLimit((n) => n + 24)}>展开更早记录</button>
       ) : (
@@ -140,6 +222,32 @@ function Transcript({ sid, run, quote, child, side, provider }) {
           <div className="ac-bar">
             <button onClick={() => quote(i.text)}>引用</button>
             <button onClick={() => quote(i.text, true)}>复制</button>
+            {main && !parent && (
+              <>
+                <button
+                  onClick={() => {
+                    setNotice('');
+                    locateMessage(ctx, sid, i).catch((e) => setNotice(e.message));
+                  }}
+                >
+                  定位
+                </button>
+                {i.type === 'user_message' && (
+                  <button
+                    onClick={() => {
+                      const input = ctx.conversation.input.for(ctx.sessions.binding(sid).ctx);
+                      if (input.actions.insertText(i.text, input.actions.captureInsertion())) {
+                        input.focus();
+                        setNotice('已放入输入框，编辑后再发送');
+                      } else setNotice('当前输入框不可编辑');
+                    }}
+                  >
+                    再次编辑
+                  </button>
+                )}
+                <button onClick={() => openPane(ctx, sid, 'ac-side', { quote: i.text })}>带到侧聊</button>
+              </>
+            )}
             {!child &&
               !parent &&
               !side &&
@@ -269,6 +377,7 @@ function Destination({ devices, value, choose }) {
   );
 }
 function Tasks({ sid, run, open, quote }) {
+  const [peek, setPeek] = useState('');
   const devices = useRequest('targets', {}),
     query = useTool(sid, 'tasks', {}, (v) =>
       v.some((t) => ['accepted', 'running', 'submitting'].includes(t.status)) ? 5000 : 0,
@@ -293,6 +402,15 @@ function Tasks({ sid, run, open, quote }) {
   return (
     <>
       <Title name="任务调度" query={query} />
+      {peek && (
+        <>
+          <div className="ac-bar">
+            <button onClick={() => setPeek('')}>收起任务对话</button>
+            <button onClick={() => open(peek)}>打开完整对话</button>
+          </div>
+          <Transcript key={peek} sid={peek} side task {...{ run, quote }} />
+        </>
+      )}
       <Status {...devices} />
       <Destination
         devices={devices.data?.devices}
@@ -342,6 +460,9 @@ function Tasks({ sid, run, open, quote }) {
           <div className="ac-prose">{t.prompt}</div>
           {(t.summary || t.error) && <div className="ac-prose">{t.summary || t.error}</div>}
           <div className="ac-bar">
+            {t.target?.startsWith('agent-connect-') && t.target !== sid && (
+              <button onClick={() => setPeek(t.target)}>查看对话</button>
+            )}
             {t.target && t.target !== sid && (
               <button onClick={() => open(t.target)}>
                 {t.status === 'needs_attention' ? '前往处理' : '打开结果'}
@@ -362,14 +483,36 @@ function Assistant({ sid, run, quote, open, cap }) {
     [deviceId, setDevice] = useState(cap.deviceId),
     [mode, setMode] = useState('summary');
   const [value, setValue] = useState(''),
-    [preview, setPreview] = useState();
+    [preview, setPreview] = useState(),
+    [citation, setCitation] = useState(() => sideDrafts.get(sid) || '');
+  usePane(sid, 'ac-side', (payload) => {
+    if (payload.quote) setCitation(payload.quote);
+  });
+  const discard = () => {
+    sideDrafts.delete(sid);
+    setCitation('');
+  };
   const cross = deviceId && deviceId !== cap.deviceId;
   const send = async (handoff) => {
     const result = await run(
       handoff ? 'handoff' : 'sideSend',
-      { deviceId, mode, text: value, side: side || undefined, requestKey: crypto.randomUUID() },
+      {
+        deviceId,
+        mode,
+        text: citation
+          ? citation
+              .split('\n')
+              .map((l) => '> ' + l)
+              .join('\n') +
+            '\n\n' +
+            value
+          : value,
+        side: side || undefined,
+        requestKey: crypto.randomUUID(),
+      },
       handoff,
     );
+    if (result?.id) discard();
     if (result?.id && !handoff) {
       setSide(result.id);
       setValue('');
@@ -398,6 +541,18 @@ function Assistant({ sid, run, quote, open, cap }) {
           )}
         </>
       )}
+      {citation && (
+        <article>
+          <div className="ac-bar">
+            <strong>引用主对话</strong>
+            <button onClick={discard}>移除</button>
+          </div>
+          <div className="ac-prose">
+            {citation.slice(0, 600)}
+            {citation.length > 600 ? '…' : ''}
+          </div>
+        </article>
+      )}
       <textarea
         placeholder="给所选 Agent 的消息"
         rows={3}
@@ -420,21 +575,20 @@ function Assistant({ sid, run, quote, open, cap }) {
     </>
   );
 }
-function Artifact({ run }) {
+function Artifact({ ctx, sid }) {
   const [path, setPath] = useState(''),
-    [file, setFile] = useState();
-  const read = async () => {
-    const v = await run('artifact', { path });
-    if (!v) return;
-    if (/^image\/(png|jpeg|gif|webp)$/i.test(v.mime))
-      return setFile(<img alt={path} src={'data:' + v.mime + ';base64,' + v.dataBase64} />);
-    const body = new TextDecoder().decode(Uint8Array.from(atob(v.dataBase64), (s) => s.charCodeAt(0)));
-    setFile(
-      <pre>
-        {body.slice(0, 150000)}
-        {body.length > 150000 && '…'}
-      </pre>,
-    );
+    [error, setError] = useState('');
+  const read = () => {
+    try {
+      const target = path
+        .trim()
+        .replace(/^sandbox:/, '')
+        .replace(/[:#]L?\d+(?:[-:]\d+)?$/, '');
+      const address = target.split('/').map(encodeURIComponent).join('/');
+      ctx.sidebarRight.openResource('dsh-resource://file/session/' + encodeURIComponent(sid) + '/' + address);
+    } catch (e) {
+      setError(e.message);
+    }
   };
   return (
     <>
@@ -445,18 +599,18 @@ function Artifact({ run }) {
           value={path}
           onChange={(e) => {
             setPath(e.target.value);
-            setFile(null);
+            setError('');
           }}
         />
         <button disabled={!path.trim()} onClick={read}>
-          读取
+          打开预览
         </button>
       </div>
-      {file}
+      {error && <small role="alert">{error}</small>}
     </>
   );
 }
-function Controls({ cap, run }) {
+function Controls({ cap, run, ctx, sid }) {
   const [c, set] = useState(cap.controls || {}),
     [target, type] = useState('uncommittedChanges'),
     [arg, setArg] = useState(''),
@@ -467,10 +621,27 @@ function Controls({ cap, run }) {
     set({ ...c, [k]: v });
     setDone('');
   };
+  const focusRef = useRef();
+  usePane(sid, 'ac-controls', ({ field, skill }) => {
+    if (!field) return;
+    if (skill) change('skillName', skill);
+    const el = focusRef.current?.querySelector('[data-ac-field="' + field + '"]');
+    if (el) {
+      el.scrollIntoView({ block: 'center' });
+      el.focus();
+      if (field === 'mcpStatus' && !servers) el.click();
+    } else setDone('当前 Agent 不支持这条命令');
+  });
   const can = (key) => cap.actions?.includes(key);
   return (
     <>
-      <strong>发送选项</strong>
+      <strong
+        ref={(el) => {
+          focusRef.current = el?.parentElement;
+        }}
+      >
+        发送选项
+      </strong>
       {cap.readOnly && <small>{cap.readOnly}</small>}
       {[
         ['permission', '权限', cap.permissions],
@@ -480,7 +651,7 @@ function Controls({ cap, run }) {
         options?.length ? (
           <label key={key}>
             {label}
-            <select value={c[key] || ''} onChange={(e) => change(key, e.target.value)}>
+            <select data-ac-field={key} value={c[key] || ''} onChange={(e) => change(key, e.target.value)}>
               <option value="">沿用默认</option>
               {options.map((o) => (
                 <option key={o.id || o.name} value={o.id || o.name} title={o.detail || o.description}>
@@ -494,12 +665,18 @@ function Controls({ cap, run }) {
       <small>{cap.permissions?.find((p) => p.id === c.permission)?.detail}</small>
       {cap.plan && (
         <label>
-          <input type="checkbox" checked={!!c.plan} onChange={(e) => change('plan', e.target.checked)} />
+          <input
+            data-ac-field="plan"
+            type="checkbox"
+            checked={!!c.plan}
+            onChange={(e) => change('plan', e.target.checked)}
+          />
           下一条使用计划模式
         </label>
       )}
       {cap.goal && (
         <input
+          data-ac-field="goal"
           value={c.goal || ''}
           onChange={(e) => change('goal', e.target.value)}
           placeholder={cap.goalValue?.objective || '下一条设置持续目标'}
@@ -514,7 +691,9 @@ function Controls({ cap, run }) {
         应用到对话
       </button>
       {done && <small>{done}</small>}
-      <button onClick={async () => show(await run('mcpStatus'))}>查看 MCP 服务</button>
+      <button data-ac-field="mcpStatus" onClick={async () => show(await run('mcpStatus'))}>
+        查看 MCP 服务
+      </button>
       {servers && (
         <>
           <small>
@@ -531,6 +710,7 @@ function Controls({ cap, run }) {
         <>
           <strong>代码审查</strong>
           <select
+            data-ac-field="review"
             aria-label="审查范围"
             value={target}
             onChange={(e) => {
@@ -544,11 +724,7 @@ function Controls({ cap, run }) {
             <option value="custom">自定义要求</option>
           </select>
           {target !== 'uncommittedChanges' && (
-            <input
-              placeholder="分支名、提交哈希或要求"
-              value={arg}
-              onChange={(e) => setArg(e.target.value)}
-            />
+            <input placeholder="分支名、提交哈希或要求" value={arg} onChange={(e) => setArg(e.target.value)} />
           )}
           <button
             onClick={() =>
@@ -559,11 +735,12 @@ function Controls({ cap, run }) {
           </button>
         </>
       )}
-      {cap.provider !== 'deepseek' && <Artifact run={run} />}
+      {cap.provider !== 'deepseek' && <Artifact ctx={ctx} sid={sid} />}
       <strong>管理对话</strong>
       {cap.rollback && (
         <div className="ac-bar">
           <input
+            data-ac-field="rollback"
             aria-label="回退轮数"
             type="number"
             min={1}
@@ -635,8 +812,7 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
   };
   const provider = ctx.sessions.list.getSnapshot().byId[sid]?.projectionValues?.agentConnectOrigin?.provider;
   const Body =
-    { 'ac-tasks': Tasks, 'ac-history': Transcript, 'ac-activity': Activity, 'ac-ai': Direct }[kind] ||
-    Details;
+    { 'ac-tasks': Tasks, 'ac-history': Transcript, 'ac-activity': Activity, 'ac-ai': Direct }[kind] || Details;
   return (
     <section className="ac-tools ac-pane">
       {error && (
@@ -660,6 +836,86 @@ const tabs = [
   ['ac-ai', 'AI 直连'],
 ];
 export function registerStudio(ctx) {
+  const imported = (session) => session.sessionId?.startsWith('agent-connect-');
+  const commands = [
+    ['history', '我的提问', 'ac-history', { mine: true }],
+    ['side', '引用与侧聊', 'ac-side'],
+    ['tasks', '任务调度', 'ac-tasks'],
+    ['agents', '子 Agent 与后台任务', 'ac-activity'],
+    ...[
+      ['permissions', '权限与模式', 'permission'],
+      ['plan', '计划模式', 'plan'],
+      ['goal', '持续目标', 'goal'],
+      ['review', '代码审查', 'review'],
+      ['rollback', '回退对话', 'rollback'],
+      ['mcp', 'MCP 服务', 'mcpStatus'],
+    ].map(([name, label, field]) => [name, label, 'ac-controls', { field }]),
+  ];
+  for (const [name, label, kind, params] of commands) {
+    ctx.effect(() =>
+      ctx.commandUi.register({
+        name: 'ac-' + name,
+        label: () => label,
+        available: imported,
+        ui: { kind: 'action', run: (s) => openPane(ctx, s.sessionId, kind, params) },
+      }),
+    );
+  }
+  ctx.effect(() =>
+    ctx.commandUi.register({
+      name: 'ac-skills',
+      label: () => '选择 Agent 技能',
+      available: imported,
+      ui: {
+        kind: 'popupSelect',
+        searchMode: 'fuzzy-label',
+        async options(session, signal) {
+          const caps = await rpc('tools', { action: 'capabilities', sessionId: session.sessionId }, signal);
+          return (caps.skills || []).map((s) => ({ id: s.name, label: s.name, detail: s.description }));
+        },
+        onSelect: (option, s) =>
+          openPane(ctx, s.sessionId, 'ac-controls', { field: 'skillName', skill: option.id }),
+      },
+    }),
+  );
+  ctx.slots.inject('conversation.chat.assistant-actions', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.assistant-actions',
+        id: 'agent-connect.side',
+        order: 25,
+        inject: (sessionId) => ({ sessionId }),
+      },
+      function SideLink({ sessionId, messageId }) {
+        const [error, setError] = useState('');
+        if (!sessionId?.startsWith('agent-connect-')) return null;
+        return (
+          <button
+            type="button"
+            className="ac-seat ac-side-link"
+            aria-label="引用到侧聊"
+            title={error || '将这条回答引用到侧聊'}
+            onClick={async () => {
+              try {
+                const result = await rpc('tools', { action: 'transcript', sessionId });
+                const quote = result.items.find((i) => i.messageId === messageId)?.text;
+                if (!quote) throw Error('记录已更新，请在记录与引用中选择');
+                openPane(ctx, sessionId, 'ac-side', { quote });
+              } catch (e) {
+                setError(e.message);
+              }
+            }}
+          >
+            {error || '侧聊'}
+          </button>
+        );
+      },
+    ),
+  );
+  ctx.effect(() => () => {
+    sideDrafts.clear();
+    paneIntents.clear();
+  });
   for (const [kind, label] of tabs) {
     const id = 'agent-connect.' + kind;
     ctx.effect(() =>
@@ -687,7 +943,9 @@ export function registerStudio(ctx) {
         const [show, set] = useState(false);
         const imported = sessionId?.startsWith('agent-connect-');
         const options = tabs.filter(([k]) => imported || k === 'ac-tasks' || k === 'ac-ai');
-        if (!imported) options.push(['terminal', '本机终端']);
+        const origin = ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.agentConnectOrigin;
+        if (!imported || (origin?.local && ['codex-local', 'claude'].includes(origin.provider)))
+          options.push(['terminal', '本机终端']);
         return (
           <Menu
             dense
@@ -709,7 +967,7 @@ export function registerStudio(ctx) {
             items={options.map(([id, label]) => ({ id, label }))}
             onSelect={(id) => {
               set(false);
-              ctx.sidebarRight.openTab(id);
+              openPane(ctx, sessionId, id);
             }}
           />
         );

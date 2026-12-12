@@ -2,6 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { HostGates } from '../src/core/request-governor';
 import { emptyConversation, reduceFrame, KimiClient, kimiAnswer, kimiMcpRows, kimiSessionActions, type Runtime, type Socket, type Tokens } from '../src/core/kimi';
+test('Kimi downloads project files using the session-scoped download action and encoded path segments',async()=>{
+  const urls:string[]=[];
+  const client=new KimiClient({
+    load:async()=>({accessToken:'test',expiresAt:Date.now()+3600000,deviceId:'device'}),
+    binary:async(url:string)=>{urls.push(url);return {status:200,dataBase64:'QQ=='};},
+  } as unknown as Runtime);
+  await client.restore();
+  await client.readFile('mac','session','/work/docs/中 文.md','/work');
+  assert.ok(urls[0].endsWith('/devices/mac/api/v1/sessions/session/fs/docs/%E4%B8%AD%20%E6%96%87.md:download?allow_external_symlinks=false'));
+  await assert.rejects(client.readFile('mac','session','/work/../secret','/work'));
+  assert.equal(urls.length,1);
+});
+
 test('snapshot after reconnect replaces partial deltas; final item is authoritative', () => {
   const snapshot = { type: 'turns', agent_id: 'main', has_more: false, turns: [{ turn_id: 't', ordinal: 1, items: [{ item_id: 'i', type: 'assistant_message', text: 'Hello' }] }] };
   let state = reduceFrame(emptyConversation(), snapshot);

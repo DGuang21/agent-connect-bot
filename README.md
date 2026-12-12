@@ -6,7 +6,7 @@
 
 ## DSH 插件
 
-在 DSH 桌面版的「插件管理 → 添加插件」中粘贴 [通用插件包链接](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.38/dsh-agent-connect-0.4.38.tgz)，安装后即可在原生工作区配对和继续对话。支持 macOS 14 及以上，无需自行编译或签名。首次从开发版升级需要重新登录和配对，详见[插件安装说明](dsh-plugin/README.md)。
+在 DSH 桌面版的「插件管理 → 添加插件」中粘贴 [通用插件包链接](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz)，安装后即可在原生工作区配对和继续对话。支持 macOS 14 及以上，无需自行编译或签名。首次从开发版升级需要重新登录和配对，详见[插件安装说明](dsh-plugin/README.md)。
 
 ## 手机扫码与服务器中转
 

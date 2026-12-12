@@ -709,7 +709,7 @@ async function command(method: string, p: any) {
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
-      if (s.provider === 'deepseek') throw new Error('DSH 远程服务尚未开放文件预览，请在原客户端查看');
+      if (!['codex', 'kimi', 'codex-local', 'claude', 'qoder'].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path);
       const value = s.provider === 'codex' || s.provider === 'kimi'
         ? await clients[s.provider].readFile!(d.remoteId, s.remoteId, path, s.cwd)

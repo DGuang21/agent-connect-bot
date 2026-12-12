@@ -349,9 +349,22 @@ export class KimiClient {
     })().finally(() => { if (this.modelMetadataPending.get(key) === task) this.modelMetadataPending.delete(key); });
     this.modelMetadataPending.set(key, task); return task;
   }
-  async readFile(device: string, _session: string, path: string, _cwd: string) {
+  async directory(device: string, cwd: string, path: string) {
+    if (cwd === '/' || (path !== cwd && !path.startsWith(cwd + '/')) || path.split('/').includes('..')) throw Error('文件不在项目内');
+    const result = await this.request(this.path(device, '/api/v1/workspace/fs:list'), {
+      workspace: cwd, path: path.slice(cwd.length + 1) || '.', depth: 1,
+      show_hidden: true, follow_gitignore: false, limit: 1000,
+    });
+    return { entries: result.items.map((e: any) => ({
+      name: e.name, type: e.kind === 'symlink' ? 'other' : e.kind, size: e.size,
+    })), truncated: !!result.truncated };
+  }
+  async readFile(device: string, session: string, path: string, cwd: string) {
+    if (!cwd.startsWith('/') || cwd === '/' || !path.startsWith(cwd + '/') || path.split('/').includes('..')) throw Error('文件不在项目内');
     if (!this.io.binary) throw new Error('当前平台尚未启用文件预览');
-    const url = REMOTE + this.path(device, `/api/v1/fs:content?path=${encodeURIComponent(path)}`);
+    // Resolve against the session on the server, including final symlinks.
+    const relative = path.slice(cwd.length + 1).split('/').map(encodeURIComponent).join('/');
+    const url = REMOTE + this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/fs/' + relative + ':download?allow_external_symlinks=false');
     const run = async (refresh = false) => this.io.binary!(url, { Authorization: `Bearer ${await this.token(refresh)}` });
     let response = await run(); if (response.status === 401) response = await run(true);
     if (response.status !== 200) throw new Error(`Kimi 工件读取失败（HTTP ${response.status}）${response.errorMessage ? '：' + response.errorMessage : ''}`);

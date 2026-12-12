@@ -1,3 +1,4 @@
+import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { originOf, GroupPreferences } from './groups.mjs';
 import { GitReviews } from './git.mjs';
@@ -605,6 +606,7 @@ export class SessionSource {
 
 export function apply(ctx) {
   const source = new SessionSource(ctx);
+  installWorkspace(ctx, source);
   ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {
     forgeEndpoint(forgeCtx, new RemoteForge(forgeCtx, source));
   });
@@ -749,6 +751,7 @@ export function apply(ctx) {
     }),
   };
   ctx.provide('agentConnect', {
+    terminalOwner: id => terminalOwner(ctx,source,id),
     changes: {
       summary: (id, seq) =>
         id.startsWith(prefix) ? source.git.at(id, seq)?.summary : ctx.workspaceChanges.summary(id, seq),

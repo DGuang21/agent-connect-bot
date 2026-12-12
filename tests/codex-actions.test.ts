@@ -14,6 +14,20 @@ function local(handlers: Record<string, (params: any) => any>) {
   return { client, calls, emit: (m: any) => { for (const l of listeners) l(m); } };
 }
 
+test('file reads follow the selected Codex device without loading a thread or crossing a link', async () => {
+  const f=local({
+    'fs/getMetadata':({path})=>({isFile:path.endsWith('.md'),isDirectory:!path.endsWith('.md'),isSymlink:path.endsWith('/link')}),
+    'fs/readDirectory':()=>({entries:[{fileName:'a.md',isFile:true}]}),
+    'fs/readFile':()=>({dataBase64:'QQ=='}),
+  });
+  assert.equal((await f.client.directory('localhost','/repo','/repo')).entries[0].name,'a.md');
+  assert.equal((await f.client.readFile('localhost','s','/repo/a.md','/repo')).dataBase64,'QQ==');
+  await assert.rejects(f.client.readFile('localhost','s','/repo/link/a.md','/repo'),/符号链接/);
+  await assert.rejects(f.client.readFile('localhost','s','/repo/../a.md','/repo'));
+  assert.equal(f.calls.filter(c=>c.method==='fs/readFile').length,1);
+  assert.ok(f.calls.every(c=>c.method.startsWith('fs/')));
+});
+
 test('background terminals target an exact live process and never attach a writer', async () => {
   const f = local({
     'thread/backgroundTerminals/list': p=>p.cursor ? {data:[{processId:'7',itemId:'job'}]} : {data:[],nextCursor:'more'},

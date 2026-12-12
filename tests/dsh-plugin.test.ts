@@ -39,6 +39,24 @@ const baseline = (turns: ReturnType<typeof turn>[], hasMore = false) => ({
   patch: { reset: { turns, hasMore, agentId: 'main', interactions: [] } },
 });
 
+test('long imported chats page whole turns with no gaps even if DSH asks for 250 prompts', () => {
+  const h = new History(row);
+  h.update(baseline(Array.from({length:500},(_,i)=>turn(i,'prompt-'+i))));
+  const events:any[]=[];
+  let beforeSeq=h.cursor + 1;
+  for (;;) {
+    const page=h.page({beforeSeq,maxMessages:250});
+    assert.equal(page.records[0].event.type,'turn/start');
+    assert.ok(page.records.filter((r:any)=>r.event.type==='user/message').length<=24);
+    events.unshift(...page.records.map((r:any)=>r.event));
+    if(!page.hasMore) break;
+    beforeSeq=page.records[0].event.seq;
+    assert.ok(events.length<=h.records.length);
+  }
+  assert.equal(events.filter(e=>e.type==='user/message').length,500);
+  assert.deepEqual(events.map(e=>e.seq),h.records.map((_:any,i:number)=>h.base+i));
+});
+
 test('DSH native journals keep older pages contiguous and finish a live reply once', () => {
   const h = new History(row);
   h.update(baseline([turn(1)], true));

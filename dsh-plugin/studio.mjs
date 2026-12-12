@@ -25,19 +25,22 @@ const directAI = new Set(['list', 'profile', 'remove', 'send', 'stop', 'approve'
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 
-function messages(turns) {
+function messages(turns, history) {
   return turns.flatMap((t) =>
     t.items
       .filter((i) => ['user_message', 'assistant_message', 'subagent'].includes(i.type))
       .map((i) => ({
         turn: t.turn_id,
+        ...(history && {
+          seq: history.known.get(t.turn_id + ':turn'),
+          number: history.number(t),
+          messageId: sessionId(JSON.stringify([history.row.id, t.turn_id, i.item_id])),
+        }),
         type: i.type,
         done: t.status !== 'running',
         id: i.item_id,
         text:
-          i.type === 'user_message'
-            ? visibleUserText(i.text)
-            : String(i.text || i.input_text || i.name || ''),
+          i.type === 'user_message' ? visibleUserText(i.text) : String(i.text || i.input_text || i.name || ''),
         output: i.type === 'subagent' ? String(i.output || '').slice(-4096) : undefined,
         state: i.status,
       })),
@@ -60,12 +63,7 @@ export async function runTool(source, input) {
   }
   if (action === 'ai' && directAI.has(input.op)) return source.call('directAI', input);
   if (action === 'phoneState') return source.call('phoneState');
-  if (
-    action === 'mapModel' &&
-    valid(input.provider, 100) &&
-    valid(input.raw, 300) &&
-    valid(input.target, 300)
-  )
+  if (action === 'mapModel' && valid(input.provider, 100) && valid(input.raw, 300) && valid(input.target, 300))
     return source.call('mapModel', { provider: input.provider, raw: input.raw, target: input.target });
   if (settings.has(action)) {
     if (
@@ -122,11 +120,24 @@ export async function runTool(source, input) {
     try {
       await thread.watch;
       const h = thread.history;
+      if (!h.initialized && !thread.closed)
+        await new Promise((resolve) => {
+          const finish = () => {
+            clearTimeout(timer);
+            thread.listeners.delete(check);
+            resolve();
+          };
+          const check = () => {
+            if (h.initialized || thread.closed) finish();
+          };
+          const timer = setTimeout(finish, 1400);
+          thread.listeners.add(check);
+        });
       if (input.older && h.hasMore) await source.page({ address: { sessionId: id }, beforeSeq: h.base });
       return {
         ready: h.initialized,
         title: row.title,
-        items: messages(h.turns()),
+        items: messages(h.turns(), h),
         more: h.hasMore,
         status: h.status,
         running: row.isRunning || h.conversation.turns.at(-1)?.status === 'running',
