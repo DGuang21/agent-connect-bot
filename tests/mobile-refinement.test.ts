@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RelayMobile, type MobileState } from '../src/relay/mobile';
-import { activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userMessage } from '../src/mobile/presentation';
+import { fileReference, previewImageType, activitySummary, agentBrand, agentName, deviceName, sessionSections, transcriptRows, toolInput, markdownBlocks, promptText, userMessage } from '../src/mobile/presentation';
 import { emptyConversation, type Conversation } from '../src/core/kimi';
 import { ChatSync, SnapshotSync } from '../src/relay/sync';
 import type { RelaySocket } from '../src/relay/protocol';
@@ -17,6 +17,27 @@ function fixture() {
   client.start(); socket.onopen!(); frame({ type: 'ready', online: true });
   return { client, sent, frame, reply, state: () => state!, revoked: () => revoked };
 }
+test('mobile file links handle escaped Unicode, percent signs, and Codex images without MIME types', () => {
+  assert.equal(fileReference('sandbox:/project/%E7%A4%BA%E4%BE%8B%20A.png#L8'), 'sandbox:/project/示例 A.png#L8');
+  assert.equal(fileReference('100% done.md'), '100% done.md');
+  assert.equal(previewImageType('/project/示例 A.PNG'), 'image/png');
+  assert.equal(previewImageType('/project/photo.jpg', 'application/octet-stream'), 'image/jpeg');
+  assert.equal(previewImageType('/project/note.png', 'text/plain'), '');
+  assert.equal(previewImageType('/project/example.svg', 'image/svg+xml'), '');
+});
+
+test('mobile groups local and remote Codex together while retaining device targets and clear question history', () => {
+  const s = snapshot(['a', 'b', 'c']);
+  s.sessions[0].provider = 'codex';
+  s.sessions[1].provider = 'codex-local';
+  const groups = sessionSections(s, { scope: 'all', running: false, unread: false, search: '' }, 'agent');
+  assert.deepEqual(groups.map(g => g.title), ['Codex', 'Kimi Code']);
+  assert.deepEqual(groups[0].data.map(r => r.deviceId), ['a', 'b']);
+  const text = '<send_user_message_question_reply>[{"question":"要继续吗","answer":"继续"},{"question":"其他","answer":""}]</send_user_message_question_reply>';
+  assert.equal(userMessage(text).text, '要继续吗\n继续\n\n其他\n已跳过');
+  assert.equal(promptText(text), text);
+});
+
 // Mac builds before incremental sync reject `sync`; the phone falls back to full snapshots.
 async function legacy() {
   const f = fixture(); f.reply('sync', null, '手机端不支持此操作'); await new Promise(resolve => setTimeout(resolve, 0)); return f;

@@ -1,5 +1,18 @@
+import { visibleReplies } from '../core/questions';
 import type { HubSnapshot, HubSession } from '../core/hub';
 import type { Conversation, Item, Turn } from '../core/kimi';
+
+export function fileReference(link: string) {
+  // Malformed percent escapes can be literal filename characters.
+  try { return decodeURIComponent(link); } catch { return link; }
+}
+
+export function previewImageType(path: string, mime = '') {
+  if (mime.startsWith('image/') && !mime.includes('svg')) return mime;
+  if (mime && mime !== 'application/octet-stream') return '';
+  const suffix = path.match(/\.(png|jpe?g|gif|webp|bmp|heic|avif)$/i)?.[1].toLowerCase();
+  return suffix ? 'image/' + (suffix === 'jpg' ? 'jpeg' : suffix) : '';
+}
 
 export function agentBrand(id = '') { const value = id.toLowerCase(); if (value === 'qoder-web') return 'qoder-web'; return ['codex', 'kimi', 'claude', 'qoder', 'hermes', 'deepseek', 'openclaw'].find(name => value.includes(name)) || id; }
 export function agentName(id = '') { return ({ codex: 'Codex', kimi: 'Kimi Code', claude: 'Claude Code', qoder: 'Qoder 本机', 'qoder-web': 'Qoder 在线', hermes: 'Hermes', deepseek: 'DeepSeek', openclaw: 'OpenClaw' } as Record<string, string>)[agentBrand(id)] || id || 'Agent'; }
@@ -7,7 +20,7 @@ export function deviceName(name: string) {
   return name.replace(/^(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)\s*·\s*/i, '').replace(/\s*·\s*(?:Codex|Kimi(?: Code)?|Claude(?: Code)?|Qoder(?: 本机| 在线)?|DeepSeek(?: Harness)?|DSH|Hermes|OpenClaw)$/i, '').replace(/\.local$/i, '') || name;
 }
 export const projectName = (path: string) => path.replace(/\/$/, '').split('/').pop() || '未指定项目';
-export type ListGrouping = 'recent' | 'device' | 'project';
+export type ListGrouping = 'recent' | 'device' | 'project' | 'agent';
 export type ListFilter = { scope: string; running: boolean; unread: boolean; search: string };
 export type SessionSection = { id: string; title: string; data: HubSession[] };
 // Sections for the conversation list. Local Agents on the Mac share one device section.
@@ -24,6 +37,12 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
   const groups = new Map<string, SessionSection>();
   for (const s of rows) {
     const device = devices.get(s.deviceId), deviceKey = device?.remoteId === 'localhost' ? 'localhost' : s.deviceId, label = deviceName(device?.name || '') || '远程设备';
+    if (grouping === 'agent') {
+      const key = agentBrand(s.provider);
+      if (!groups.has(key)) groups.set(key, { id: key, title: agentName(key), data: [] });
+      groups.get(key)!.data.push(s);
+      continue;
+    }
     const key = grouping === 'device' ? deviceKey : deviceKey + '\0' + s.cwd;
     if (!groups.has(key)) groups.set(key, { id: key, title: grouping === 'device' ? label : `${projectName(s.cwd)} · ${label}`, data: [] });
     groups.get(key)!.data.push(s);
@@ -142,5 +161,5 @@ const attachment = /<attachment name=("(?:[^"\\]|\\.)*")>[\s\S]*?<\/attachment>/
 export function userMessage(text = '') {
   const names: string[] = [];
   for (const m of text.matchAll(attachment)) { try { names.push(JSON.parse(m[1])); } catch { names.push('附件'); } }
-  return { names, text: text.replace(attachment, '').replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '').trim() };
+  return { names, text: visibleReplies(text.replace(attachment, '').replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '')) };
 }

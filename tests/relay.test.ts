@@ -6,11 +6,11 @@ import { RelayWorkspace, shareConversations } from '../src/relay/workspace';
 import { parsePairingLink, pairingLink, relayServer, RelayTransport, type RelaySocket } from '../src/relay/protocol';
 import type { Frame } from '../src/core/kimi';
 
-function fixture() {
+function fixture(provider: 'kimi' | 'codex' = 'kimi') {
   let subscriptions = 0, closed = 0, pages = 0, sent = 0;
   const streams = new Map<string, (frame: Frame) => void>();
   const agent: ChatAgent & HubAdapter = {
-    restore: async () => true, devices: async () => ({ devices: [{ device_id: 'mac', alias: 'Mac', status: 'online' }] }),
+    restore: async () => true, devices: async () => ({ devices: [{ device_id: 'mac', alias: 'Mac', status: 'online', pairing: 'paired' }] }),
     sessions: async () => ({ items: ['a', 'b'].map(id => ({ id, title: id, updated_at: '2026-11-27T00:00:00Z', cwd: '/project' })), has_more: false }),
     createSession: async () => ({ id: 'created', title: 'new', updated_at: '2026-11-27T00:00:00Z' }),
     send: async () => { sent++; }, abort: async () => {}, answer: async () => {},
@@ -20,7 +20,7 @@ function fixture() {
   shareConversations(agent);
   const events: { peer: string; event: string; data: any }[] = [];
   let workspace: RelayWorkspace;
-  const hub = new AgentHub({ kimi: agent }, snapshot => workspace?.snapshot(snapshot));
+  const hub = new AgentHub({ [provider]: agent }, snapshot => workspace?.snapshot(snapshot));
   workspace = new RelayWorkspace(hub, () => agent, (peer, event, data) => events.push({ peer, event, data }));
   return { agent, hub, workspace, events, streams, counts: () => ({ subscriptions, closed, pages, sent }) };
 }
@@ -61,6 +61,81 @@ test('Readers share older pages and resolved approvals without resetting history
   await Promise.all([f.workspace.command('one', 'older', { key: a.id }), f.workspace.command('two', 'older', { key: a.id }), f.agent.older('mac', 'a', 'main', 0)]);
   assert.equal(f.counts().pages, 1); assert.equal(f.counts().subscriptions, 1);
   f.workspace.leave('one'); f.workspace.leave('two'); stop();
+});
+
+test('phone and desktop answers share a single write per Codex prompt, with retries on failure', async () => {
+  const f = fixture('codex');
+  await f.hub.restore(); await f.hub.refresh();
+  const key = f.hub.snapshot().sessions[0].id;
+  const cmd = (peer: string, body: any) => f.workspace.command(peer, 'answer', { key, interaction: 'async:call', body });
+  for (const peer of ['one', 'two']) {
+    f.workspace.join(peer); await f.workspace.command(peer, 'select', { key });
+  }
+  const turn = { turn_id: 't', status: 'running', ordinal: 0, items: [
+    { type: 'assistant_message', item_id: 'call', delivery: 'async', questions: [{ title: '选哪个', options: ['甲', '乙'] }] },
+  ] };
+  const frame = { type: 'turns', session_id: 'a', agent_id: 'main', turns: [turn] };
+  f.streams.get('a')!(frame);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const latest = (peer: string) => f.events.filter(e => e.peer === peer && e.event === 'chat').at(-1)!.data.conversation;
+  const q = latest('two').interactions[0].request.questions[0];
+  const answer = (option_id: string) => ({ answers: { [q.id]: { kind: 'single', option_id } } });
+  assert.deepEqual(q.options.map((o: any) => o.id), ['甲', '乙']);
+  f.agent.steer = async () => { throw Error('连接失败'); };
+  await assert.rejects(cmd('one', answer('丙')), /选项/);
+  await assert.rejects(cmd('one', answer('甲')), /连接失败/);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const calls: string[] = [];
+  f.agent.steer = async (device, id, text) => { assert.equal(device, 'mac'); assert.equal(id, 'a'); calls.push(text); await wait; };
+  const writing = cmd('one', answer('甲'));
+  await assert.rejects(cmd('two', answer('乙')), /正在提交/);
+  await assert.rejects(f.workspace.interactions.submit(key, 'async:call', true, async () => {}), /正在提交/);
+  release(); await writing;
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /"question":"选哪个","answer":"甲"/);
+  assert.equal(f.workspace.interactions.pending(key, turn).length, 0);
+  for (const peer of ['one', 'two']) assert.equal(latest(peer).interactions.length, 0);
+  await assert.rejects(cmd('two', answer('乙')), /失效/);
+  assert.equal(f.workspace.interactions.pending('another-session', turn).length, 1);
+  f.workspace.leave('one'); f.workspace.leave('two');
+});
+
+test('a late phone reader keeps overlapping child task IDs, their owners and completed results', async () => {
+  const f = fixture(); await f.hub.restore(); await f.hub.refresh();
+  const key = f.hub.snapshot().sessions[0].id;
+  const stop = f.agent.watch('mac', 'a', () => {}, () => {});
+  for (const owner of ['main', 'child', 'done']) f.streams.get('a')!({
+    type: 'task', session_id: 'a', agent_id: owner, task_id: '1', status: owner === 'done' ? 'ended' : 'running', result_summary: owner,
+  });
+  f.workspace.join('phone'); await f.workspace.command('phone', 'select', { key });
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const c = f.events.filter(e => e.event === 'chat').at(-1)!.data.conversation;
+  assert.deepEqual(c.tasks.map((t: any) => t.agent_id), ['main', 'child']);
+  assert.equal(c.endedTasks[0].result_summary, 'done');
+  f.workspace.leave('phone'); stop();
+});
+
+test('transient Codex discovery loss preserves a read-only chat and auto-recovers without pairing', async () => {
+  const f = fixture('codex'); await f.hub.restore(); await f.hub.refresh();
+  const key = f.hub.snapshot().sessions[0].id;
+  const latest = (peer: string) => f.events.filter(e => e.peer === peer && e.event === 'chat').at(-1)!.data;
+  f.workspace.join('first'); await f.workspace.command('first', 'select', { key });
+  const online = f.agent.devices;
+  f.agent.devices = async () => ({ devices: [{ device_id: 'mac', alias: 'Mac', status: 'offline', pairing: 'unknown', checkFailed: true }] });
+  await f.hub.refresh(true);
+  assert.equal(latest('first').key, key);
+  assert.equal(latest('first').conversation.turns[0].items[0].text, 'a');
+  assert.match(latest('first').status, /离线/);
+  await assert.rejects(f.workspace.command('first', 'send', { key, messageId: 's', text: 'test' }), /尚未连接/);
+  f.workspace.join('second'); await f.workspace.command('second', 'select', { key });
+  assert.match(latest('second').status, /离线/);
+  f.agent.devices = online; await f.hub.refresh(true);
+  await new Promise(resolve => setTimeout(resolve, 80));
+  for (const peer of ['first', 'second']) assert.equal(latest(peer).status, '已连接');
+  assert.equal(f.counts().sent, 0);
+  assert.equal(f.counts().subscriptions, 2);
+  f.workspace.leave('first'); f.workspace.leave('second');
 });
 
 test('Removing an account terminates phone subscriptions and prevents further sends', async () => {

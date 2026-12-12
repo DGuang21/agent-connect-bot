@@ -6,6 +6,14 @@
 
 relay 断开或收到 host offline 后，远端 snapshot/conversation/审批立即清空，所有依赖中转的操作停用。重连仅重新订阅并等待 client 新快照，不回放未确认写入。配对信息和用户尚未发送的草稿可以保留。手机没有 Agent 直连入口。
 
+如果只有 Codex 设备短暂离线，手机仍连接着 Mac，中转会保留同一登录期间已确认配对的会话和当前可见历史。此时可以写草稿，不能发送、回答或操作设备。恢复连接后重新订阅。退出账号、取消配对或断开中转时清空对应内容。
+
+## 提问、任务和文件
+
+- Codex 的异步提问来自运行中最后一轮的助手消息。Mac 为手机生成提问卡片，根据原问题校验选项，按提问 ID 发送回复。桌面和手机共用提交状态。发送失败后可以手动重试，成功后从已连接的窗口撤下卡片。
+- Kimi Code 支持单选、多选、补充文本和跳过。手机不向 Agent 直接发起请求。对话信息页分别列出协作 Agent 和后台任务，按所属 Agent 和任务 ID 区分重名任务。
+- 手机点击项目文件链接后，Mac 按对话选择设备并校验路径。预览使用主机返回的文件名，支持文本和常见图片。HTML 和 SVG 在手机上显示源码，PDF 等格式可交给外部应用打开。
+
 ## 已贯通的能力
 
 `src/relay/workspace.ts` 只接受白名单命令，并转给 Mac 现有实现（`src/native/service.ts` 的 `relayCommand`）：snapshot、sync、refresh、more、retryDevice、select、create、createWorkspace、deviceOptions、sessionAction、readState、mcpStatus、artifact、quotas、describeDevice、workspace，以及会话内的 send（含附件分块与 SendOptions）、steer、stop、answer、older。能力由 Mac 在 chat 事件的 `capabilities` 中下发，手机只显示 Agent 声明支持的选项。

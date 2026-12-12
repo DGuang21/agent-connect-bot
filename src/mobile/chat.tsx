@@ -35,7 +35,8 @@ function Chat({ chat }: { chat: string }) {
   const [draft, setDraft] = useDraft(drafts, chat), [options, setOptions] = useState<SendOptions>({}), [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false), [olderBusy, setOlderBusy] = useState(false), [atBottom, setAtBottom] = useState(true);
   const list = useRef<FlatList<TranscriptRow>>(null), input = useRef<TextInputInstance>(null), follow = useRef(true);
-  const connected = online && selected && chatStatus === '已连接';
+  const offline = !!device && (device.status !== 'online' || device.access !== 'ready');
+  const connected = online && selected && !offline && chatStatus === '已连接';
   const rows = useMemo(() => conversation ? transcriptRows(conversation) : [], [conversation]);
   const running = !!conversation?.turns.some(t => t.status === 'running'), provider = session?.provider || '';
   const interactions = connected ? conversation?.interactions || [] : [];
@@ -82,13 +83,13 @@ function Chat({ chat }: { chat: string }) {
   }, [olderBusy, conversation?.hasMore, connected, chat, request]);
   const header = useCallback(({ item, index }: { item: TranscriptRow; index: number }) => <ChatRow row={item} provider={provider} header={item.kind === 'reply' && rows[index - 1]?.kind === 'user'} reuse={reuse} />, [provider, rows, reuse]);
   const subtitle = session ? `${deviceName(device?.name || '') || agentName(provider)} · ${projectName(session.cwd)}` : '';
-  const status = !online ? '' : !session ? '' : chatStatus && chatStatus !== '已连接' ? chatStatus : running ? '正在处理…' : '';
+  const status = !online ? '' : !session ? '' : offline ? '设备离线，等待恢复连接' : chatStatus && chatStatus !== '已连接' ? chatStatus : '';
   const footer = <View style={{ gap: 14, paddingTop: 4 }}>
     {!!conversation?.error && <Text style={{ fontSize: 14, color: color.red }}>{conversation.error}</Text>}
     {!!error && <Text style={{ fontSize: 14, color: color.red }} onPress={() => void select(chat).catch(() => {})}>{error} · 轻点重试</Text>}
     {conversation?.goal && <View style={{ flexDirection: 'row', gap: 8, padding: 12, borderRadius: 14, backgroundColor: color.fill }}><Icon name="target" size={15} color={color.tint} /><Text selectable style={{ flex: 1, fontSize: 14, lineHeight: 20, color: color.label }}><Text style={{ fontWeight: '600' }}>Goal · {String(conversation.goal.status || '')}  </Text>{String(conversation.goal.objective || '')}</Text></View>}
     {interactions.map(frame => <Interaction key={frame.interaction_id} frame={frame} answer={body => request('answer', { key: chat, interaction: frame.interaction_id, body })} />)}
-    {running && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" /><Text style={{ fontSize: 14, color: color.secondary }}>{agentName(provider)} 正在处理</Text></View>}
+    {running && connected && !interactions.length && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" /><Text style={{ fontSize: 14, color: color.secondary }}>{agentName(provider)} 正在处理</Text></View>}
   </View>;
   const empty = !online ? <Empty icon="wifiSlash" title="Mac 未连接" detail="Mac 恢复中转后，对话会继续同步。" />
     : !session ? <Empty icon="chat" title="对话已不在列表中" detail="它可能已在 Mac 上被删除或归档。" />
@@ -102,7 +103,7 @@ function Chat({ chat }: { chat: string }) {
       {options.skill && <Chip icon="sparkles" label={options.skill.name} clear={() => change({ skill: undefined })} />}
       {options.mode && <Chip icon="mode" label={caps?.modes.find(m => m.id === options.mode)?.name || options.mode} clear={() => change({ mode: undefined })} />}
     </View>}
-    <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接' : running && caps?.steer ? '补充指令，Agent 会在合适时机采纳' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={online && !sending}
+    <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接' : offline ? '设备离线，可先写草稿' : running && caps?.steer ? '补充指令，Agent 会在合适时机采纳' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={online && !sending}
       style={{ fontSize: 17, lineHeight: 22, color: color.label, minHeight: 36, maxHeight: 160, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 6 }} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
       <View style={{ flex: 1 }}><ComposerMenu caps={caps} options={options} change={change} current={{ model: conversation?.model, effort: conversation?.effort, permission: conversation?.permission }} disabled={!connected || sending} attach={attach} goal={editGoal} context={conversation?.context} /></View>

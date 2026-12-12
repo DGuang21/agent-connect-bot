@@ -28,7 +28,7 @@ function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: bo
   </View>;
 }
 function Reply({ item, provider, header, reuse }: { item: Item; provider: string; header: boolean; reuse(text: string, quote: boolean): void }) {
-  const text = item.text || '';
+  const text = item.text || (Array.isArray(item.questions) ? item.questions.map((q: any) => q.title || q.question).filter(Boolean).join('\n') : '');
   return <Pressable onLongPress={() => text && messageActions(text, reuse, false)} delayLongPress={350} style={{ gap: 8 }}>
     {header && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}><AgentIcon provider={provider} size={20} /><Text style={{ fontSize: 14, fontWeight: '600', color: color.secondary }}>{agentName(provider)}</Text></View>}
     {text ? <Markdown text={text} /> : <Text style={{ fontSize: 17, color: color.tertiary }}>…</Text>}

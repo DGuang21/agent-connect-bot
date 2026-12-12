@@ -6,7 +6,7 @@ import type { SessionRowProps } from './session-row-types';
 
 // Android / web: Material list item. Row actions live in the chat's info sheet.
 export const SessionRow = memo(function SessionRow({ session: s, device, open }: SessionRowProps) {
-  return <ListItem onPress={() => open(s)} supportingText={`${projectName(s.cwd)} · ${device || agentName(s.provider)}${s.isRunning ? ' · 进行中' : ''}`}>
+  return <ListItem onPress={() => open(s)} supportingText={`${projectName(s.cwd)} · ${device || agentName(s.provider)}${s.needsAttention ? ' · 待处理' : s.isRunning ? ' · 进行中' : ''}`}>
     <ListItem.Leading><AgentIcon provider={s.provider} size={36} /></ListItem.Leading>
     <Text numberOfLines={1} textStyle={{ fontWeight: s.unread ? '600' : '400' }}>{s.title || '新对话'}</Text>
     <ListItem.Trailing><Text textStyle={{ fontSize: 12 }}>{relativeTime(s.updatedAt)}</Text></ListItem.Trailing>

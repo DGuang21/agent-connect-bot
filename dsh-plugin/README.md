@@ -9,10 +9,10 @@
 3. 按 DSH 的提示重启。在「设置 → Agent 连接 → 账号」里登录。使用远程 Codex 时，在这台 Mac 上完成控制端验证，再分别配对目标主机。
 
 ```text
-https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz
+https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.40/dsh-agent-connect-0.4.40.tgz
 ```
 
-也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.39)。
+也可以[下载插件包](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.40/dsh-agent-connect-0.4.40.tgz)，在「包名或地址」中粘贴文件的绝对路径。请保留原始 `.tgz`，交给 DSH 安装。校验和见 [GitHub Release](https://github.com/DGuang21/agent-connect-bot/releases/tag/v0.4.40)。
 
 **首次升级和换机**　通用版使用独立的 macOS 登录钥匙串和缓存目录。从 0.4.36 及以前的开发签名版升级，需要重新登录、验证和配对一次。原来的钥匙串、历史和配对记录保持原样。插件沿用原来的本机 Agent 设置。以后更新时，macOS 可能提示确认钥匙串访问。
 
@@ -48,7 +48,7 @@ https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agen
 也可先打开一次 DSH 初始化桌面配置，完全退出后运行以下命令，再重新打开 DSH。
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.39.tgz"
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add "$HOME/Downloads/dsh-agent-connect-0.4.40.tgz"
 ```
 
 开发者从源码打包需要 Xcode、Node.js 和 Ruby 的 `xcodeproj`。在仓库根目录运行 `npm ci` 和 `npm run package:dsh`。构建脚本验证最终压缩包的双架构、执行权限、签名和资源完整性，并拒绝带开发配置描述文件或额外授权的包。使用 `npm test` 测试账号和设备密钥的跨进程恢复，测试仅使用随机生成的临时钥匙串条目。

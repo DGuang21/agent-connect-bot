@@ -8,7 +8,9 @@ import type { SessionRowProps } from './session-row-types';
 // One SwiftUI row: system typography, swipe actions and a context menu.
 export const SessionRow = memo(function SessionRow({ session: s, device, actions, open, act, onAppear }: SessionRowProps) {
   const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
-  const status = s.needsAttention ? <Image systemName="exclamationmark.circle.fill" size={15} color="orange" /> : s.isRunning ? <Image systemName="ellipsis.circle.fill" size={15} color="blue" /> : s.unread ? <Image systemName="circle.fill" size={9} color="blue" /> : null;
+  const status = s.needsAttention || s.isRunning
+    ? <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(s.needsAttention ? 'orange' : 'blue'), lineLimit(1)]}>{s.needsAttention ? '待处理' : '进行中'}</Text>
+    : s.unread ? <Image systemName="circle.fill" size={9} color="blue" /> : null;
   const row = <Button onPress={() => open(s)} modifiers={[buttonStyle('plain')]}>
     <HStack spacing={12} alignment="top" modifiers={[padding({ vertical: 4 }), contentShape(shapes.rectangle())]}>
       <RNHostView matchContents><AgentIcon provider={s.provider} size={34} /></RNHostView>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asyncQuestions, asyncReply, questionReply, questionsFor } from '../dsh-plugin/controls';
-import { activity } from '../dsh-plugin/activity';
+import { activity } from '../src/core/activity';
 import { History, visibleUserText } from '../dsh-plugin/history.mjs';
 import { codexItem, codexInteraction } from '../src/core/codex';
 import { emptyConversation, kimiAnswer, reduceFrame } from '../src/core/kimi';

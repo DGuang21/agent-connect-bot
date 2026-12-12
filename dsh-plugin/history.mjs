@@ -1,3 +1,4 @@
+import { visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
 import { applyChatPatch } from '../src/relay/sync.ts';
@@ -23,13 +24,7 @@ export function visibleUserText(value) {
     const close = clean.lastIndexOf('</' + tag + '>');
     clean = close > open ? clean.slice(0, open) + clean.slice(close + tag.length + 3) : clean.slice(0, open);
   }
-  return clean.replace(/<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/g,
-    (raw, payload) => {
-      try {
-        const replies = JSON.parse(payload).map(q => [q.question, q.answer || q.answers?.join('、') || '已跳过'].filter(Boolean).join('\n'));
-        return replies.join('\n\n') || raw;
-      } catch { return raw; }
-    }).trim();
+  return visibleReplies(clean);
 }
 const stream = (value, time, reasoning) =>
   value

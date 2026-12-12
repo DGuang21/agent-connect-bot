@@ -4,6 +4,7 @@ import {
   command,
   dshPending,
   dshSettings,
+  interactionState,
   dshTasks,
   hub,
   open,
@@ -15,9 +16,8 @@ import { ChatSync } from '../src/relay/sync';
 import { emptyConversation, type Conversation } from '../src/core/kimi';
 import { localAgentIDs } from '../src/core/local-launch';
 
-import { activity } from './activity';
+import { activity } from '../src/core/activity';
 import {
-  asyncQuestions,
   asyncReply,
   approvalFor,
   approvalIdentity,
@@ -26,8 +26,6 @@ import {
   validateModel,
 } from './controls';
 
-const answering = new Set<string>();
-const replied = new Set<string>();
 function features(key: string) {
   const row = hub.session(key),
     device = hub.device(row.deviceId);
@@ -48,9 +46,7 @@ function features(key: string) {
       ...(entry?.conversation.interactions || []),
       ...dshPending(key),
       ...(row.provider.startsWith('codex')
-        ? asyncQuestions(entry?.conversation.turns.at(-1)).filter(
-            (q) => !replied.has(JSON.stringify([key, q.interaction_id])),
-          )
+        ? interactionState.pending(key, entry?.conversation.turns.at(-1))
         : []),
     ]
       .map((f) => approvalFor(row.provider, f))
@@ -295,24 +291,12 @@ async function dispatch(method: string, params: any) {
         pending.kind === 'question'
           ? questionReply(pending.request, params.reply)
           : decisionFor(pending, params.decision, params.scope, params.feedback);
-      const token = JSON.stringify([params.key, params.interaction]);
-      if (answering.has(token)) throw Error('这条审批正在提交');
-      answering.add(token);
-      try {
-        if (pending.id.startsWith('async:') && pending.request.asyncTurn && row.provider.startsWith('codex')) {
-          await command('steer', {
-            key: params.key,
-            text: asyncReply(pending.request, body),
-            messageId: params.messageId,
-          });
-          replied.add(token);
-          if (replied.size > 512) replied.delete(replied.values().next().value!);
-          return null;
-        }
-        return await command('answer', { key: params.key, interaction: pending.id, body });
-      } finally {
-        answering.delete(token);
-      }
+      const isAsync = pending.id.startsWith('async:') && !!pending.request.asyncTurn && row.provider.startsWith('codex');
+      return interactionState.submit(params.key, pending.id, isAsync, () =>
+        isAsync
+          ? command('steer', { key: params.key, text: asyncReply(pending.request, body), messageId: params.messageId })
+          : command('answer', { key: params.key, interaction: pending.id, body }),
+      );
     }
   }
   if (method !== 'watch' && method !== 'history') return command(method, params);

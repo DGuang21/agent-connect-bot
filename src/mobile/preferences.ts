@@ -11,7 +11,7 @@ export function useListPreferences(hostId: string) {
     let cancelled = false;
     void SecureStore.getItemAsync('phone-list-' + hostId).then(raw => {
       if (cancelled || !raw) return;
-      try { const v = JSON.parse(raw); setValue({ grouping: ['recent', 'device', 'project'].includes(v.grouping) ? v.grouping : 'recent', scope: typeof v.scope === 'string' ? v.scope : 'all', running: v.running === true, unread: v.unread === true }); } catch { /* cosmetic */ }
+      try { const v = JSON.parse(raw); setValue({ grouping: ['recent', 'device', 'project', 'agent'].includes(v.grouping) ? v.grouping : 'recent', scope: typeof v.scope === 'string' ? v.scope : 'all', running: v.running === true, unread: v.unread === true }); } catch { /* cosmetic */ }
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [hostId]);

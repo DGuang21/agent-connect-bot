@@ -1,4 +1,4 @@
-import type { Conversation } from '../src/core/kimi';
+import type { Conversation } from './kimi';
 
 // Agent IDs come from provider-owned metadata only. Prompts and tool output
 // are untrusted text, never a source of thread identifiers or process IDs.

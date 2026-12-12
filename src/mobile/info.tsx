@@ -3,6 +3,7 @@ import { Alert, Platform } from 'react-native';
 import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { Section, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
 import { onSubmit, submitLabel } from '@expo/ui/swift-ui/modifiers';
+import { activity } from '../core/activity';
 import type { DeviceOptions } from '../core/agent';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '../relay/protocol';
@@ -12,6 +13,10 @@ import { Action, Group, Row, Sheet, Value } from './ui/form';
 import { Empty } from './ui/empty';
 import { success } from './ui/haptics';
 
+const progress: Record<string, string> = {
+  running: '进行中', in_progress: '进行中', inProgress: '进行中', pending: '等待中', completed: '已完成',
+  failed: '失败', ended: '已结束', stopped: '已停止', cancelled: '已取消', interrupted: '已中断',
+};
 type MCP = { supported: boolean; dispatch: boolean; servers: { name: string; status: string; tools: number }[] };
 // Conversation details and management, presented as a form sheet over the chat.
 export default function ConversationInfo() {
@@ -20,6 +25,7 @@ export default function ConversationInfo() {
   const session = useRelayState(s => s.snapshot.sessions.find(x => x.id === key)), device = useRelayState(s => s.snapshot.devices.find(d => d.id === session?.deviceId));
   const conversation = useRelayState(s => s.key === key ? s.conversation : null), caps = useRelayState(s => s.key === key ? s.capabilities : null);
   const features = useRelayState(s => s.workspace.features), allTasks = useRelayState(s => s.workspace.dispatchTasks), online = useRelayState(s => s.connected && s.online);
+  const { children, jobs } = useMemo(() => conversation ? activity(conversation) : { children: [], jobs: [] }, [conversation]);
   const tasks = useMemo(() => allTasks.filter(t => t.source === key), [allTasks, key]);
   const [options, setOptions] = useState<DeviceOptions | null>(null), [mcp, setMCP] = useState<MCP | null>(null);
   const title = useNativeState(session?.title || ''), [draftTitle, setDraftTitle] = useState(session?.title || '');
@@ -47,6 +53,12 @@ export default function ConversationInfo() {
         <Value label="最近活动">{relativeTime(session.updatedAt) || '—'}</Value>
         <Row title="目录" detail={session.cwd} />
       </Group>
+      {!!children.length && <Group title={`协作 Agent · ${children.length}`}>
+        {children.map(c => <Row key={c.id} title={c.role || c.path || c.id} value={progress[c.status] || c.status} detail={[c.model, c.message || c.prompt].filter(Boolean).join(' · ')} />)}
+      </Group>}
+      {!!jobs.length && <Group title={`后台任务 · ${jobs.filter(j => j.active).length} 进行中`}>
+        {jobs.map(j => <Row key={j.id} title={j.command || j.kind || j.task} value={progress[j.status] || j.status} detail={[j.owner === 'main' ? '' : j.owner, j.message].filter(Boolean).join(' · ')} />)}
+      </Group>}
       {!!conversation?.plan?.length && <Group title={`任务计划 · ${conversation.plan.filter((p: any) => p.status === 'completed').length}/${conversation.plan.length}`}>
         {conversation.plan.map((p: any, i: number) => <Row key={i} icon={p.status === 'completed' ? 'checkmark.circle.fill' : p.status === 'in_progress' ? 'circle.dotted' : 'circle'} title={String(p.step || p.title || p.content || '')} />)}
       </Group>}

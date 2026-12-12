@@ -162,7 +162,9 @@ const hub = new AgentHub(clients, snapshot => {
     if (s && d?.access === 'ready' && d.status === 'online') setTimeout(() => { void select(chatKey).catch(() => {}); }, 0);
   }
 }, id => !hostedByDSH || (id !== 'qoder' && preferences.localAgents?.[id]?.enabled !== false));
-const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand);
+const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand,
+  key => { if (hostedByDSH) emit('dshInteraction', { key }); });
+export const interactionState = relayWorkspace.interactions;
 const relay = new RelayHost({
   load: () => native('load', { provider: 'relay' }),
   save: value => native('save', { provider: 'relay', value }),

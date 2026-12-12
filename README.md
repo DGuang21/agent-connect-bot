@@ -6,11 +6,11 @@
 
 ## DSH 插件
 
-在 DSH 桌面版的「插件管理 → 添加插件」中粘贴 [通用插件包链接](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.39/dsh-agent-connect-0.4.39.tgz)，安装后即可在原生工作区配对和继续对话。支持 macOS 14 及以上，无需自行编译或签名。首次从开发版升级需要重新登录和配对，详见[插件安装说明](dsh-plugin/README.md)。
+在 DSH 桌面版的「插件管理 → 添加插件」中粘贴 [通用插件包链接](https://github.com/DGuang21/agent-connect-bot/releases/download/v0.4.40/dsh-agent-connect-0.4.40.tgz)，安装后即可在原生工作区配对和继续对话。支持 macOS 14 及以上，无需自行编译或签名。首次从开发版升级需要重新登录和配对，详见[插件安装说明](dsh-plugin/README.md)。
 
 ## 手机扫码与服务器中转
 
-手机 App（Expo，iOS 为 SwiftUI / UIKit 原生控件，Android 为 Jetpack Compose）是 Mac 的从端：在 Mac「设置 → 设备 → 手机访问」启用中转并生成二维码，手机扫码后即可浏览已接入的 Agent 与对话，发送消息、附件和模型等选项，处理审批，新建与管理对话。所有流量只经 `https://agent-connect-api.lixapi.cn` 中转（部署在 `txgz` 的 Docker 容器），客户端不提供自定义地址。中转、部署与验证见 [relay.md](docs/relay.md)，手机端结构见 [mobile-refinement.md](docs/mobile-refinement.md)。
+手机 App（Expo，iOS 为 SwiftUI / UIKit 原生控件，Android 为 Jetpack Compose）是 Mac 的从端：在 DSH 插件「设置 → 连接与调度」或独立 Mac 客户端「设置 → 设备 → 手机访问」启用中转并生成二维码，手机扫码后即可浏览已接入的 Agent 与对话，发送消息、附件和模型等选项，处理审批与提问，按 Agent 分组，并在对话信息中查看协作 Agent 和后台任务。所有流量只经 `https://agent-connect-api.lixapi.cn` 中转（部署在 `txgz` 的 Docker 容器），客户端不提供自定义地址。中转、部署与验证见 [relay.md](docs/relay.md)，手机端结构见 [mobile-refinement.md](docs/mobile-refinement.md)。
 
 ## 界面与流程
 

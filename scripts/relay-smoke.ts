@@ -16,6 +16,7 @@ import { AgentHub, type HubAdapter } from '../src/core/hub';
 import type { ChatAgent } from '../src/core/agent';
 import type { Frame, Session, Turn } from '../src/core/kimi';
 
+let answered = '';
 const demos: (() => Promise<void>)[] = [];
 const waitFor = async (check: () => boolean, label: string) => { const end = Date.now() + 15000; while (!check()) { if (Date.now() > end) throw new Error('Timed out: ' + label); await new Promise(resolve => setTimeout(resolve, 25)); } };
 function agent(name: string): ChatAgent & HubAdapter {
@@ -53,9 +54,21 @@ function agent(name: string): ChatAgent & HubAdapter {
       turn.items.push(item); emit(id, { type: 'item.started', turn_id: messageId, item });
       await new Promise(resolve => setTimeout(resolve, 100)); item.text = '手机收发正常：' + text;
       emit(id, { type: 'item.delta', turn_id: messageId, item_id: item.item_id, field: 'text', delta: item.text });
+      if (messageId === 'smoke-id' && name === 'Codex') {
+        const question = { item_id: 'q', type: 'assistant_message', delivery: 'async', questions: [{ title: '继续吗', options: ['继续', '停止'] }] };
+        turn.items.push(question);
+        emit(id, { type: 'item.ended', turn_id: messageId, item: question });
+        return;
+      }
       turn.status = 'completed'; emit(id, { type: 'turn.ended', turn });
     },
     older: async () => ({ turns: [{ turn_id: 'older', ordinal: -1, items: [{ item_id: 'older-message', type: 'assistant_message', text: '更早的历史内容已加载。' }] }], has_more: false }),
+    steer: async (_device, id, text) => {
+      answered = text;
+      const turn = data.get(id)!.at(-1)!;
+      turn.items.push({ type: 'user_message', item_id: 'answer', text });
+      turn.status = 'completed'; emit(id, { type: 'turn.ended', turn });
+    },
     abort: async () => {}, answer: async () => {},
   });
 }
@@ -105,9 +118,15 @@ try {
   const credentials = await pair(); let state: MobileState | undefined;
   mobile = new RelayMobile(credentials, socket, value => { state = value; }, () => { throw new Error('Unexpected revocation'); }); mobile.start();
   await waitFor(() => state?.snapshot.sessions.length === 2, 'all providers and sessions');
-  const original = state!.snapshot.sessions[0]; await mobile.select(original.id); await waitFor(() => state?.conversation.turns.length === 1 && state.chatStatus === '已连接', 'full conversation');
+  const original = state!.snapshot.sessions.find(s => s.provider === 'codex')!; await mobile.select(original.id); await waitFor(() => state?.conversation.turns.length === 1 && state.chatStatus === '已连接', 'full conversation');
   await mobile.request('send', { key: original.id, text: 'RELAY_LOCAL_OK 中文消息', messageId: 'smoke-id' });
   await waitFor(() => !!state?.conversation.turns.some(t => t.items.some(i => i.text?.includes('手机收发正常：RELAY_LOCAL_OK'))), 'streamed reply');
+  await waitFor(() => !!state?.conversation.interactions.some(i => i.interaction_id === 'async:q'), 'async question');
+  const q = state!.conversation.interactions.find(i => i.interaction_id === 'async:q')!.request.questions[0];
+  assert.equal(q.options[0].label, '继续');
+  await mobile.request('answer', { key: original.id, interaction: 'async:q', body: { answers: { [q.id]: { kind: 'single', option_id: q.options[0].id } } } });
+  assert.match(answered, /"answer":"继续"/);
+  await waitFor(() => !state?.conversation.interactions.some(i => i.interaction_id === 'async:q'), 'async question cleared');
   assert.ok(frames.patch > 0 && frames.full === 0, 'current phones receive incremental chat patches');
   await mobile.request('older', { key: original.id }); await waitFor(() => state?.conversation.turns[0].turn_id === 'older', 'older history');
   await mobile.request('attachment', { key: original.id, id: 'a1', name: 'note.txt', mime: 'text/plain', size: 5, field: 'text', offset: 0, total: 5, chunk: 'hello' });
@@ -121,7 +140,7 @@ try {
   host.revoke(secondCredentials.deviceId); await waitFor(() => revoked, 'immediate revocation');
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);
   await host.configure(''); await waitFor(() => !!state?.online && state?.chatStatus === '已连接', 'host reconnect and selection recovery');
-  console.log(`PASS: Go relay + host/mobile pairing, incremental sync (${frames.patch} patches), devices, history, streaming, attachments, send, create, approval, isolated selection, revoke, reconnect.`);
+  console.log(`PASS: Go relay + host/mobile pairing, incremental sync (${frames.patch} patches), devices, history, streaming, attachments, send, create, approval, async question, isolated selection, revoke, reconnect.`);
   }
   if (process.argv.includes('--serve') || preview) {
     const writeLink = async () => { host.pair(); await waitFor(() => !!hostState?.qr, 'UI pairing link'); await writeFile('build/relay-ui-link.private.json', JSON.stringify({ url: hostState!.qr, server }), { mode: 0o600 }); };

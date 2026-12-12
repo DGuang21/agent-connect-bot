@@ -17,7 +17,7 @@ import type { RowAction } from './ui/session-row-types';
 import { color } from './theme';
 import { Welcome } from './welcome';
 
-const grouping: { id: ListGrouping; title: string; icon: 'clock' | 'devices' | 'folder' }[] = [{ id: 'recent', title: '按时间', icon: 'clock' }, { id: 'device', title: '按设备', icon: 'devices' }, { id: 'project', title: '按项目', icon: 'folder' }];
+const grouping: { id: ListGrouping; title: string; icon: 'clock' | 'devices' | 'folder' | 'person.2' }[] = [{ id: 'recent', title: '按时间', icon: 'clock' }, { id: 'agent', title: '按 Agent', icon: 'person.2' }, { id: 'device', title: '按设备', icon: 'devices' }, { id: 'project', title: '按项目', icon: 'folder' }];
 const noActions: readonly SessionAction[] = [];
 
 export default function Home() {

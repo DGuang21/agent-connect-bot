@@ -1,7 +1,7 @@
 import { createContext, memo, useContext, useMemo } from 'react';
 import { Alert, Linking, ScrollView, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { markdownBlocks } from './presentation';
+import { fileReference, markdownBlocks } from './presentation';
 import { color, mono } from './theme';
 import { Icon } from './icon';
 import { tap } from './ui/haptics';
@@ -11,7 +11,7 @@ export const FileOpener = createContext<((path: string) => void) | null>(null);
 // Native Text blocks: system font, Dynamic Type and long-press selection.
 type Span = { text: string; code?: boolean; bold?: boolean; italic?: boolean; link?: string };
 function spans(text: string): Span[] {
-  const out: Span[] = [], re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\s]+\)|(?<![\w*])\*[^*\n]+\*(?!\w))/g;
+  const out: Span[] = [], re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^)\n]+\)|(?<![\w*])\*[^*\n]+\*(?!\w))/g;
   let at = 0;
   for (const m of text.matchAll(re)) {
     if (m.index! > at) out.push({ text: text.slice(at, m.index) });
@@ -27,7 +27,7 @@ function spans(text: string): Span[] {
 }
 function Inline({ text }: { text: string }) {
   const openFile = useContext(FileOpener);
-  const follow = (link: string) => /^https?:/i.test(link) ? void Linking.openURL(link).catch(() => {}) : /^[a-z][a-z\d+.-]*:/i.test(link) && !link.startsWith('sandbox:') ? Alert.alert('不支持的链接', link) : openFile ? openFile(decodeURIComponent(link)) : Alert.alert('文件引用', link);
+  const follow = (link: string) => /^https?:/i.test(link) ? void Linking.openURL(link).catch(() => {}) : /^[a-z][a-z\d+.-]*:/i.test(link) && !link.startsWith('sandbox:') ? Alert.alert('不支持的链接', link) : openFile ? openFile(fileReference(link)) : Alert.alert('文件引用', link);
   return <>{spans(text).map((s, i) => s.code ? <Text key={i} style={{ fontFamily: mono, fontSize: 14, backgroundColor: color.fill }}>{s.text}</Text>
     : s.link ? <Text key={i} accessibilityRole="link" style={{ color: color.tint }} onPress={() => follow(s.link!)}>{s.text}</Text>
     : <Text key={i} style={{ fontWeight: s.bold ? '600' : undefined, fontStyle: s.italic ? 'italic' : undefined }}>{s.text}</Text>)}</>;
