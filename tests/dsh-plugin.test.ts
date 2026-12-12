@@ -6,7 +6,7 @@ import { ConversationPool } from '../src/core/conversation-pool';
 import type { ChatAgent } from '../src/core/agent';
 import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
-import { SessionSource } from '../dsh-plugin/host.mjs';
+import { SessionSource, latestActivity } from '../dsh-plugin/host.mjs';
 import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
 import { agentSections, deriveNodes, matches, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
 
@@ -683,4 +683,54 @@ test('Sidebar sections put DSH, then local Agents, then each remote device, newe
   const day = 86400000, now = Date.parse('2026-12-11T12:00:00');
   const dated = deriveNodes({ ids: ['x', 'y', 'z'], byId: { x: { id: 'x', updatedAt: now - 3600000 }, y: { id: 'y', updatedAt: now - day }, z: { id: 'z', updatedAt: now - 40 * day } } }, new Map(), [], [], undefined);
   assert.deepEqual(timeSections(dated, now).map((s: any) => [s.key, s.nodes.map((n: any) => n.id)]), [['today', ['x']], ['yesterday', ['y']], ['older', ['z']]]);
+});
+
+test('A running turn moves its session to the top before the Agent index catches up', () => {
+  const added: any[] = [];
+  const source = new SessionSource({ emit: (kind: string, s: any) => kind === 'api-session/added' && added.push(s) }, () => ({ call: async () => null, close() {} }) as any);
+  source.updateIndex(snapshot);
+  const id = sessionId(row.id);
+  const before = source.rows.get(id)!.summary.updatedAt;
+  assert.equal(before, Date.parse(row.updatedAt));
+  const t = Date.parse('2026-12-11T08:00:00Z');
+  assert.equal(latestActivity({ turns: [{ started_at: '2026-12-11T07:00:00Z', items: [{ created_at: t / 1000 }] }] }), t);
+  source.touch(id, t);
+  assert.equal(source.rows.get(id)!.summary.updatedAt, t);
+  source.touch(id, t - 1000);
+  assert.equal(source.rows.get(id)!.summary.updatedAt, t);
+  source.updateIndex(snapshot);
+  assert.equal(source.rows.get(id)!.summary.updatedAt, t);
+  const started = Date.now();
+  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: true }] });
+  assert.ok(source.rows.get(id)!.summary.updatedAt >= started);
+  assert.ok(added.length >= 2);
+  source.close();
+});
+
+test('A prompt sent while the remote turn runs waits in DSH\'s queue and goes out when the turn ends', async () => {
+  const calls: { method: string; params: any }[] = [];
+  const source = new SessionSource({ emit() {} }, () => ({ call: async (method: string, params: any) => { calls.push({ method, params }); return method === 'index' ? { ...snapshot, sessions: [{ ...row, isRunning: true }] } : null; }, close() {} }) as any);
+  await source.start();
+  const id = sessionId(row.id);
+  const frames: any[] = [];
+  source.projectionListeners.add((f: any) => frames.push(f));
+  const prompt = (requestId: string, text: string) => ({ sessionId: id, requestId, mode: 'queue', content: [{ type: 'text', text }] });
+  assert.deepEqual(await source.write('prompt', prompt('q1', 'first')), { accepted: true });
+  await source.write('prompt', prompt('q2', 'second'));
+  assert.equal(calls.filter((c) => c.method === 'send').length, 0);
+  const inbox = frames.at(-1).changes[0].val['next-turn'];
+  assert.deepEqual(inbox.map((m: any) => [m.source.rpcId, m.content[0].text]), [['q1', 'first'], ['q2', 'second']]);
+  assert.ok(frames.at(-1).seq > frames[0].seq);
+  await source.updateQueue({ sessionId: id, itemId: inbox[1].id, action: { kind: 'edit', content: [{ type: 'text', text: 'second!' }] } });
+  assert.equal(frames.at(-1).changes[0].val['next-turn'][1].content[0].text, 'second!');
+  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: false }] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.filter((c) => c.method === 'send').map((c) => c.params.text), ['first']);
+  assert.deepEqual(frames.at(-1).changes[0].val['next-turn'].map((m: any) => m.source.rpcId), ['q2']);
+  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: true }] });
+  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: false }] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.filter((c) => c.method === 'send').map((c) => c.params.text), ['first', 'second!']);
+  await assert.rejects(source.updateQueue({ sessionId: id, itemId: inbox[0].id, action: { kind: 'remove' } }));
+  source.close();
 });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-connect",
-  "version": "0.4.29",
+  "version": "0.4.32",
   "description": "Agent Connect for DeepSeek Harness Desktop",
   "type": "module",
   "main": "./host.mjs",

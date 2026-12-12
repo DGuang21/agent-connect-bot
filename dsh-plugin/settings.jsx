@@ -1,6 +1,6 @@
 import { registerSidebar } from './sidebar.jsx';
-import { NATIVE_LIST, registerAgentSidebar } from './agent-sidebar.jsx';
-import { brandIcon, shortDevice } from './brand.mjs';
+import { registerAgentSidebar, setNativeList, usesNativeList } from './agent-sidebar.jsx';
+import { brandIcon } from './brand.mjs';
 import React, { useEffect, useState, useRef, useSyncExternalStore } from 'react';
 import {
   Button,
@@ -652,6 +652,15 @@ function Groups({ store, edit, open, dialog = false }) {
   return (
     <section className="ac-panel">
       {!dialog && <PageHead title="对话分组" />}
+      <Group title="侧栏" list>
+        <Line title="Agent Connect 会话列表" detail="按 Agent 分区、筛选和实时排序；关闭后使用 DSH 原生列表。切换后窗口会重新载入。">
+          <Switch
+            checked={!usesNativeList()}
+            label="Agent Connect 会话列表"
+            onChange={() => setNativeList(!usesNativeList())}
+          />
+        </Line>
+      </Group>
       <Group title="列表显示">
         <div className="ac-controls">
           <SegmentedControl
@@ -728,6 +737,12 @@ function Groups({ store, edit, open, dialog = false }) {
     </section>
   );
 }
+const listSwitch = () => ({
+  id: 'list',
+  label: usesNativeList() ? '改用 Agent Connect 列表' : '改用 DSH 原生列表',
+  separatorBefore: true,
+  run: () => setNativeList(!usesNativeList()),
+});
 export function registerDesktopSettings(ctx, storeFactory, extend) {
   const state = storeFactory(null),
     editor = storeFactory(null);
@@ -751,8 +766,8 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   ctx.on('connection/reset', () => void refresh().catch(() => {}));
   registerSidebar(ctx, extend, rpc);
   registerAgentSidebar(ctx);
-  // Session rows follow cove: an idle row leads with its Agent's mark (DSH keeps
-  // its own status dot while a turn runs or waits), and trails the device it runs on.
+  // In DSH's own list an idle row leads with its Agent's mark (DSH keeps its
+  // status dot while a turn runs or waits); the device is on the hover card.
   ctx.slots.inject('sidebar.session.row.leading', () =>
     ctx.slots.register(
       { name: 'sidebar.session.row.leading', id: 'agent-connect-agent', order: 5 },
@@ -761,22 +776,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
         const icon = origin && brandIcon(origin.provider || origin.agent);
         if (!icon) return null;
         return <img className="ac-row-agent" src={icon} alt="" aria-hidden="true" draggable={false} />;
-      },
-    ),
-  );
-  ctx.slots.inject('sidebar.session.row.trailing', () =>
-    ctx.slots.register(
-      { name: 'sidebar.session.row.trailing', id: 'agent-connect-origin', order: 5 },
-      ({ sessionId, useSessions }) => {
-        const origin = useSessions((s) => s.byId[sessionId]?.projectionValues?.agentConnectOrigin);
-        const mode = useGroups(state)?.mode;
-        if (!origin || origin.local || mode === 'devices') return null;
-        const device = shortDevice(origin.device);
-        return (
-          <span className="ac-row-device" title={'远程 · ' + origin.agent + ' · ' + origin.device}>
-            {device}
-          </span>
-        );
       },
     ),
   );
@@ -817,16 +816,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
               run: () => edit({ action: 'mode', mode: value }),
             })),
             { id: 'manage', label: '管理分组…', separatorBefore: true, run: manage },
-            {
-              id: 'list',
-              label: localStorage.getItem(NATIVE_LIST) === '1' ? '改用 Agent Connect 列表' : '改用 DSH 原生列表',
-              separatorBefore: true,
-              run: () => {
-                if (localStorage.getItem(NATIVE_LIST) === '1') localStorage.removeItem(NATIVE_LIST);
-                else localStorage.setItem(NATIVE_LIST, '1');
-                location.reload();
-              },
-            },
+            listSwitch(),
           ],
         },
       ],
@@ -882,6 +872,15 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
           },
         ];
       },
+    }),
+  );
+  // DSH's flat list has no workspace rows, so every session menu carries the switch too.
+  ctx.effect(() =>
+    ctx.contextMenus.register({
+      id: 'agent-connect.list',
+      target: 'session',
+      order: 990,
+      resolve: () => [{ ...listSwitch(), icon: { key: 'agent-connect.groups' } }],
     }),
   );
   const pages = [

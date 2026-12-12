@@ -25,6 +25,13 @@ import { AGENTS, PENDING, agentSections, deriveNodes, leaf, matches, projectSect
 // each row. Data, navigation and menus are DSH's own; only the layout differs.
 const PREFS = 'agent-connect.sidebar.v1';
 export const NATIVE_LIST = 'agent-connect.sidebar.native';
+export const usesNativeList = () => localStorage.getItem(NATIVE_LIST) === '1';
+// The shell registers the sidebar region once, so a switch reloads the window.
+export function setNativeList(native) {
+  if (native) localStorage.setItem(NATIVE_LIST, '1');
+  else localStorage.removeItem(NATIVE_LIST);
+  location.reload();
+}
 const DEFAULTS = { groupBy: 'agent', scope: 'all', status: [], archived: false, collapsed: {} };
 const AGENT_ROWS = 6;
 const STATUS = [
@@ -578,10 +585,7 @@ export function AgentSidebar(props) {
     else if (id === 'clear') {
       setPrefs({ scope: 'all', status: [] });
       setMenu('');
-    } else if (id === 'native') {
-      localStorage.setItem(NATIVE_LIST, '1');
-      location.reload();
-    }
+    } else if (id === 'native') setNativeList(true);
   };
 
   return (
@@ -703,7 +707,7 @@ export function AgentSidebar(props) {
 }
 
 export function registerAgentSidebar(ctx) {
-  if (localStorage.getItem(NATIVE_LIST) === '1') return;
+  if (usesNativeList()) return;
   const Region = (props) => <AgentSidebar {...props} ctx={ctx} />;
   ctx.slots.inject('sidebar.workspaces', () =>
     ctx.slots.register({ name: 'sidebar.workspaces', priority: -10 }, Region),

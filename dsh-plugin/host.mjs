@@ -41,6 +41,54 @@ function firstPrompt(conversation) {
         if (title) return title;
       }
 }
+const stamp = (value) => {
+  const ms = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+};
+// The newest moment a watched conversation shows activity. Agents refresh their
+// own index only when a turn ends, so a running turn would otherwise keep the
+// time of the previous one.
+export function latestActivity(conversation) {
+  let latest = 0;
+  for (const turn of conversation?.turns || []) {
+    for (const v of [turn.started_at, turn.created_at, turn.ended_at, turn.completed_at]) latest = Math.max(latest, stamp(v));
+    for (const item of turn.items || [])
+      for (const v of [item.started_at, item.created_at, item.ended_at, item.completed_at]) latest = Math.max(latest, stamp(v));
+  }
+  return Math.min(latest, Date.now());
+}
+// DSH reads queued prompts from the inbox projection on its control stream;
+// imported sessions add their own changes to the native frames.
+async function* withQueueFrames(frames, source, signal) {
+  const pending = [];
+  let wake;
+  const push = (frame) => {
+    pending.push(frame);
+    wake?.();
+  };
+  source.projectionListeners.add(push);
+  const it = frames[Symbol.asyncIterator]();
+  let next = it.next();
+  try {
+    while (!signal?.aborted) {
+      if (pending.length) {
+        yield pending.shift();
+        continue;
+      }
+      const result = await Promise.race([next, new Promise((resolve) => (wake = () => resolve(null)))]);
+      wake = undefined;
+      if (!result) continue;
+      if (result.done) return;
+      yield result.value;
+      if (result.value.type === 'baseline')
+        for (const [id, queue] of source.queues) if (queue.items.length) source.publishInbox(id);
+      next = it.next();
+    }
+  } finally {
+    source.projectionListeners.delete(push);
+    await it.return?.();
+  }
+}
 const unsupported = () => {
   throw Error('当前接入的 Agent 不支持此项 DSH 操作');
 };
@@ -60,6 +108,12 @@ export class SessionSource {
   }
   rows = new Map();
   titles = new Map();
+  activity = new Map();
+  // Prompts sent while the remote turn runs wait here, shown through DSH's
+  // inbox projection, and go out one per turn once the Agent is idle.
+  queues = new Map();
+  inboxSeqs = new Map();
+  projectionListeners = new Set();
   threads = new Map();
   receipts = new Map();
   disposed = false;
@@ -82,6 +136,87 @@ export class SessionSource {
       },
     };
     this.ctx.emit('api-session/added', row.summary);
+  }
+  remoteRunning(id) {
+    const turns = this.threads.get(id)?.history.conversation.turns;
+    if (turns?.length) return turns.at(-1).status === 'running';
+    return !!this.rows.get(id)?.summary.running;
+  }
+  inbox(id) {
+    const items = this.queues.get(id)?.items || [];
+    return {
+      'next-turn': items.map((q) => ({
+        id: q.id,
+        role: 'user',
+        source: { kind: 'user', rpcId: q.request.requestId },
+        content: q.request.content,
+      })),
+      'next-step': [],
+    };
+  }
+  publishInbox(id) {
+    const cursor = this.threads.get(id)?.history.cursor ?? 0;
+    const seq = Math.max((this.inboxSeqs.get(id) ?? -1) + 1, cursor + 1);
+    this.inboxSeqs.set(id, seq);
+    const frame = { type: 'projection', sessionId: id, seq, changes: [{ key: 'inbox', val: this.inbox(id) }] };
+    for (const fn of this.projectionListeners) fn(frame);
+  }
+  enqueue(id, request) {
+    let queue = this.queues.get(id);
+    if (!queue) this.queues.set(id, (queue = { items: [], inFlight: null }));
+    queue.items.push({ id: 'agent-connect-queued-' + request.requestId, request });
+    this.publishInbox(id);
+  }
+  // One queued prompt per idle turn; the next waits for that turn to be seen.
+  flushQueue(id) {
+    const queue = this.queues.get(id);
+    if (!queue) return;
+    // Seeing the turn run means the previous delivery has started.
+    if (this.remoteRunning(id)) {
+      queue.inFlight = null;
+      return;
+    }
+    if (!queue.items.length) return;
+    const turns = this.threads.get(id)?.history.conversation.turns.length ?? 0;
+    if (queue.inFlight && queue.inFlight.turns >= turns && Date.now() - queue.inFlight.at < 120000) return;
+    const next = queue.items.shift();
+    queue.inFlight = { turns, at: Date.now() };
+    this.publishInbox(id);
+    this.deliver(id, next.request).catch((error) => {
+      this.ctx.logger?.warn?.('Agent Connect queued prompt: ' + error.message);
+      this.ctx.emit('api-session/error', id, '排队消息发送失败：' + error.message);
+    });
+  }
+  async updateQueue(request) {
+    const id = request.sessionId,
+      queue = this.queues.get(id),
+      index = queue?.items.findIndex((q) => q.id === request.itemId) ?? -1;
+    if (index < 0) throw Error('这条排队消息已经发出或被移除');
+    const item = queue.items[index],
+      action = request.action;
+    if (action.kind === 'edit') {
+      const text = (action.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      if (!text.trim()) throw Error('请输入消息');
+      queue.items[index] = { ...item, request: { ...item.request, content: [{ type: 'text', text }] } };
+    } else if (action.kind === 'remove') {
+      queue.items.splice(index, 1);
+    } else if (action.kind === 'steer') {
+      if (!this.remoteRunning(id)) throw Error('当前一轮已经结束，消息会在下一轮发出');
+      queue.items.splice(index, 1);
+      this.publishInbox(id);
+      return this.deliver(id, { ...item.request, mode: 'steer' });
+    } else throw Error('不支持的队列操作');
+    this.publishInbox(id);
+    return { accepted: true };
+  }
+  // A running turn reports activity on every frame; the list moves at most twice a minute.
+  touch(id, at) {
+    if (!(at > (this.activity.get(id) || 0))) return;
+    this.activity.set(id, at);
+    const entry = this.rows.get(id);
+    if (!entry || at - entry.summary.updatedAt < 30000) return;
+    entry.summary = { ...entry.summary, updatedAt: at };
+    this.ctx.emit('api-session/added', entry.summary);
   }
   retitle(id, conversation) {
     const entry = this.rows.get(id);
@@ -110,6 +245,12 @@ export class SessionSource {
           if (thread) {
             const frames = thread.history.update(data);
             this.retitle(sessionId(data.key), thread.history.conversation);
+            const conversation = thread.history.conversation;
+            this.touch(
+              sessionId(data.key),
+              conversation.turns.at(-1)?.status === 'running' ? Date.now() : latestActivity(conversation),
+            );
+            this.flushQueue(sessionId(data.key));
             if (data.features) this.changed(sessionId(data.key));
             for (const notify of thread.listeners) notify(frames);
           }
@@ -156,7 +297,9 @@ export class SessionSource {
       const id = sessionId(row.id),
         old = this.rows.get(id);
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
-      const updatedAt = Date.parse(row.updatedAt) || 0,
+      // A turn seen starting counts as activity now; the index catches up when it ends.
+      if (row.isRunning && !old?.summary.running) this.activity.set(id, Math.max(this.activity.get(id) || 0, Date.now()));
+      const updatedAt = Math.max(Date.parse(row.updatedAt) || 0, this.activity.get(id) || 0),
         cwd = row.cwd || '/';
       const summary = {
         sessionId: id,
@@ -198,10 +341,15 @@ export class SessionSource {
         this.selections.delete(id);
         this.revisions.delete(id);
         this.titles.delete(id);
+        this.activity.delete(id);
         this.uploads.revoke(id);
         this.attachments.delete(id);
       }
     this.rows = next;
+    for (const id of this.queues.keys()) {
+      if (!next.has(id)) this.queues.delete(id);
+      else this.flushQueue(id);
+    }
     this.groups = deviceProjects(next, devices);
     for (const change of this.groupListeners) change();
   }
@@ -260,7 +408,11 @@ export class SessionSource {
           queue = [];
           opened = true;
           generation = thread.history.generation;
-          yield thread.history.opening(request, this.rows.get(id).summary);
+          const summary = this.rows.get(id).summary;
+          yield thread.history.opening(request, {
+            ...summary,
+            projections: { ...summary.projections, values: { ...summary.projections.values, inbox: this.inbox(id) } },
+          });
         } else if (overflow) throw Error('会话积压过多，请重新打开以同步');
         else if (opened && queue.length) {
           const batch = queue;
@@ -317,10 +469,30 @@ export class SessionSource {
     }
     const key = JSON.stringify([id, request.requestId]);
     if (this.receipts.has(key)) return this.receipts.get(key);
+    if (!Array.isArray(request.content) || !request.requestId) throw Error('消息无效');
+    if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length)) {
+      const queued = { accepted: true };
+      this.receipts.set(key, queued);
+      this.enqueue(id, request);
+      return queued;
+    }
+    const sent = this.deliver(id, request);
+    this.receipts.set(key, sent);
+    try {
+      return await sent;
+    } catch (error) {
+      this.receipts.delete(key);
+      throw error;
+    } finally {
+      if (this.receipts.size > 1024) this.receipts.delete(this.receipts.keys().next().value);
+    }
+  }
+  async deliver(id, request) {
+    const row = this.rows.get(id)?.row;
+    if (!row) throw Error('找不到该会话');
     const parts = request.content;
-    if (!Array.isArray(parts) || !request.requestId) throw Error('消息无效');
     let undo, reservation;
-    const sent = (async () => {
+    try {
       const text = parts
         .filter((p) => p.type === 'text')
         .map((p) => p.text)
@@ -355,17 +527,10 @@ export class SessionSource {
         }
       reservation.commit();
       return { accepted: true };
-    })();
-    this.receipts.set(key, sent);
-    try {
-      return await sent;
     } catch (error) {
-      this.receipts.delete(key);
       undo?.();
       reservation?.release();
       throw error;
-    } finally {
-      if (this.receipts.size > 1024) this.receipts.delete(this.receipts.keys().next().value);
     }
   }
   close() {
@@ -461,7 +626,8 @@ export function apply(ctx) {
       await source.call('sessionAction', { key: row.id, action: 'rename', value: r.title });
       return { title: r.title, seq: Math.max(0, source.threads.get(r.sessionId)?.history.cursor ?? 0) };
     }),
-    updateQueue: routed(unsupported),
+    updateQueue: routed((r) => source.updateQueue(r)),
+    control: (original, signal) => withQueueFrames(original(signal), source, signal),
     attachment: routed(async (r) => {
       const ref = source.attachments.get(r.sessionId)?.get(r.attachment?.attachmentId);
       if (!ref) throw Error('这张图片不属于当前会话');
