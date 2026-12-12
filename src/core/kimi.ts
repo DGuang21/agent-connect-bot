@@ -5,14 +5,14 @@ import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
 import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, type ModelOption, textAttachments } from './agent';
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
-export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string };
+export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
 /** What the host reports as in effect for the conversation, so menus show real values instead of "default". */
 export type ActiveSettings = { model?: string; effort?: string; permission?: string };
-export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
+export type Conversation = { model?: string; effort?: string; permission?: string; diffs?: Record<string, string>; turns: Turn[]; interactions: Frame[]; hasMore: boolean; agentId?: string; error?: string; plan?: any[]; goal?: any; usage?: any; context?: ContextUsage; status?: string; compacting?: boolean; tasks?: Frame[]; endedTasks?: Frame[]; notice?: { level: string; title: string; detail?: string; code?: string } };
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
@@ -32,6 +32,11 @@ export function kimiModels(items: any[]): ModelOption[] {
 }
 /** Kimi Code's own wording for its permission modes. */
 const kimiPermissionDetail: Record<string, string> = { manual: '仅自动读取，其余操作逐一向你确认', yolo: '自动完成常规修改和命令；高危操作、提问和计划仍会问你', auto: '所有操作和判断自动完成；只有计划模式下的计划仍会等你审阅' };
+function kimiPermissions(api:any) {
+  const body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
+  const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
+  return (prompt?.permission_mode?.enum || []).map((id:string) => ({ id, name:({ manual:'始终询问', yolo:'必要时询问', auto:'完全自动' } as Record<string,string>)[id] || id, detail:kimiPermissionDetail[id] }));
+}
 export class ApiError extends Error { constructor(public status: number, public code: number, message: string) { super(message); } }
 const AUTH = 'https://auth.kimi.com';
 const REMOTE = 'https://code-rc.kimi.com';
@@ -113,10 +118,14 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   // Kimi re-sends pending interactions after every accepted subscription; ones
   // that ended while disconnected get no frame, so the reset clears them first.
   if (frame.type === 'interaction' && frame.reset === true) return { ...state, interactions: [] };
-  if (frame.type === 'task.list') return { ...state, tasks: (frame.tasks || []).filter((t: any) => t?.task_id) };
-  if (frame.type === 'task' && frame.task_id) {
-    const { type: _type, session_id: _session, event_created_at: _at, ...task } = frame, rest = (state.tasks || []).filter(t => t.task_id !== frame.task_id);
-    return { ...state, tasks: frame.status === 'ended' ? rest : [...rest, task] };
+  if (frame.type === 'task.list' || frame.type === 'task' && frame.task_id) {
+    const owner = frame.agent_id || 'main';
+    const rest = (state.tasks || []).filter(t => (t.agent_id || 'main') !== owner || (frame.type === 'task' && t.task_id !== frame.task_id));
+    if (frame.type === 'task.list') return { ...state, tasks: [...rest, ...(frame.tasks || []).filter((t: any) => t?.task_id).map((t: any) => ({ ...t, agent_id:owner }))] };
+    const { type: _type, session_id: _session, event_created_at: _at, ...value } = frame;
+    const task = { ...value, agent_id:owner };
+    const ended = (state.endedTasks || []).filter(t => t.agent_id !== owner || t.task_id !== frame.task_id);
+    return frame.status === 'ended' ? { ...state, tasks:rest, endedTasks:[task, ...ended].slice(0,40) } : { ...state, tasks:[...rest,task], endedTasks:ended };
   }
   if (frame.type === 'notice' && typeof frame.title === 'string') return { ...state, notice: { level: frame.level || 'info', title: frame.title, ...(frame.detail ? { detail: frame.detail } : {}), ...(frame.code ? { code: frame.code } : {}) } };
   // A finished step lands in `steps` by index; `retry` replaces the turn's copy and its absence clears it.
@@ -162,6 +171,54 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
     });
     return { ...turn, items };
   }) };
+}
+
+// Task commands share the subscribed session socket. A viewer renews a short
+// output lease. Closing the pane or losing the socket never replays a command.
+export class KimiTaskPort {
+  private pending = new Map<string, (error?: string, task?: Frame) => void>();
+  private tails = new Map<string, { text:string; offset:number; timer?: ReturnType<typeof setTimeout>; ready:Promise<Frame> }>();
+  constructor(private session:string, private uuid:()=>string, private transmit:(s:string)=>boolean) {}
+  private request(task:Frame, action:string):Promise<Frame> {
+    const id = this.uuid();
+    return new Promise((resolve,reject) => {
+      const timer = setTimeout(() => this.pending.get(id)?.('任务请求超时，请刷新状态'), 12000);
+      this.pending.set(id,(error,value) => {
+        this.pending.delete(id); clearTimeout(timer);
+        if (error) reject(Error(error)); else resolve(value || {});
+      });
+      if (!this.transmit(JSON.stringify({ type:'task.' + action, request_id:id, session_id:this.session, agent_id:task.agent_id || 'main',
+        task_id:task.task_id, ...(action === 'watch' && {tail_bytes:32768}) }))) this.pending.get(id)?.('任务连接已断开');
+    });
+  }
+  async run(task:Frame, action:'watch'|'stop'|'background') {
+    if (!['watch','stop','background'].includes(action)) throw Error('未知任务操作');
+    if (action !== 'watch') return this.request(task,action);
+    const key = JSON.stringify([task.agent_id || 'main',task.task_id]);
+    let tail = this.tails.get(key);
+    if (!tail) {
+      if (this.tails.size >= 6) throw Error('打开的输出过多，请稍后重试');
+      tail = { text:'', offset:-1, ready:this.request(task,action) };
+      this.tails.set(key,tail);
+    }
+    clearTimeout(tail.timer);
+    tail.timer = setTimeout(() => { this.tails.delete(key); void this.request(task,'unwatch').catch(() => {}); }, 10000);
+    try { await tail.ready; } catch (error) { clearTimeout(tail.timer); this.tails.delete(key); throw error; }
+    return { output:tail.text, offset:tail.offset };
+  }
+  receive(frame:Frame) {
+    if (frame.type === 'response') this.pending.get(frame.request_id)?.(frame.code === 0 ? undefined : frame.msg || '主机不支持此操作',frame.task);
+    if (frame.type !== 'task.output' || frame.session_id !== this.session || typeof frame.text !== 'string') return;
+    const tail = this.tails.get(JSON.stringify([frame.agent_id,frame.task_id]));
+    if (!tail || !Number.isSafeInteger(frame.offset) || frame.offset <= tail.offset) return;
+    tail.offset = frame.offset;
+    tail.text = (tail.text + frame.text).slice(-32768);
+  }
+  close() {
+    for (const tail of this.tails.values()) clearTimeout(tail.timer);
+    this.tails.clear();
+    for (const reject of this.pending.values()) reject('任务连接已断开，请刷新状态');
+  }
 }
 
 export class KimiClient {
@@ -304,7 +361,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: (prompt?.permission_mode?.enum || []).map((id: string) => ({ id, name: ({ manual: '始终询问', yolo: '必要时询问', auto: '完全自动' } as Record<string, string>)[id] || id, ...(kimiPermissionDetail[id] ? { detail: kimiPermissionDetail[id] } : {}) })), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+    return { permissions: kimiPermissions(api), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -328,7 +385,7 @@ export class KimiClient {
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
       if (modelResult.status === 'rejected') this.management.delete(device);
       const defaults = await this.hostDefaults(device, schema);
-      return { actions, models: kimiModels(models.items), defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
+      return { actions, permissions:kimiPermissions(schema), models: kimiModels(models.items), defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
     })().catch(error => { this.management.delete(device); throw error; }));
     return this.management.get(device)!;
   }
@@ -408,6 +465,18 @@ export class KimiClient {
     if (servers.status === 'rejected') throw servers.reason;
     return kimiMcpRows(servers.value, auth.status === 'fulfilled' ? auth.value : [], tools.status === 'fulfilled' ? tools.value?.tools : undefined);
   }
+  async childHistory(device: string, session: string, child: string, cursor?: number) {
+    const page = await this.request<{turns: Turn[]; has_more: boolean}>(this.path(device,
+      '/api/v1/sessions/' + encodeURIComponent(session) + '/agents/' + encodeURIComponent(child) + '/turns?page_size=12' +
+      (Number.isSafeInteger(cursor) ? '&before_ordinal=' + cursor : '')));
+    return { turns:page.turns, cursor: page.has_more ? page.turns[0]?.ordinal : undefined };
+  }
+  private taskPorts = new Map<string, KimiTaskPort>();
+  taskCommand(device:string, session:string, task:Frame, action:'watch'|'stop'|'background') {
+    const port = this.taskPorts.get(JSON.stringify([device,session]));
+    if (!port) throw Error('任务连接正在恢复，请稍后重试');
+    return port.run(task,action);
+  }
   answer(device: string, session: string, interaction: string, body: unknown) { return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/interactions/${encodeURIComponent(interaction)}`), kimiAnswer(body)); }
   older(device: string, session: string, agent: string, ordinal: number) { return this.request<{ turns: Turn[]; has_more: boolean }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/${encodeURIComponent(agent)}/turns?before_ordinal=${ordinal}&page_size=30`)); }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (state: string) => void) {
@@ -443,7 +512,12 @@ export class KimiClient {
           if (Date.now() - lastFrame > 25000) { this.io.trace?.('connection', { provider: 'kimi', device, phase: 'watchdog', silent: Date.now() - lastFrame }); drop(); return; }
           if (opened && Date.now() - lastSent >= 10000) transmit('{"type":"pong"}');
         }, 5000);
-        const cleanup = () => { clearInterval(watchdog); clearTimeout(subscribeTimer); };
+        const portKey = JSON.stringify([device,session]);
+        const port = new KimiTaskPort(session || '', () => this.io.uuid(), data => transmit(data));
+        const cleanup = () => {
+          if (this.taskPorts.get(portKey) === port) this.taskPorts.delete(portKey);
+          port.close(); clearInterval(watchdog); clearTimeout(subscribeTimer);
+        };
         teardown = () => { if (closed) return; closed = true; cleanup(); try { ws.close(); } catch { /* already closed */ } };
         // onerror and onclose can both fire for one socket; only the first counts.
         const reconnect = () => {
@@ -474,10 +548,13 @@ export class KimiClient {
           if (!frame || typeof frame !== 'object') return;
           if (frame.type === 'ping') { transmit('{"type":"pong"}'); proven(); return; }
           if (frame.type === 'pong') return;
+          if (frame.type === 'task.output' || frame.type === 'response' && frame.request_id !== subscribeId) {
+            port.receive(frame); return;
+          }
           if (frame.type === 'response') {
             if (!session || frame.request_id !== subscribeId) return;
             subscribeId = '';
-            if (frame.code === 0) { subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
+            if (frame.code === 0) { this.taskPorts.set(portKey,port); subscribeRetries = 0; emit({ type: 'interaction', reset: true, session_id: session }); return; }
             const message = frame.msg || '订阅失败';
             // Permanent errors are reported once; others retry on this socket like the official client.
             if (permanentSubscribeCodes.has(frame.code)) { onStatus(frame.code === 40401 ? '会话不存在或已删除' : message); emit({ type: 'turns.failed', session_id: session, code: frame.code, msg: frame.code === 40401 ? '会话不存在或已删除' : message }); return; }

@@ -6,6 +6,32 @@ const session = (id: string, updated: string): Session => ({ id, title: id, upda
 function adapter(overrides: Partial<HubAdapter> = {}): HubAdapter {
   return { restore: async () => true, authorized: true, devices: async () => ({ devices: [{ device_id: 'same-device', alias: 'Mac', status: 'online', pairing: 'paired' }] }), sessions: async () => ({ items: [session('same-session', '2026-11-27T01:00:00Z')], has_more: false }), ...overrides };
 }
+test('transient discovery does not erase a verified Codex row, explicit unpairing still removes it', async()=>{
+  const device={device_id:'host',alias:'Mac',status:'online',pairing:'paired' as const};
+  let n=0, reads=0;
+  const a=adapter({
+    devices:async()=> {
+      n++;
+      if(n===1 || n===5) return {devices:[device]};
+      if(n<=3) return {devices:[],unavailable:[device]};
+      if(n===4) return {devices:[{...device,pairing:'unknown' as const,checkFailed:true}]};
+      return {devices:[{...device,pairing:'unpaired' as const}]};
+    },
+    sessions:async()=>{reads++;return {items:[session('test','2026-10-11T00:00:00Z')],has_more:false};},
+  });
+  const hub=new AgentHub({codex:a},()=>{});
+  await hub.restore();await hub.refresh();
+  const row=hub.snapshot().sessions[0];
+  assert.ok(row);
+  for(let i=0;i<3;i++){
+    await hub.refresh();const state=hub.snapshot();
+    assert.deepEqual(state.sessions,[row]);assert.equal(state.devices[0].status,'offline');
+    assert.equal(state.devices[0].access,'unknown');assert.equal(reads,1);
+  }
+  await hub.refresh();assert.equal(hub.snapshot().devices[0].access,'ready');assert.equal(reads,2);
+  await hub.refresh();assert.equal(hub.snapshot().sessions.length,0);
+});
+
 test('identical device events do not republish the inbox, but activity and unread changes do', async () => {
   let notifications = 0;
   const hub = new AgentHub({ codex: adapter() }, () => notifications++);

@@ -124,7 +124,9 @@ test('DSH adds a second workspace, restores isolated host IDs, and routes by acc
   assert.deepEqual(saved.get(secondKey).pairedEnvironmentIds, ['host', 'new']);
   assert.deepEqual(saved.get('codex'), original);
   state.fail = 'a';
-  assert.deepEqual((await restarted.devices()).devices.map(d => d.device_id), [scoped]);
+  const degraded = await restarted.devices();
+  assert.deepEqual(degraded.devices.map(d => d.device_id), [scoped]);
+  assert.deepEqual(degraded.unavailable.map(d=>d.device_id),['host','other']);
   assert.ok(restarted.list()[0].error);
   assert.equal(restarted.list()[1].error, undefined);
 });

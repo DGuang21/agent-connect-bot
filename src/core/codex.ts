@@ -3,7 +3,7 @@ import { codexConsumerUsageURL, consumerUsageRequest, parseConsumerUsage } from 
 import { codexUsageQuery, codexUsageSplit, codexUsageError, parseCodexUsage, CodexUsageDetails, type CodexUsageRow } from './codex-usage';
 import { checkedArtifact } from './artifacts';
 import { CodexRemoteStream, base64, type CodexSocketIO, type Enrollment, type KeyIdentity } from './codex-stream';
-import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
+import { classifyFailure, HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
 import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
 import type { AppStream } from './stdio';
@@ -21,20 +21,58 @@ const CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 export const codexActiveWriter = /thread \S+ already has an active writer/i;
 export const codexActiveWriterStatus = '这个对话正在另一个 Codex 窗口中打开，这里只能查看';
+function subagent(thread:any) {
+  return Boolean(thread.parentThreadId || thread.source?.subAgent?.thread_spawn || thread.source?.subAgent?.threadSpawn);
+}
+function pendingFlag(status:any) {
+  return status?.activeFlags?.includes('waitingOnUserInput') ? 'question' : status?.activeFlags?.includes('waitingOnApproval') ? 'approval' : undefined;
+}
 export function codexSession(thread: any): Session {
-  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
+  return { id: thread.id, title: thread.name || thread.title || thread.preview?.slice(0, 90) || 'Codex 会话', last_prompt: thread.preview, cwd: typeof thread.cwd === 'string' ? thread.cwd : thread.cwd?.path, updated_at: iso(thread.updatedAt || thread.createdAt || Date.now() / 1000), ...(pendingFlag(thread.status) && { pending_interaction:pendingFlag(thread.status) }), activity: thread.status?.type === 'active' ? 'turn' : 'idle' };
 }
 // Legacy approvals (execCommandApproval, applyPatchApproval) name the thread `conversationId`.
 const threadOf = (p: any): string | undefined => p?.threadId ?? p?.conversationId;
 const changesText = (changes: any) => (Array.isArray(changes) ? changes : []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n');
 export function codexItem(item: any): Item {
   const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex', ...(typeof item.durationMs === 'number' ? { duration_ms: item.durationMs } : {}) };
-  if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) => c.text || (c.type === 'image' ? '[图片]' : '')).join('\n') };
+  if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) =>
+    c.text || (/image/i.test(c.type) ? '[图片]' : /audio/i.test(c.type) ? '[音频]' : c.name || '')).join('\n') };
+  if (item.type === 'agentMessage' && item.questions?.length) {
+    return { ...base, type: 'assistant_message', text: item.text || '', phase: item.phase, delivery: item.delivery, questions: item.questions };
+  }
   if (item.type === 'agentMessage' || item.type === 'plan') return { ...base, type: item.type === 'plan' ? 'plan' : 'assistant_message', text: item.text || '', ...(item.phase ? { phase: item.phase } : {}) };
   if (item.type === 'reasoning') return { ...base, type: 'reasoning', text: [...(item.summary || []), ...(item.content || [])].join('\n') };
-  if (item.type === 'commandExecution') return { ...base, type: 'tool_call', name: '终端', input_text: item.command, output: item.aggregatedOutput || '' };
+  if (item.type === 'commandExecution') return { ...base, type: 'tool_call', name: '终端', ...(item.processId && { process_id: item.processId }), input_text: item.command, output: item.aggregatedOutput || '' };
   if (item.type === 'fileChange') return { ...base, type: 'file_change', name: '文件修改', changes: item.changes, input_text: changesText(item.changes) };
-  if (item.type === 'collabAgentToolCall') return { ...base, type: 'subagent', name: item.tool || '协作 Agent', input_text: item.prompt || '', output: JSON.stringify(item.agentsStates || item.receiverThreadIds || {}, null, 2) };
+  if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
+    const names: Record<string,string> = { spawnAgent: '启动', sendInput: '追加指令', resumeAgent: '恢复', wait: '等待', closeAgent: '关闭',
+      sendMessage: '发送消息', followupTask: '继续任务', interruptAgent: '中断', listAgents: '列出', started:'已启动', interacted:'交互', interrupted:'已中断', completed:'已完成' };
+    const action = item.tool || item.kind;
+    const ids = [...new Set<string>([...(item.receiverThreadIds || []), ...Object.keys(item.agentsStates || {}), item.agentThreadId].filter(Boolean))];
+    const agent_refs = ids.filter(id => id !== item.senderThreadId).map(agent_id => ({
+      agent_id, path: item.agentPath, model: item.model, effort: item.reasoningEffort, action,
+      status: item.agentsStates?.[agent_id]?.status || (item.kind === 'started' ? 'running' : item.kind !== 'interacted' ? item.kind : undefined),
+      message: item.agentsStates?.[agent_id]?.message,
+    }));
+    return { ...base, type: 'subagent', name: '子 Agent · ' + (names[action] || action || '协作'), agent_refs,
+      sender: item.senderThreadId, input_text: item.prompt || item.agentPath || '',
+      output: agent_refs.map(r => [r.path || r.agent_id, r.status, r.message].filter(Boolean).join(' · ')).join('\n') };
+  }
+  if (item.type === 'functionCallOutput') return { ...base, type:'tool_call', name:[item.namespace,item.name].filter(Boolean).join(' · '),
+    output: typeof item.output === 'string' ? item.output : (item.output || []).map((v:any)=>v.text || '[附件]').join('\n') };
+  if (item.type === 'enteredReviewMode' || item.type === 'exitedReviewMode') return { ...base, type:'system', name:item.type==='enteredReviewMode'?'开始审查':'审查结束', output:item.review };
+  if (item.type === 'webSearch') return { ...base, type:'tool_call', name:'网页搜索', input_text:item.query || '', output: item.action ? JSON.stringify(item.action) : '' };
+  if (item.type === 'contextCompaction') return { ...base, type:'system', name:'上下文已压缩', input_text:'' };
+  if (item.type === 'imageView') return { ...base, type:'tool_call', name:'查看图片', input_text:item.path };
+  if (item.type === 'imageGeneration') return { ...base, type:'tool_call', name:'生成图片', input_text:item.revisedPrompt, output:item.savedPath || '' };
+  if (item.type === 'sleep') return { ...base, type:'tool_call', name:'等待', input_text: item.durationMs / 1000 + ' 秒' };
+  if (item.type === 'dynamicToolCall' || item.type === 'mcpToolCall') {
+    const parts = item.contentItems || item.result?.content || [];
+    return { ...base, type:'tool_call', name:[item.server || item.namespace, item.tool].filter(Boolean).join(' · '),
+      input_text:JSON.stringify(item.arguments ?? {}), status: item.error || item.success === false || item.status === 'failed' ? 'failed' : base.status,
+      output: item.error?.message || parts.map((v:any) => v.text || (/image/i.test(v.type) ? '[图片]' : '')).join('\n') ||
+        (typeof item.result === 'string' ? item.result : item.result?.structuredContent ? JSON.stringify(item.result.structuredContent) : '') };
+  }
   return { ...base, type: 'tool_call', name: item.tool || item.name || item.type, input_text: JSON.stringify(item.arguments ?? item.input ?? {}), output: typeof item.result === 'string' ? item.result : item.result ? JSON.stringify(item.result) : '' };
 }
 /** `model/list` rows with the reasoning levels each model advertises; hidden models stay out. */
@@ -131,7 +169,16 @@ export class CodexClient {
   private liveStreams = new Set<AppStream>();
   private connectionGeneration = 0;
   private freshThreads = new Map<string, AppStream>();
-  private historyCursors = new Map<string, string>();
+  // Cursors belong to an anchor turn. Different consumers can page the same
+  // thread independently, including a new DSH view after its last lease expired.
+  private historyPages = new Map<string, Map<number, string>>();
+  private rememberPage(key: string, ordinal: number, cursor?: string) {
+    if (!cursor) return;
+    let pages = this.historyPages.get(key);
+    if (!pages) this.historyPages.set(key, pages = new Map());
+    pages.set(ordinal, cursor);
+    if (this.historyPages.size > 256) this.historyPages.delete(this.historyPages.keys().next().value!);
+  }
   private threadModels = new Map<string, string>();
   /** Settings `thread/start` reported, shown until the thread has a rollout to resume. */
   /** Open watchers by thread, so overrides that took effect with `turn/start` show up (Codex sends no notification for them). */
@@ -260,7 +307,7 @@ export class CodexClient {
   private async backend(tail: string, body?: unknown) {
     let result = await this.json(BASE + tail, body, await this.authHeaders());
     if (result.status === 401) result = await this.json(BASE + tail, body, await this.authHeaders(true));
-    if (result.status < 200 || result.status >= 300) throw new Error(result.data.detail || result.data.error?.message || `Codex 请求失败（${result.status}）`);
+    if (result.status < 200 || result.status >= 300) throw Object.assign(new Error(result.data.detail || result.data.error?.message || `Codex 请求失败（${result.status}）`), { status:result.status });
     return result.data;
   }
   async devices(): Promise<{ devices: Device[] }> {
@@ -285,18 +332,25 @@ export class CodexClient {
             cursor = page.cursor;
             if (++pages >= 100 && cursor) throw new Error('配对列表未读取完整');
           } while (cursor);
-        } catch { device.pairing = 'unknown'; device.pairingError = '暂时无法核验此设备的配对状态，请刷新重试'; }
+        } catch (error) {
+          device.pairing = 'unknown';
+          device.checkFailed = classifyFailure(error).kind !== 'fatal';
+          device.pairingError = device.checkFailed ? '暂时无法核验配对，恢复连接后自动重试' : '请重新验证设备授权';
+        }
       }
     }));
     if (generation !== this.generation || clientId !== this.credentials?.clientId) throw new Error('登录状态已改变');
     for (const device of devices) {
+      const previous = this.deviceAccess.get(device.device_id);
       this.deviceAccess.set(device.device_id, device.pairing);
-      if (device.pairing !== 'paired') this.closeDevice(device.device_id);
+      if (device.pairing === 'paired' && previous === 'unknown') this.gates.reset(device.device_id);
+      if (device.pairing !== 'paired' && !device.checkFailed) this.closeDevice(device.device_id);
     }
     const found = new Set(devices.map(d => d.device_id));
     for (const id of this.deviceAccess.keys()) if (!found.has(id)) { this.deviceAccess.delete(id); this.closeDevice(id); }
     if (this.credentials && clientId) {
-      const pairedEnvironmentIds = devices.filter(d => d.pairing === 'paired').map(d => d.device_id).sort();
+      const known = new Set(this.credentials.pairedEnvironmentIds);
+      const pairedEnvironmentIds = devices.filter(d => d.pairing === 'paired' || (d.checkFailed && known.has(d.device_id))).map(d => d.device_id).sort();
       if (JSON.stringify(pairedEnvironmentIds) !== JSON.stringify(this.credentials.pairedEnvironmentIds)) {
         this.credentials = { ...this.credentials, pairedEnvironmentIds }; await this.io.save(this.credentials);
       }
@@ -464,7 +518,7 @@ export class CodexClient {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}) });
     if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
     for (const [id, state] of Object.entries(page.readStates || {})) this.readStates.set(device + ':' + id, state);
-    return { items: page.data.map((t: any) => ({ ...codexSession(t), ...(page.readStates?.[t.id] ? { unread: page.readStates[t.id].firstUnread != null } : {}) })), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+    return { items: page.data.filter((t:any)=>!subagent(t)).map((t: any) => ({ ...codexSession(t), ...(page.readStates?.[t.id] ? { unread: page.readStates[t.id].firstUnread != null } : {}) })), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
   }
   async archived(device: string) {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true });
@@ -492,7 +546,7 @@ export class CodexClient {
     const stream = await this.stream(device);
     const result = await stream.rpc(action === 'rename' ? 'thread/name/set' : 'thread/' + action, {
       threadId: session, ...(action === 'rename' ? { name: value } : {}),
-      ...(action === 'fork' ? { excludeTurns: true, deferGoalContinuation: true, ...this.threadConfig() } : {}),
+      ...(action === 'fork' ? { ...(value && { lastTurnId: value }), excludeTurns: true, deferGoalContinuation: true, ...this.threadConfig() } : {}),
     });
     if (action === 'fork') {
       this.subscriptionsFor(device)?.created(stream, result.thread.id, false);
@@ -715,10 +769,47 @@ export class CodexClient {
     } else throw new Error('此审批类型请在 Codex 桌面端处理');
     request.stream.respond(request.id, result); this.approvals.delete(key);
   }
+  async terminals(device: string, threadId: string, cursor?: string) {
+    return (await this.stream(device)).rpc('thread/backgroundTerminals/list', { threadId, cursor, limit: 50 });
+  }
+  async terminateTerminal(device: string, threadId: string, processId: string, itemId: string) {
+    let cursor: string | undefined;
+    const visited = new Set<string>();
+    do {
+      const page = await this.terminals(device, threadId, cursor);
+      if (page.data.some((t:any) => t.processId === processId && t.itemId === itemId)) {
+        const result = await (await this.stream(device)).rpc('thread/backgroundTerminals/terminate', { threadId, processId });
+        if (!result.terminated) throw Error('进程已结束或未能停止');
+        return result;
+      }
+      if (!page.nextCursor || visited.has(page.nextCursor) || visited.size >= 50) break;
+      visited.add(page.nextCursor);
+      cursor = page.nextCursor;
+    } while (cursor);
+    throw Error('后台进程已变化，请刷新');
+  }
+  async childHistory(device: string, session: string, child: string, cursor?: string) {
+    const stream = await this.stream(device);
+    const { thread } = await stream.rpc('thread/read', { threadId: child, includeTurns:false });
+    if ((thread?.parentThreadId || thread?.source?.subAgent?.thread_spawn?.parent_thread_id) !== session)
+      throw Error('无法核对该子 Agent 的父会话');
+    const page = await stream.rpc('thread/turns/list', { threadId: child, cursor, limit: 6, sortDirection:'desc', itemsView:'full' });
+    return { turns: page.data.slice().reverse().map(codexTurn), cursor:page.nextCursor, name:thread.agentNickname, status:thread.status?.type };
+  }
+  // Resolve the parent from the server, never from a browser-provided path or thread ID.
+  async parentHistory(device: string, session: string, cursor?: string) {
+    const stream = await this.stream(device);
+    const { thread } = await stream.rpc('thread/read', { threadId: session, includeTurns: false });
+    if (!thread?.forkedFromId) return null;
+    const page = await stream.rpc('thread/turns/list', { threadId: thread.forkedFromId, cursor, limit: 6, sortDirection: 'desc', itemsView: 'full' });
+    return { id: thread.forkedFromId, turns: page.data.slice().reverse().map(codexTurn), cursor: page.nextCursor };
+  }
   async older(device: string, session: string, _agent: string, ordinal: number): Promise<{ turns: Turn[]; has_more: boolean }> {
-    const cursor = this.historyCursors.get(this.threadKey(device, session)); if (!cursor) return { turns: [], has_more: false };
+    const key = this.threadKey(device, session);
+    const cursor = this.historyPages.get(key)?.get(ordinal); if (!cursor) return { turns: [], has_more: false };
     const page = await (await this.stream(device)).rpc('thread/turns/list', { threadId: session, cursor, limit: 8, sortDirection: 'desc', itemsView: 'full' });
-    if (page.nextCursor) this.historyCursors.set(this.threadKey(device, session), page.nextCursor); else this.historyCursors.delete(this.threadKey(device, session));
+    this.rememberPage(key, ordinal - page.data.length, page.nextCursor);
+    // Keep the initial page anchor so reopening a view does not consume another view's cursor.
     return { turns: page.data.slice().reverse().map((t: any, i: number) => codexTurn(t, ordinal - page.data.length + i)), has_more: !!page.nextCursor };
   }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
@@ -751,7 +842,9 @@ export class CodexClient {
         const handle = (message: any) => {
           if (stopped) return;
           const p = message.params || {}, method = message.method;
-          if (method === 'thread/started' && p.thread && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });
+          if (!session && method === 'thread/status/changed' && p.threadId && p.status)
+            onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status)});
+          if (method === 'thread/started' && p.thread && !subagent(p.thread) && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });
           // Read revisions belong to the device stream, not just the selected
           // thread. Apply them even during bootstrap so a subsequent read
           // receipt never uses the stale revision from thread/list.
@@ -777,6 +870,8 @@ export class CodexClient {
           if (method === 'turn/diff/updated' && p.turnId) onFrame({ ...base, type: 'turn.diff', turn_id: p.turnId, diff: typeof p.diff === 'string' ? p.diff : '' });
           if (method === 'thread/settings/updated' && p.threadSettings) { const t = p.threadSettings; if (typeof t.model === 'string') this.threadModels.set(key, t.model); onFrame({ ...base, type: 'model', ...(typeof t.model === 'string' ? { model: t.model } : {}), ...(typeof t.effort === 'string' ? { effort: t.effort } : {}), ...(codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) ? { permission: codexPermission(t.approvalPolicy, t.sandboxPolicy ?? t.sandbox) } : {}) }); }
           if (method === 'model/rerouted') { onFrame({ ...base, type: 'model', model: p.toModel }); notice('reroute:' + p.turnId, '模型切换', `${p.fromModel} → ${p.toModel}`, p.reason === 'highRiskCyberActivity' ? '因安全策略改用其他模型' : String(p.reason || '')); }
+          if (method === 'item/commandExecution/terminalInteraction' && p.itemId) onFrame({ ...base, type:'item.updated',
+            turn_id:p.turnId, item_id:p.itemId, set:{ process_id:p.processId, terminal_interaction:true } });
           if (method === 'item/fileChange/patchUpdated' && p.itemId) onFrame({ ...base, type: 'item.updated', turn_id: p.turnId, item_id: p.itemId, set: { changes: p.changes, input_text: changesText(p.changes) } });
           if (method === 'item/mcpToolCall/progress' && p.itemId && p.message) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: 'output', delta: p.message + '\n' });
           if (method === 'item/reasoning/summaryPartAdded' && p.summaryIndex > 0) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: 'text', delta: '\n' });
@@ -819,7 +914,8 @@ export class CodexClient {
           if (metadata?.model) reportSettings({ model: metadata.model, effort: metadata.reasoningEffort });
           const turns: Turn[] = page.data.slice().reverse().map(codexTurn); ordinal = turns.length;
           ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
-          if (page.nextCursor) this.historyCursors.set(key, page.nextCursor); else this.historyCursors.delete(key);
+          this.historyPages.delete(key);
+          this.rememberPage(key, 0, page.nextCursor);
           const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(key, active.turn_id); else this.activeTurns.delete(key); latestTurn = turns.at(-1)?.turn_id;
           onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
           if (this.subscriptions) {
@@ -845,7 +941,7 @@ export class CodexClient {
               const live = recent.find(t => t.status === 'running');
               if (live) this.activeTurns.set(key, live.turn_id);
               else this.activeTurns.delete(key);
-              onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyCursors.has(key), history_replay: false });
+              onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
               return !!live;
             });
             this.readers.set(key, reader);

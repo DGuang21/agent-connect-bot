@@ -13,14 +13,14 @@ export const providers = [
 export type ProviderID = typeof providers[number]['id'];
 export type HubAdapter = {
   restore(): Promise<boolean>; readonly authorized?: boolean;
-  devices(): Promise<{ devices: Device[] }>;
+  devices(): Promise<{ devices: Device[]; unavailable?: Device[] }>;
   sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
   /** Ids the host lists as archived; cached rows with these ids are dropped even when they are past the first page. */
   archived?(device: string): Promise<string[]>;
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
-export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; loading: boolean; error?: string; syncedAt?: string };
+export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; loading: boolean; error?: string; syncedAt?: string };
 export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
@@ -58,7 +58,10 @@ export class AgentHub {
   constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void,
     private enabled: (id: ProviderID) => boolean = () => true) {}
   snapshot(): HubSnapshot {
-    const visible = [...this.sessions.values()].filter(s => this.devices.get(s.deviceId)?.access === 'ready' && (s.provider !== 'deepseek' || this.devices.get(s.deviceId)?.status === 'online'));
+    const visible = [...this.sessions.values()].filter(s => {
+      const d = this.devices.get(s.deviceId);
+      return d && (d.access === 'ready' || d.offlineCache) && (s.provider !== 'deepseek' || d.status === 'online');
+    });
     // A Codex thread id is a global UUID. When this Mac is also paired as a remote
     // host, the same thread arrives from the relay and from the local app-server;
     // keep the local row while the local Codex is online.
@@ -68,7 +71,7 @@ export class AgentHub {
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {
-    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
+    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, offlineCache:false, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
     for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, cached: true, isRunning: false });
     this.emit();
   }
@@ -101,17 +104,32 @@ export class AgentHub {
       await Promise.all([...this.accounts.values()].filter(a => this.enabled(a.id) && (a.connected || this.adapters[a.id]?.listsOffline) && !this.authBlocked.has(a.id)).map(async account => {
         const generation = this.generations.get(account.id);
         try {
-          const { devices } = await this.adapters[account.id]!.devices();
+          const { devices, unavailable } = await this.adapters[account.id]!.devices();
           if (generation !== this.generations.get(account.id)) return;
           account.error = undefined; account.authorized = this.adapters[account.id]!.authorized !== false;
           const found = new Set<string>();
           for (const d of devices) {
             const id = identity(account.id, d.device_id); found.add(id);
             const access = account.id !== 'codex' || d.pairing === 'paired' ? 'ready' : d.pairing === 'unknown' ? 'unknown' : 'pairing-required';
-            this.devices.set(id, { ...this.devices.get(id), id, remoteId: d.device_id, provider: account.id, name: d.alias || '我的 Mac', status: d.status, access, loading: false, error: access === 'ready' ? this.devices.get(id)?.error : d.pairingError });
+            const prior = this.devices.get(id);
+            const offlineCache = access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache);
+            if (prior?.offlineCache && access === 'ready') this.failures.delete(id);
+            this.devices.set(id, { ...prior, id, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
+              status:offlineCache ? 'offline' : d.status, access, offlineCache, loading:false,
+              error:access === 'ready' ? (prior?.offlineCache ? undefined : prior?.error) : d.pairingError });
             if (access !== 'ready') { this.cursors.delete(id); this.failures.delete(id); }
           }
-          for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) { d.status = 'offline'; if (account.id === 'codex') d.access = 'unknown'; }
+          const missed = new Set(unavailable?.map(d => identity(account.id, d.device_id)));
+          for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) {
+            d.status = 'offline';
+            if (account.id === 'codex') {
+              // Cache visibility is scoped to this login and this process.
+              // It never grants write access or authenticates a cold start.
+              d.offlineCache = missed.has(d.id) && (d.access === 'ready' || !!d.offlineCache);
+              d.access = 'unknown';
+              if (d.offlineCache) d.error = '设备列表刷新失败，正在重连';
+            }
+          }
           this.emit();
           await this.pool([...found].filter(id => this.devices.get(id)?.access === 'ready' && this.listable(id) && (force || (this.failures.get(id)?.retryAt || 0) < Date.now())), id => this.loadDevice(id));
         } catch (e) { if (generation === this.generations.get(account.id)) { account.error = errorText(e); if (classifyFailure(e).kind === 'fatal') this.authBlocked.set(account.id, Date.now()); this.emit(); } }

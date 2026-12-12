@@ -7,7 +7,9 @@ struct DirectAIItem: Codable, Identifiable {
     var text: String
     var name: String?
     var taskID: String?
+    #if !DSH_PLUGIN
     var message: ChatMessage { ChatMessage(["item_id": id, "type": role == "user" ? "user_message" : role == "assistant" ? "assistant_message" : "tool_call", "text": text, "name": name ?? "调度记录", "output": text], turn: "direct") }
+    #endif
 }
 struct DirectAIChat: Codable, Identifiable {
     var id = "assistant:" + UUID().uuidString
@@ -38,7 +40,7 @@ struct DirectAIChat: Codable, Identifiable {
     private let client = DirectAIClient()
     private let inMemory: Bool
     @ObservationIgnored private var historyWritable = true
-    private let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Agent Connect Native/ai-conversations.json")
+    private let file = ClientPreferences.directory.appendingPathComponent("ai-conversations.json")
     init(inMemory: Bool = false) {
         self.inMemory = inMemory
         guard !inMemory else { return }
@@ -87,7 +89,7 @@ struct DirectAIChat: Codable, Identifiable {
         do { try persistChats() } catch { chats.removeAll { $0.id == chat.id }; throw error }
         changed?(); return chat.id
     }
-    func send(_ prompt: String, to id: String) {
+    func send(_ prompt: String, to id: String, allowTools: Bool = true) {
         guard !running.contains(id), let chat = chat(id), !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let profile = profiles.first(where: { $0.id == chat.profileID }) else { update(id) { $0.error = "此对话的 AI 模型配置已移除。请恢复配置或新建对话。" }; return }
         let runID = UUID().uuidString
@@ -102,7 +104,7 @@ struct DirectAIChat: Codable, Identifiable {
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             defer { self.running.remove(id); self.stopping.remove(id); self.tasks.removeValue(forKey: id); self.changed?(); do { try self.persistChats() } catch { self.notice = error.localizedDescription } }
-            do { try await self.run(id, profile: profile, runID: runID) }
+            do { try await self.run(id, profile: profile, runID: runID, allowTools: allowTools) }
             catch { self.update(id) { $0.error = Task.isCancelled ? "已停止调度。已经下发的任务仍在对应 Agent 上运行。" : error.localizedDescription } }
         }
     }
@@ -116,7 +118,7 @@ struct DirectAIChat: Codable, Identifiable {
         try JSONEncoder().encode(chats).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
-    private func run(_ id: String, profile: DirectAIProfile, runID: String) async throws {
+    private func run(_ id: String, profile: DirectAIProfile, runID: String, allowTools: Bool) async throws {
         let instruction = """
         你是 Agent Connect 的 AI 助手。直接回答用户问题；需要在项目上执行任务时，使用工具调度已接入的 Agent。
         调度前先查询设备和项目，仅使用工具实际返回的在线、已接入设备与项目绝对路径；不猜测设备 ID 或路径。
@@ -132,7 +134,7 @@ struct DirectAIChat: Codable, Identifiable {
             let item = DirectAIItem(role: "assistant", text: "")
             update(id) { $0.items.append(item) }
             let messages = [AIWireMessage(role: "system", content: instruction + (current.project.isEmpty ? "" : "\n用户指定项目：" + current.project + "\n项目设备 ID：" + (current.projectDeviceID ?? "需从设备列表确认")))] + AIWireMessage.normalized(current.messages)
-            let reply = try await client.complete(profile: profile, messages: messages, tools: Self.tools) { [weak self] text in
+            let reply = try await client.complete(profile: profile, messages: messages, tools: allowTools ? Self.tools : []) { [weak self] text in
                 self?.update(id) { chat in if let index = chat.items.firstIndex(where: { $0.id == item.id }) { chat.items[index].text = text } }
             }
             if let usage = reply.tokenUsage {
@@ -147,7 +149,7 @@ struct DirectAIChat: Codable, Identifiable {
                 var result: Any
                 do {
                     try Task.checkCancellation()
-                    guard Self.toolNames.contains(call.function.name), let invoke else { throw appError("不支持的调度工具") }
+                    guard allowTools, Self.toolNames.contains(call.function.name), let invoke else { throw appError("不支持的调度工具") }
                     guard var arguments = try JSONSerialization.jsonObject(with: Data(call.function.arguments.utf8)) as? [String: Any] else { throw appError("工具参数无效") }
                     if call.function.name == "create_task" {
                         guard let device = arguments["deviceId"] as? String, let cwd = arguments["cwd"] as? String, let prompt = arguments["prompt"] as? String else { throw appError("任务参数无效") }

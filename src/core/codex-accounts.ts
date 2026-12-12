@@ -1,8 +1,9 @@
+import { classifyFailure } from './request-governor';
 import { CodexClient, type CodexCredentials, type CodexIO } from './codex';
 import { codexAccountKey } from './codex-auth';
 import type { Device } from './kimi';
 
-type Account = { id: string; client: CodexClient; error?: string };
+type Account = { discovery?: Device[]; id: string; client: CodexClient; error?: string };
 type Storage = {
   load(key: string): Promise<any>;
   save(key: string, value: unknown): Promise<void>;
@@ -85,6 +86,7 @@ export class CodexAccounts {
     this.saving = true;
     try {
       if (existing) {
+        existing.discovery = undefined;
         await existing.client.replaceLogin(next);
         existing.error = undefined;
         return;
@@ -130,24 +132,35 @@ export class CodexAccounts {
   }
   async devices() {
     const entries = [...this.accounts.values()];
+    const unavailable: Device[] = [];
     const pages = await Promise.all(entries.map(async (account, index): Promise<Device[]> => {
       try {
         const { devices } = await account.client.devices();
         account.error = undefined;
         const names = new Map<string, number>();
-        return devices.map(device => {
+        const list = devices.map(device => {
           const count = (names.get(device.alias) ?? 0) + 1;
           names.set(device.alias, count);
           const name = device.alias + (count > 1 ? ' (' + count + ')' : '');
           return { ...device, device_id: this.deviceId(account.id, device.device_id),
             alias: entries.length > 1 ? '账号 ' + (index + 1) + ' · ' + name : name };
         });
-      } catch {
+        account.discovery = list;
+        return list;
+      } catch (error) {
+        // Name the missing hosts for the offline list only. Never promote
+        // cached hosts into this refresh's authenticated device list.
+        if (classifyFailure(error).kind !== 'fatal' && account.discovery) {
+          account.error = '设备列表刷新失败，正在重试';
+          unavailable.push(...account.discovery);
+          return [];
+        }
+        account.discovery = undefined;
         account.error = '无法获取设备，请刷新或重新授权';
         return [];
       }
     }));
-    return { devices: pages.flat() };
+    return { devices: pages.flat(), unavailable };
   }
   private route<A extends unknown[], R>(method: (c: CodexClient) => (device: string, ...args: A) => R) {
     return (device: string, ...args: A) => {
@@ -158,6 +171,10 @@ export class CodexAccounts {
   sessions = this.route(c => c.sessions);
   archived = this.route(c => c.archived);
   watch = this.route(c => c.watch);
+  terminals = this.route(c => c.terminals);
+  terminateTerminal = this.route(c => c.terminateTerminal);
+  childHistory = this.route(c => c.childHistory);
+  parentHistory = this.route(c => c.parentHistory);
   older = this.route(c => c.older);
   capabilities = this.route(c => c.capabilities);
   setRead = this.route(c => c.setRead);
@@ -195,5 +212,5 @@ export class CodexAccounts {
   async releaseIdleThreads() {
     await Promise.all([...this.accounts.values()].map(a => a.client.releaseIdleThreads()));
   }
-  suspend() { for (const a of this.accounts.values()) a.client.suspend(); }
+  suspend() { for (const a of this.accounts.values()) { a.discovery = undefined; a.client.suspend(); } }
 }

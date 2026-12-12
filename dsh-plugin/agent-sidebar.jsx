@@ -103,9 +103,10 @@ function Mark({ agent, size = 16 }) {
   ) : null;
 }
 function statusOf(node) {
+  if (node.offline) return {state:'idle',label:'离线，等待重连'};
   if (node.pending) return { state: 'warning', ...PENDING[node.pending] };
   if (node.running)
-    return { state: 'ongoing', label: node.subagents ? node.subagents + ' 个子智能体运行中' : '进行中' };
+    return { state: 'ongoing', short: node.subagents ? node.subagents + ' 个运行中' : '进行中', label: node.subagents ? node.subagents + ' 个子智能体运行中' : '进行中' };
   if (node.unread) return { state: 'done', label: '已完成，尚未查看' };
   return { state: 'idle', label: '空闲' };
 }
@@ -119,12 +120,12 @@ const stop = (e) => e.stopPropagation();
 
 // Rows keep DSH's own geometry: a 16 px status seat, the title, then the time.
 // DSH's ongoing StateDot animates even when its row is outside the viewport.
-// Use a static ring for work in progress and the native dots for other states.
+// Use a static dot with a text label for work in progress and the native dots for other states.
 function StatusMark({ state }) {
   if (state === 'ongoing') return <span className="acs-running" role="img" aria-label="进行中" />;
   return <StateDot state={state} />;
 }
-function Row({ node, selected, now, open, mark, search, snippet, props }) {
+const Row = React.memo(function Row({ node, selected, now, open, mark, search, snippet, props }) {
   const { useContextMenu, renderFactorySlot, ctx } = props;
   const { getTriggerProps } = useContextMenu();
   const active = useMenuTarget(ctx);
@@ -164,7 +165,7 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
       <span className="acs-slot">
         {!node.blank &&
           !node.archived &&
-          (status.state !== 'idle' ? <StatusMark state={status.state} /> : mark ? <Mark agent={node.agent} size={14} /> : null)}
+          (mark ? <Mark agent={node.agent} size={14} /> : status.state !== 'idle' && status.state !== 'ongoing' ? <StatusMark state={status.state} /> : null)}
       </span>
       {search ? (
         <span className="acs-text">
@@ -175,7 +176,11 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
       ) : (
         <span className="acs-title">{node.title}</span>
       )}
-      {!node.blank && !search && (
+      {!node.blank && !node.archived && status.state === 'ongoing' && (
+        <span className="acs-progress" title={status.label}><StatusMark state="ongoing" />{status.short}</span>
+      )}
+      {mark && !node.archived && ['warning','done'].includes(status.state) && <StatusMark state={status.state} />}
+      {!node.blank && !search && status.state !== 'ongoing' && (
         <span className="acs-rest">
           <span className={'acs-time' + (status.short ? ' is-label' : '')}>
             {status.short || timeLabel(node.updatedAt, now)}
@@ -228,7 +233,10 @@ function Row({ node, selected, now, open, mark, search, snippet, props }) {
       copiedLabel="已复制"
     />
   );
-}
+}, (a, b) => a.selected === b.selected && a.open === b.open && a.now === b.now &&
+  a.mark === b.mark && a.search === b.search && a.snippet === b.snippet &&
+  a.props.ctx === b.props.ctx && a.props.wide === b.props.wide &&
+  Object.keys(a.node).length === Object.keys(b.node).length && Object.keys(a.node).every(k => a.node[k] === b.node[k]));
 
 function Section({ section, rows, more, onMore }) {
   return (

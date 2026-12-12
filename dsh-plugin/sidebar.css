@@ -259,14 +259,18 @@
   height: 20px;
   color: var(--dsw-alias-label-tertiary);
 }
+.acs-progress {
+  display:inline-flex; flex:none; align-items:center; gap:5px; margin-left:auto;
+  color:var(--dsw-alias-state-business-primary); font-size:11px; font-weight:500;
+}
+.acs-row:is(:hover,.is-menu) .acs-progress { display:none }
 .acs-running {
   display: block;
   box-sizing: border-box;
-  width: 11px;
-  height: 11px;
-  border: 2px solid var(--dsw-alias-state-business-primary);
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 15%, transparent);
+  background: var(--dsw-alias-state-business-primary);
 }
 .acs-mark {
   display: block;

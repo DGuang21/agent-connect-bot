@@ -1,10 +1,11 @@
+import { runTool } from './studio.mjs';
 import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
 // here; a renderer cannot forward arbitrary worker commands.
 // Qoder is reached through its web service only; the local Qoder CLI is not offered.
 const LOCAL_ONLY = new Set(['qoder']);
 export function registerPreferences(ctx, source) {
-  for (const route of ['projects', 'targets', 'dispatch', 'groups', 'connections', 'quota', 'usage'])
+  for (const route of ['tools', 'projects', 'targets', 'dispatch', 'groups', 'connections', 'quota', 'usage'])
     ctx.effect(() =>
       ctx.connection.fetch.register({
         path: '/api/agent-connect/' + route,
@@ -14,7 +15,10 @@ export function registerPreferences(ctx, source) {
           try {
             const input = await request.json();
             let value;
-            if (route === 'projects') {
+            if (route === 'tools') {
+              await source.start();
+              value = await runTool(source, input);
+            } else if (route === 'projects') {
               value = {
                 projects: source.nativeProjects.map(({ workspaceId, path, sessionIds }) => ({
                   workspaceId,

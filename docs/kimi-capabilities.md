@@ -1,5 +1,7 @@
 # Kimi Code Server 能力对照
 
+2026-12-12 在隔离主目录中启动 Kimi Code 2.9.0，读取服务端导出的 OpenAPI 与 AsyncAPI。以下新增功能适用于 DSH 插件 0.4.38，旧版主机以实际提供的协议为准。2.9 的 `agents/{agent_id}:close` 仅供侧聊，不能用来停止任意子 Agent。
+
 核对日期：2026-12-02。依据本机 Kimi Code 2.8.1 的 `GET /openapi.json`（约 150 个端点）和 `GET /asyncapi.json`（28 种帧）、官方 [Server API](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/server-api.html) 与 [Remote Control](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/remote-control.html) 文档，并只读查看了本机官方桌面客户端打包代码和服务端动作分发表（只读，未运行任何写请求）。
 
 我们通过 `https://code-rc.kimi.com/devices/{device_id}` 访问远程主机，路径与本机 Server API 相同。实现位置均在 `src/core/kimi.ts`，除非另行注明。
@@ -100,9 +102,9 @@
 | `goal` | 目标 | 支持 | `reduceFrame()` | |
 | `todo` | 待办 / 计划 | 支持 | `reduceFrame()` | 映射为 `plan` |
 | `notice` | 实时警告（如压缩未完成） | **本次新增** | `reduceFrame()` | 存入 `conversation.notice` |
-| `task.list` / `task` | 后台 shell / 子 agent 任务 | **本次新增（数据层）** | `reduceFrame()` | 存入 `conversation.tasks`，结束即移除 |
-| `task.output` / `task.watch` / `task.unwatch` | 任务输出流 | 未支持 | — | 需要任务面板 UI |
-| `task.stop` / `task.background` | 停止 / 转后台任务 | 未支持 | — | `:cancel` 已带 `include_background` |
+| `task.list` / `task` | 后台 shell / 子 agent 任务 | 支持 | `reduceFrame()` 与 DSH 任务页 | 按所属 Agent 区分同名任务，保留最近 40 个结束状态，按 `child_agent_id` 和 `agent_refs` 读取子对话 |
+| `task.output` / `task.watch` / `task.unwatch` | 任务输出流 | 支持 | `KimiTaskPort` | 复用原连接，按偏移去重，收起后到期自动退订 |
+| `task.stop` / `task.background` | 停止 / 转后台任务 | 支持 | `KimiTaskPort` | 按 session、agent、task 定位，不重放写请求 |
 | `session`、`workspace`、`config`、`invalidated`、`event.*` | 全局事件 | 部分 | `service.ts` 处理 `session` | 断线期间不重放，靠 60 s 列表刷新 |
 
 ## 交互回复（`POST .../interactions/{id}`）
@@ -144,7 +146,7 @@
 
 ## 仍未支持（主要原因）
 
-- `:continue`、`:btw`、`task.output` 任务面板、`notice` / `tasks` / `compacting` 的界面展示、压缩按钮：需要新增 UI，超出本次允许修改的范围。
+- `:continue`、原生 `:btw` 与 `notice`、`compacting` 的单独展示尚未接入。DSH 通用侧聊使用独立会话。
 - `file-history/*`：需要 `turn_number` 与新的 diff 视图；现有“本轮 / 全部”已用工具调用中的 diff。
 - 附件上传（`/api/v1/files`）与历史图片回显（`media/{file_id}`）：需要原生层二进制上传。
 - 主机配置、供应商、插件、MCP 增删、远程控制开关、关机等管理接口：远程调用风险高或会切断自身连接，有意不做。

@@ -7,9 +7,9 @@ directory = File.join(root, 'build/dsh-native')
 FileUtils.mkdir_p(directory)
 project = Xcodeproj::Project.new(File.join(directory, 'DSHWorker.xcodeproj'))
 target = project.new_target(:application, 'DSHWorker', :osx, '14.0')
-sources = %w[AccountStore ProtocolHost ProtocolEngine HubState ConversationCache LocalRuntime DeviceAuthorization AIAccessServer ArtifactFiles DeepSeekBalance QoderSessions ClaudeSessions ClaudeSessionLifecycle QoderWeb QoderEventStream CodexPayload ChatFormatting TokenStatistics TokenStore TokenQuickSources TokenPricing TokenHistory RunningAgents DSHUsage]
+sources = %w[AccountStore DirectAIClient DirectAIStore ProtocolHost ProtocolEngine HubState ConversationCache LocalRuntime DeviceAuthorization AIAccessServer ArtifactFiles DeepSeekBalance QoderSessions ClaudeSessions ClaudeSessionLifecycle QoderWeb QoderEventStream CodexPayload ChatFormatting TokenStatistics TokenStore TokenQuickSources TokenPricing TokenHistory RunningAgents DSHUsage]
 paths = sources.map { |name| File.join(root, "native/macos/#{name}.swift") }
-paths += [File.join(__dir__, 'Worker.swift'), File.join(__dir__, 'DeviceKeys.swift')]
+paths += [File.join(__dir__, 'Worker.swift'), File.join(__dir__, 'DesktopTools.swift'), File.join(__dir__, 'DeviceKeys.swift')]
 target.add_file_references(paths.map { |path| project.main_group.new_file(path) })
 %w[agent-protocol.js dsh-remote-client.cjs].each do |file|
   target.resources_build_phase.add_file_reference(project.main_group.new_file(File.join(directory, file)))

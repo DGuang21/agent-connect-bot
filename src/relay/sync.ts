@@ -17,7 +17,7 @@ const headOf = (t: Turn) => { const { items: _items, ...rest } = t; return rest;
 function split(item: Item) {
   const rest: Record<string, unknown> = {}, text: Record<string, string> = {};
   for (const [key, value] of Object.entries(item)) if ((streamed as readonly string[]).includes(key) && typeof value === 'string') text[key] = value; else rest[key] = value;
-  return { rest: json(rest), text };
+  return { ref:item, rest: json(rest), text };
 }
 type SentItem = ReturnType<typeof split>;
 type SentTurn = { ref: Turn; status?: string; head: string; order: string; items: Map<string, SentItem> };
@@ -55,7 +55,9 @@ export class ChatSync {
       const p: TurnPatch = { id: t.turn_id }, head = json(headOf(t));
       if (head !== sent.head) { sent.head = head; p.head = headOf(t); }
       for (const item of t.items) {
-        const now = split(item), before = sent.items.get(item.item_id)!;
+        const before = sent.items.get(item.item_id)!;
+        if (item === before.ref && item.status === 'ended') continue;
+        const now = split(item);
         const grown = now.rest === before.rest && Object.keys(before.text).every(k => typeof now.text[k] === 'string' && now.text[k].startsWith(before.text[k]));
         if (grown) { for (const [field, value] of Object.entries(now.text)) { const old = before.text[field] || ''; if (value.length > old.length) (p.append ||= []).push([item.item_id, field, value.slice(old.length)]); } }
         else (p.items ||= []).push(item);
@@ -71,6 +73,16 @@ export class ChatSync {
 }
 export function applyChatPatch(c: Conversation, patch: ChatPatch): Conversation {
   if ('reset' in patch) return patch.reset;
+  const p=patch.turns?.[0], tail=c.turns.at(-1);
+  if (!patch.order && !patch.diffs && patch.turns?.length===1 && tail && p?.id===tail.turn_id && !p.head && !p.items && !p.turn && p.append?.length===1) {
+    const [id,field,delta]=p.append[0], last=tail.items.at(-1);
+    if (last && id===last.item_id) {
+      const items=tail.items.slice(), turns=c.turns.slice();
+      items[items.length-1]={ ...last,[field]:(last[field] || '')+delta };
+      turns[turns.length-1]={ ...tail, items };
+      return { ...(patch.meta ?? metaOf(c)), ...(c.diffs && Object.keys(c.diffs).length ? {diffs:c.diffs} : {}), turns } as Conversation;
+    }
+  }
   const byId = new Map(c.turns.map(t => [t.turn_id, t]));
   for (const p of patch.turns || []) {
     if (p.turn) { byId.set(p.id, p.turn); continue; }

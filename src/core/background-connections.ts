@@ -7,7 +7,8 @@ import type { Frame } from './kimi';
 export class BackgroundConnections {
   private entries = new Map<string, { stop?: () => void; status: string }>();
   constructor(private client: (device: HubDevice) => ChatAgent,
-    private frame: (device: HubDevice, frame: Frame) => void) {}
+    private frame: (device: HubDevice, frame: Frame) => void,
+    private connected?: (device: HubDevice) => void) {}
   reconcile(devices: HubDevice[]) {
     const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && d.status === 'online');
     const allowed = new Set(ready.map(d => d.id));
@@ -18,7 +19,12 @@ export class BackgroundConnections {
       this.entries.set(device.id, entry);
       entry.stop = this.client(device).watch(device.remoteId, undefined,
         frame => { if (this.entries.get(device.id) === entry) this.frame(device, frame); },
-        status => { if (this.entries.get(device.id) === entry) entry.status = status; });
+        status => {
+          if (this.entries.get(device.id) !== entry) return;
+          const ready = status === '已连接' && entry.status !== status;
+          entry.status = status;
+          if (ready) this.connected?.(device);
+        });
     }
   }
   snapshot() { return [...this.entries].map(([id, e]) => ({ id, status: e.status })); }

@@ -42,7 +42,9 @@ export function draftTargets(source, previousId) {
       };
     });
   const previous = source.rows.get(previousId)?.row;
-  return { devices, previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd } };
+  return { devices, recent: source.index.sessions.filter(r => located(r.cwd) && source.rowIds?.has(r.id))
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 24)
+    .map(r => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })), previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd } };
 }
 
 export async function dispatchDraft(ctx, source, input) {
@@ -81,6 +83,9 @@ export async function dispatchDraft(ctx, source, input) {
     cwd,
     requestKey,
     prompt: text,
+    ...(input.model && { model: input.model, effort: input.effort }),
+    ...(input.dispatch === true && {dispatch:true}),
+    ...(input.permission && { permission: input.permission }),
     attachments: resolved.attachments,
   });
   const id = sessionId(result.conversationId);

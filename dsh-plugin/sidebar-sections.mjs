@@ -43,7 +43,7 @@ export function deriveNodes(list, statuses, pinnedIds, archivedIds, current) {
     nodes = [];
   for (const id of list?.ids || []) {
     const s = list.byId[id];
-    if (!s || s.origin === 'subagent' || (s.blank && id !== current)) continue;
+    if (!s || s.parentSessionId || s.origin === 'subagent' || (s.blank && id !== current)) continue;
     const status = statuses?.get?.(id),
       origin = s.projectionValues?.agentConnectOrigin,
       kind = status?.pendingInteraction?.kind;

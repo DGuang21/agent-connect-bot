@@ -23,7 +23,13 @@ export function visibleUserText(value) {
     const close = clean.lastIndexOf('</' + tag + '>');
     clean = close > open ? clean.slice(0, open) + clean.slice(close + tag.length + 3) : clean.slice(0, open);
   }
-  return clean.trim();
+  return clean.replace(/<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>/g,
+    (raw, payload) => {
+      try {
+        const replies = JSON.parse(payload).map(q => [q.question, q.answer || q.answers?.join('、') || '已跳过'].filter(Boolean).join('\n'));
+        return replies.join('\n\n') || raw;
+      } catch { return raw; }
+    }).trim();
 }
 const stream = (value, time, reasoning) =>
   value
@@ -107,7 +113,8 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
       );
     } else if (item.type === 'assistant_message' || item.type === 'reasoning') {
       const reasoning = item.type === 'reasoning',
-        value = item.text || '';
+        value = [item.text?.replace(/^::browser-complete\{title="([^"]+)"\}$/gm, '$1'), ...(item.questions || []).filter(q=>!item.text?.includes(q.title)).map(q =>
+          [q.title, ...(q.options || []).map((v,i) => (i+1) + '. ' + v)].join('\n'))].filter(Boolean).join('\n\n');
       if (!value) continue;
       if (running && index === items.length - 1) {
         active = { id, text: value, reasoning, ...step };
@@ -130,11 +137,11 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         true,
       );
     } else {
-      const name = item.name || item.type;
-      const input = item.input_text ?? item.input ?? item.text ?? {};
+      const name = item.name || item.title || (item.type === 'system' ? '系统 · ' + item.kind : item.type);
+      const input = item.input_text ?? item.input ?? item.text ?? item.body ?? item.instruction ?? '';
       add('c:' + id, 'tool/call', { ...step, callId: id, name, arguments: text(input) }, itemTime(item));
       if (item.status !== 'running' || !running) {
-        const failed = item.status === 'failed' || item.status === 'error';
+        const failed = item.status === 'failed' || item.status === 'error' || item.outcome === 'failed' || !!item.error;
         add(
           'r:' + id,
           'tool/result',
@@ -145,7 +152,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
               role: 'tool',
               source: { kind: 'tool', callId: id },
               toolCallId: id,
-              content: [block(text(item.output ?? item.text ?? ''))],
+              content: [block(text(item.output ?? item.answer ?? item.summary ?? item.error ?? item.text ?? ''))],
               ...(failed && { isError: true }),
             },
           },
@@ -227,6 +234,25 @@ export class History {
     this.status = data.status;
     if (data.patch) this.conversation = applyChatPatch(this.conversation, data.patch);
     this.initialized ||= data.received || this.conversation.turns.length > 0;
+    const patch = data.patch, tail = this.conversation.turns.at(-1);
+    if (!patch) return [];
+    const part = patch.turns?.[0], last=tail?.items.at(-1);
+    if (this.active && tail?.status==='running' && !patch.reset && !patch.order && !patch.diffs && !patch.meta &&
+        patch.turns?.length===1 && part.id===tail.turn_id && !part.turn && !part.head && !part.items && part.append?.length===1 &&
+        part.append[0][0]===last?.item_id && part.append[0][1]==='text' && !last.questions && last.text === this.active.text + part.append[0][2] &&
+        sessionId(JSON.stringify([this.row.id,tail.turn_id,last.item_id])) === this.active.id) {
+      const time=Date.now(), delta=part.append[0][2];
+      this.active.text=last.text;
+      this.active.chunks.push(...stream(delta,time,this.active.reasoning));
+      return [{type:'assistant-stream',frame:{ type:'chunk', attemptId:this.active.id,index:this.active.nextIndex++, time,
+        chunk:{type:this.active.reasoning?'reasoning-delta':'text-delta',index:0,text:delta}, revision:++this.revision }}];
+    }
+    // A delta on the active tail cannot reorder or invalidate previous turns.
+    // Project only that turn, retaining the original journal and event IDs.
+    if (tail && this.active && !patch.reset && !patch.order && !patch.diffs &&
+        patch.turns?.length === 1 && patch.turns[0].id === tail.turn_id &&
+        patch.turns[0].append && !patch.turns[0].turn && !patch.turns[0].head && !patch.turns[0].items &&
+        this.ordinals.has(tail.turn_id) && !this.closed.has(tail.turn_id)) return this.project(tail);
     return this.project();
   }
   turns() {
@@ -356,6 +382,8 @@ export class History {
       if (!sent || !value.fresh) continue;
       if (this.closed.has(turn.turn_id) && turn.status === 'running') return true;
       const wanted = new Set(value.records.map((r) => r.key));
+      // A late final reply may arrive after turn/end, including during a reconnect.
+      if (this.closed.has(turn.turn_id) && wanted.size !== sent.size) return true;
       for (const key of sent) if (!wanted.has(key)) return true;
     }
     const minPresent = groups[0]?.turn.ordinal ?? Infinity;
@@ -363,19 +391,20 @@ export class History {
       if (!present.has(turnId) && (this.ordinals.get(turnId) ?? -Infinity) >= minPresent) return true;
     return false;
   }
-  project() {
-    const turns = this.turns();
+  project(tail) {
+    const turns = tail ? [tail] : this.turns();
     if (turns.length) this.origin ??= turns[0].ordinal;
     const groups = turns.map((turn) => ({ turn, value: this.events(turn) }));
     const frames = [];
-    if (this.diverged(groups)) {
+    if (!tail && this.diverged(groups)) {
       this.reset();
       this.active = null;
     }
     if (!this.records.length && !this.generation) this.base = this.conversation.hasMore ? 2 ** 40 : 0;
     const fresh = !this.records.length;
     let firstEmitted = Infinity;
-    if (!fresh)
+    if (tail) firstEmitted = tail.ordinal;
+    else if (!fresh)
       for (const turnId of this.sent.keys()) firstEmitted = Math.min(firstEmitted, this.ordinals.get(turnId) ?? Infinity);
     // Older pages go in front of the journal; their seqs count down from base.
     const older = fresh ? [] : groups.filter((g) => g.turn.ordinal < firstEmitted);

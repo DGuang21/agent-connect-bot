@@ -22,10 +22,21 @@ export const draftTarget = {
 };
 export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
   const drafts = new Map();
+  const lastKey = 'agent-connect.last-destination';
+  function remember(value) {
+    try { localStorage.setItem(lastKey, JSON.stringify(value)); } catch { /* private window */ }
+  }
+  function last() {
+    try {
+      const s = JSON.parse(localStorage.getItem(lastKey));
+      if (s?.deviceId && s?.cwd?.startsWith('/')) return { deviceId:s.deviceId, cwd:s.cwd };
+    } catch { /* storage unavailable */ }
+    return {};
+  }
   function draftOf(id) {
     let draft = drafts.get(id);
     if (draft) return draft;
-    let value = {};
+    let value = last();
     const listeners = new Set();
     draft = {
       get: () => value,
@@ -73,7 +84,7 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
     const id = await original(input);
     const draft = draftOf(id);
     if (previous?.id && previous.id !== id) {
-      if (!draft.get().sending) draft.select({});
+      if (!draft.get().sending) draft.select(last());
       draft.previous = imported(previous.id) ? previous.id : undefined;
     }
     if (imported(request.workspaceId) && !draft.get().sending) {
@@ -106,7 +117,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
         inject: (id) => {
           const draft = draftOf(id);
           draft.cwd = ctx.sessions.list.getSnapshot().byId[id]?.cwd;
-          return { draft, load: (signal) => rpc('targets', { previous: draft.previous }, signal) };
+          return { draft, open:id => ctx.uiWorkspace.openSession(id), remember,
+            options:(deviceId,signal) => rpc('tools',{ action:'options',deviceId },signal), load: (signal) => rpc('targets', { previous: draft.previous }, signal) };
         },
       },
       AgentChoice,
@@ -129,7 +141,8 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
       }
       if (selection.sending) throw Error('正在发送，请稍候');
       if (!selection.cwd) throw Error('请先选择该 Agent 上的项目');
-      const intent = JSON.stringify([selection.deviceId, selection.cwd, text, ids]);
+      const { model, effort, permission, dispatch } = selection;
+      const intent = JSON.stringify([selection.deviceId, selection.cwd, model, effort, permission, dispatch, text, ids]);
       if (draft.intent !== intent) {
         draft.intent = intent;
         draft.requestKey = crypto.randomUUID();
@@ -145,11 +158,13 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
             text,
             deviceId: selection.deviceId,
             cwd: selection.cwd,
+            ...(model && { model, ...(effort && { effort }) }), ...(permission && { permission }), ...(dispatch && { dispatch:true }),
             attachments,
             group: draft.group,
           },
           signal,
         );
+        remember({deviceId:selection.deviceId, cwd:selection.cwd});
         accept?.();
         for (const attachment of ids) ctx.conversation.releaseDraftAttachment(attachment);
         draft.select({});

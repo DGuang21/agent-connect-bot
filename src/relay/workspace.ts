@@ -26,6 +26,7 @@ export function shareConversations<T extends ChatAgent>(client: T): T {
       entry.listeners.add(listener); onStatus(entry.status);
       const c = entry.conversation;
       if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, turns: c.turns, has_more: c.hasMore });
+      if (c.tasks) onFrame({ type:'task.list', session_id:session, agent_id:'main', tasks:c.tasks });
       for (const frame of c.interactions) onFrame(frame);
       if (c.plan) onFrame({ type: 'plan', session_id: session, entries: c.plan });
       if (c.goal) onFrame({ type: 'goal', session_id: session, goal: c.goal });

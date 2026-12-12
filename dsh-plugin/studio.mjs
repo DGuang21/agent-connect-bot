@@ -1,0 +1,169 @@
+import { sessionId, visibleUserText } from './history.mjs';
+import { draftTargets } from './draft-routing.mjs';
+
+const sessionActions = new Set([
+  'activity',
+  'job',
+  'child',
+  'capabilities',
+  'goal',
+  'parent',
+  'handoffPreview',
+  'handoff',
+  'sideSend',
+  'mcpStatus',
+  'artifact',
+  'review',
+  'rollback',
+  'compact',
+  'delete',
+  'archive',
+  'fork',
+]);
+const settings = new Set(['access', 'accessSave', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options']);
+const directAI = new Set(['list', 'profile', 'remove', 'send', 'stop', 'approve', 'decline', 'delete']);
+const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
+const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
+
+function messages(turns) {
+  return turns.flatMap((t) =>
+    t.items
+      .filter((i) => ['user_message', 'assistant_message', 'subagent'].includes(i.type))
+      .map((i) => ({
+        turn: t.turn_id,
+        type: i.type,
+        done: t.status !== 'running',
+        id: i.item_id,
+        text:
+          i.type === 'user_message'
+            ? visibleUserText(i.text)
+            : String(i.text || i.input_text || i.name || ''),
+        output: i.type === 'subagent' ? String(i.output || '').slice(-4096) : undefined,
+        state: i.status,
+      })),
+  );
+}
+
+// No passthrough for arbitrary protocol commands or native paths. Session IDs
+// must resolve in the currently paired view before any private action.
+export async function runTool(source, input) {
+  const { action, sessionId: id } = input;
+  const row = source.rows.get(id)?.row;
+  const call = (p) => source.call('studio', p);
+  if (action === 'tasks') {
+    const rows = await call({ action });
+    return rows.map(({ source: origin, taskId, ...r }) => ({
+      ...r,
+      target: visible(taskId),
+      source: source.localIds.has(origin) ? origin : visible(origin),
+    }));
+  }
+  if (action === 'ai' && directAI.has(input.op)) return source.call('directAI', input);
+  if (action === 'phoneState') return source.call('phoneState');
+  if (
+    action === 'mapModel' &&
+    valid(input.provider, 100) &&
+    valid(input.raw, 300) &&
+    valid(input.target, 300)
+  )
+    return source.call('mapModel', { provider: input.provider, raw: input.raw, target: input.target });
+  if (settings.has(action)) {
+    if (
+      action === 'localSave' &&
+      (!valid(input.path) || !valid(input.args, 8192) || (input.env != null && !valid(input.env, 16384)))
+    )
+      throw Error('请检查启动配置');
+    return call(input);
+  }
+  if (action === 'dispatchTask') {
+    const { deviceId, cwd, text, requestKey } = input;
+    if (
+      (!row && !source.localIds.has(id)) ||
+      !valid(text, 200000) ||
+      !text.trim() ||
+      !valid(cwd) ||
+      !cwd.startsWith('/') ||
+      !valid(requestKey, 100)
+    )
+      throw Error('请指定来源对话、目标和任务');
+    const result = await source.call('dshDispatch', {
+      source: row?.id || id,
+      deviceId,
+      cwd,
+      prompt: text,
+      requestKey,
+    });
+    source.updateIndex(await source.call('index'));
+    return { id: visible(result.conversationId) };
+  }
+  if (!row) throw Error('此操作需要已配对的 Agent 对话');
+  if (action === 'controls') {
+    const { permission, mode, skillName, plan, goal } = input;
+    const f = await call({ action: 'capabilities', key: row.id });
+    if (
+      (permission && !f.permissions?.some((p) => p.id === permission)) ||
+      (mode && !f.modes.some((m) => m.id === mode)) ||
+      (skillName && !f.skills.some((s) => s.name === skillName)) ||
+      (plan && !f.plan) ||
+      (goal && (!f.goal || !valid(goal, 12000)))
+    )
+      throw Error('当前 Agent 不支持这个选项');
+    source.controls.set(id, {
+      permission: permission || undefined,
+      mode: mode || undefined,
+      skillName: skillName || undefined,
+      plan: plan || undefined,
+      goal: goal?.trim() || undefined,
+    });
+    return {};
+  }
+  if (action === 'transcript') {
+    const { thread, done } = source.acquire(id);
+    try {
+      await thread.watch;
+      const h = thread.history;
+      if (input.older && h.hasMore) await source.page({ address: { sessionId: id }, beforeSeq: h.base });
+      return {
+        ready: h.initialized,
+        title: row.title,
+        items: messages(h.turns()),
+        more: h.hasMore,
+        status: h.status,
+        running: row.isRunning || h.conversation.turns.at(-1)?.status === 'running',
+      };
+    } finally {
+      done();
+    }
+  }
+  if (!sessionActions.has(action)) throw Error('不支持的操作');
+  if (['delete', 'rollback', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
+    throw Error('请先停止任务并确认操作');
+  if (
+    action === 'sideSend' &&
+    (!valid(input.text, 200000) || !input.text.trim() || !valid(input.requestKey, 100))
+  )
+    throw Error('请输入侧边消息');
+  const existing = input.side && source.rows.get(input.side)?.row?.id;
+  if (input.side && !existing) throw Error('侧边对话已移除');
+  const result = await call({ ...input, key: row.id, existing });
+  if (action === 'parent' || action === 'child')
+    return (
+      result && {
+        items: messages(result.turns),
+        cursor: result.cursor,
+        status: result.status,
+        name: result.name,
+      }
+    );
+  if (action === 'capabilities')
+    return {
+      ...result,
+      controls: source.controls.get(id),
+      targets: draftTargets(source).devices.filter((d) => d.online),
+    };
+  if (['handoff', 'sideSend', 'delete', 'archive', 'fork'].includes(action)) {
+    source.updateIndex(await source.call('index'));
+    return { id: visible(result?.key || result?.id) };
+  }
+  return result ?? {};
+}

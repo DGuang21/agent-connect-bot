@@ -172,11 +172,25 @@ const relay = new RelayHost({
 });
 const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), rows => { emit('quotas', { rows }); relayWorkspace.broadcast('quotas', { rows }); });
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
+  if (frame.type === 'threadStatus') {
+    hub.activity(JSON.stringify([device.provider,device.remoteId,frame.session_id]), frame.running, frame.pending);
+  }
   if (frame.type === 'session' && frame.session) {
     const key = JSON.stringify([device.provider, device.remoteId, frame.session.id]);
     if (['deleted', 'archived'].includes(frame.change)) hub.remove(key);
     else hub.upsert(device, frame.session);
   }
+}, device => {
+  // Prime only device-wide metadata on the persistent socket. Opening a
+  // conversation, even momentarily, would be the wrong lifecycle here.
+  if (!hostedByDSH || !warmingEnabled) return;
+  const client = clients[device.provider];
+  void client.deviceOptions?.(device.remoteId).then(options => {
+    if (hub.findDevice(device.id)?.access === 'ready' && options.models.length) {
+      deviceOptionCache.set(device.id,options);
+      optionsAt.set(device.id,Date.now());
+    }
+  }).catch(() => {});
 });
 async function warmRecent() {
   if (warming || !warmingEnabled || hostedByDSH) return;
@@ -242,6 +256,7 @@ async function saveSettings(p: any) {
   if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: localAgentSettings(restart as LocalAgentID, p.localAgent, preferences.localAgents?.[restart]) }; }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
+  if (hostedByDSH && typeof p.relayEnabled === 'boolean') preferences.relayEnabled = p.relayEnabled;
   if (typeof p.textDispatch === 'boolean') preferences.textDispatch = p.textDispatch;
   await native('preferencesSave', preferences);
   if (restart) { hub.forget(restart); clients[restart].suspend?.(); await hub.restore([restart]); void hub.refresh(true); }
@@ -310,6 +325,7 @@ const dispatchJournal = new DispatchJournal(rows => {
 async function persistDispatch() { clearTimeout(dispatchSave); await native('preferencesSave', preferences); }
 
 const deviceOptionCache = new Map<string, DeviceOptions>();
+const optionsAt = new Map<string,number>();
 let usageSummaryTask: Promise<any[]> | undefined;
 async function usageSummaries(kimiTargets: { device: string; session: string }[] = [], localRows: CodexUsageRow[] = []) {
   if (usageSummaryTask) return usageSummaryTask;
@@ -383,7 +399,9 @@ async function usageSummaries(kimiTargets: { device: string; session: string }[]
 async function deviceOptions(id: string, refresh = false) {
   const d = hub.device(id), client = clients[d.provider];
   if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
+  if (hostedByDSH && !refresh && Date.now() - (optionsAt.get(id) || 0) < 60000 && deviceOptionCache.has(id)) return deviceOptionCache.get(id)!;
   const options = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
+  if (options.models.length) optionsAt.set(id, Date.now());
   deviceOptionCache.set(id, options); emit('deviceOptions', { id, ...options });
   if (!options.models.length) {
     const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
@@ -431,12 +449,12 @@ const textDispatch = new TextDispatcher({
   enabled: key => preferences.textDispatch !== false && !preferences.dispatchSessions?.[key],
   run: (key, request) => aiTool(request.action, request.args, true, key),
   reply: async (key, text) => { const e = await pool.ready(open(key)); await e.client.send(e.device, e.session, text, base.uuid()); },
-  changed: key => { if (key === chatKey) publishChat(); },
+  changed: key => { if (key === chatKey) publishChat(); if (hostedByDSH) emit('dshInteraction',{key}); },
   persist: rows => { preferences.textDispatchHandled = rows; void native('preferencesSave', preferences).catch(() => {}); },
   describe: deviceId => { const d = hub.snapshot().devices.find(x => x.id === deviceId); return d ? { device_name: d.name, provider: d.provider } : undefined; },
 });
 const required = (v: any, label: string, max = 200000) => { if (typeof v !== 'string' || !v.trim() || v.length > max) throw new Error('Invalid ' + label); return v; };
-async function aiTool(name: string, a: any, internal = false, source = "", firstSend?: SendOptions) {
+async function aiTool(name: string, a: any, internal = false, source = "", firstSend?: SendOptions, dispatch = false) {
   const snapshot = hub.snapshot();
   switch (name) {
     case 'list_devices': return snapshot.devices.filter(d => d.access === 'ready').map(d => ({ ...d, description: preferences.descriptions?.[d.id] || '', activeTasks: snapshot.sessions.filter(s => s.deviceId === d.id && s.isRunning).length, capabilities: deviceOptionCache.get(d.id) || null }));
@@ -464,7 +482,9 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
         const record = { id: base.uuid(), requestKey, source, deviceId, deviceName: d.name, provider: d.provider, cwd, prompt, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
-          const s = await clients[d.provider].createSession(d.remoteId, cwd), row = hub.upsert(d, s.title && s.title !== '新对话' ? s : { ...s, title: prompt.replace(/\s+/g, ' ').slice(0, 80), last_prompt: prompt.slice(0, 240) });
+          const row = await createConversation({deviceId,cwd,model:firstSend?.model,dispatch},false);
+          if (!row.title || row.title === '新对话') hub.upsert(d,{ id:row.remoteId, title:prompt.replace(/\s+/g,' ').slice(0,80),
+            cwd, last_prompt:prompt.slice(0,240), updated_at:row.updatedAt });
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           let conversationId = row.id;
           if (firstSend) {
@@ -649,16 +669,20 @@ async function command(method: string, p: any) {
         clients.codex = shareConversations(activeCodex);
         (clients['codex-local'] as CodexClient).useOnDemandThreads();
       }
-      preferences = await native('preferencesLoad'); dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
+      preferences = await native('preferencesLoad');
+      if (hostedByDSH && preferences.localAgents?.claude?.enabled == null) {
+        preferences.localAgents = { ...preferences.localAgents, claude:{ ...preferences.localAgents?.claude, enabled:false } };
+      }
+      dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
       if (!p.localOnly) hub.seed(await native<Partial<HubSnapshot>>('cacheLoad'));
       await hub.restore(p.localOnly ? ['codex-local'] : undefined); await settings();
       if (!p.localOnly) {
         void restoreDispatch().catch(e => emit('fatal', { message: e.message }));
-        if (!p.dshPlugin) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
+        if (!p.dshPlugin || preferences.relayEnabled) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));
       }
       warmingEnabled = !p.localOnly;
       void native('conversationCacheTouch', { keys: [] }).catch(() => {});
-      void hub.refresh();
+      void hub.refresh().then(() => { if (hostedByDSH) emit('dshReady',{}); });
       clearInterval(refreshTimer);
       refreshTimer = setInterval(() => { void hub.refresh(); void native('conversationCacheTouch', { keys: pool.connectedKeys() }).catch(() => {}); }, 60000);
       return { providers };
@@ -781,7 +805,9 @@ async function command(method: string, p: any) {
       const e = await pool.ready(open(p.key)); if (!e.client.rollback) throw new Error('该 Agent 不支持回退对话');
       await e.client.rollback(e.device, e.session, Number(p.turns) || 1);
       // History changed server-side: reload the authoritative turns once.
-      await select(p.key, true); return null;
+      if (!hostedByDSH) await select(p.key, true);
+      else { const row = hub.session(p.key), device = hub.device(row.deviceId); pool.open(row.id, clients[row.provider], device.remoteId, row.remoteId, row.cwd, true); }
+      return null;
     }
     case 'compact': {
       const e = await pool.ready(open(p.key)); if (!e.client.compact || !e.capabilities.compact) throw new Error('该 Agent 不支持压缩上下文');
@@ -850,4 +876,11 @@ Object.assign(globalThis, { agentDispatch: (id: string, method: string, raw: str
 } });
 
 // Host adapters share these protocol entry points with the native client.
+// Read only the desktop fields used by owner-only DSH routes. In particular
+// never include saved environment values, API keys or the dispatch journal in settings.
+export function dshSettings() {
+  return { textDispatch: preferences.textDispatch !== false, tasksAllowed: !!preferences.aiAccess?.allowTasks };
+}
+export function dshTasks() { return dispatchJournal.rows; }
+export function dshPending(key: string) { return textDispatch.pending(key); }
 export { hub, clients, pool, open, command, aiTool };

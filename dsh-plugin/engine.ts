@@ -1,16 +1,37 @@
-import { aiTool, clients, command, hub, open, pool, releaseCodexReader } from '../src/native/service';
+import {
+  aiTool,
+  clients,
+  command,
+  dshPending,
+  dshSettings,
+  dshTasks,
+  hub,
+  open,
+  pool,
+  releaseCodexReader,
+} from '../src/native/service';
 import { native, emit } from '../src/native/platform';
 import { ChatSync } from '../src/relay/sync';
 import { emptyConversation, type Conversation } from '../src/core/kimi';
 import { localAgentIDs } from '../src/core/local-launch';
 
-import { approvalFor, approvalIdentity, decisionFor, validateModel } from './controls';
+import { activity } from './activity';
+import {
+  asyncQuestions,
+  asyncReply,
+  approvalFor,
+  approvalIdentity,
+  decisionFor,
+  questionReply,
+  validateModel,
+} from './controls';
 
 const answering = new Set<string>();
+const replied = new Set<string>();
 function features(key: string) {
   const row = hub.session(key),
     device = hub.device(row.deviceId);
-  if (device.access !== 'ready') throw Error('该设备尚未配对');
+  if (device.access !== 'ready' && !device.offlineCache) throw Error('该设备尚未配对');
   const entry = pool.get(key);
   const caps = entry?.capabilities;
   return {
@@ -23,16 +44,211 @@ function features(key: string) {
     images: !!caps?.images,
     model: entry?.conversation.model,
     effort: entry?.conversation.effort,
-    approvals: (entry?.conversation.interactions || [])
+    approvals: [
+      ...(entry?.conversation.interactions || []),
+      ...dshPending(key),
+      ...(row.provider.startsWith('codex')
+        ? asyncQuestions(entry?.conversation.turns.at(-1)).filter(
+            (q) => !replied.has(JSON.stringify([key, q.interaction_id])),
+          )
+        : []),
+    ]
       .map((f) => approvalFor(row.provider, f))
       .filter(Boolean),
   };
 }
+// Only explicit desktop operations are accepted by the worker. All lookups
+// stay within the selected device, including multi-account Codex routing.
+async function studio(p: any): Promise<any> {
+  const { action, key } = p;
+  if (action === 'tasks') return dshTasks().slice(0, 120);
+  if (action === 'access') return { ...dshSettings(), ai: await native('aiStatus') };
+  if (action === 'accessSave')
+    return command('saveSettings', {
+      textDispatch: p.dispatch === true,
+      aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
+    });
+  if (action === 'mcpCopy') return command('copyAIConfig', {});
+  if (action === 'localGet' || action === 'localSave') {
+    if (!['claude', 'codex-local'].includes(p.id)) throw Error('未知本机 Agent');
+    if (action === 'localSave') {
+      if (p.path && !p.path.startsWith('/')) throw Error('请填写可执行文件绝对路径');
+      return command('saveSettings', {
+        localAgent: {
+          id: p.id,
+          path: p.path,
+          fullAccess: p.fullAccess === true,
+          extraArgs: p.args,
+          environment: p.env,
+        },
+      });
+    }
+    const agent = (await native<any[]>('localCatalog')).find((a) => a.id === p.id);
+    return {
+      path: agent.path,
+      fullAccess: agent.fullAccess,
+      envNames: Object.keys(agent.environment || {}),
+      args: agent.extraArgs,
+    };
+  }
+  if (action === 'phone') {
+    const methods: Record<string, string> = {
+      enable: 'relayConfigure',
+      disable: 'relayDisable',
+      pair: 'relayPair',
+      revoke: 'relayRevoke',
+    };
+    if (!Object.hasOwn(methods, p.op)) throw Error('未知手机操作');
+    const result = await command(methods[p.op], { deviceId: p.deviceId, registrationKey: p.registrationKey });
+    if (p.op === 'enable' || p.op === 'disable')
+      await command('saveSettings', { relayEnabled: p.op === 'enable' });
+    return result;
+  }
+  if (action === 'options') {
+    const d = hub.device(p.deviceId);
+    if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
+    const options = await command('deviceOptions', { id: d.id });
+    return {
+      ...options,
+      permissions:
+        options.permissions ||
+        (['codex', 'codex-local'].includes(d.provider)
+          ? [
+              { id: 'untrusted', name: '始终询问' },
+              { id: 'on-request', name: '必要时询问' },
+              { id: 'never', name: '不询问' },
+            ]
+          : []),
+    };
+  }
+  const row = hub.session(key),
+    device = hub.device(row.deviceId);
+  if (device.access !== 'ready') throw Error('设备未配对');
+  if (['activity', 'job', 'child'].includes(action)) {
+    const e = await pool.ready(open(key)),
+      client = clients[row.provider] as any;
+    const codex = row.provider === 'codex' || row.provider === 'codex-local';
+    const { children, jobs } = activity(e.conversation);
+    if (action === 'child') {
+      if (!children.some((a) => a.id === p.child) || !client.childHistory)
+        throw Error('找不到此对话的子 Agent');
+      return client.childHistory(device.remoteId, row.remoteId, p.child, p.cursor);
+    }
+    if (action === 'job') {
+      if (p.op !== 'watch' && p.confirm !== p.id) throw Error('请确认任务操作');
+      if (codex && p.op === 'stop' && p.id === JSON.stringify([p.process, p.item]) && p.process && p.item)
+        return client.terminateTerminal(device.remoteId, row.remoteId, p.process, p.item);
+      const job = jobs.find((j) => j.id === p.id);
+      if (
+        !job ||
+        row.provider !== 'kimi' ||
+        !job.active ||
+        !['watch', 'stop', 'background'].includes(p.op) ||
+        (p.op === 'background' && job.background)
+      )
+        throw Error('任务已变化，请刷新');
+      return client.taskCommand(
+        device.remoteId,
+        row.remoteId,
+        { task_id: job.task, agent_id: job.owner },
+        p.op,
+      );
+    }
+    let note, cursor;
+    if (codex) {
+      try {
+        const page = await client.terminals(device.remoteId, row.remoteId, p.cursor);
+        cursor = page.nextCursor;
+        for (const t of page.data)
+          jobs.push({
+            id: JSON.stringify([t.processId, t.itemId]),
+            process: t.processId,
+            item: t.itemId,
+            kind: 'terminal',
+            command: t.command,
+            cwd: t.cwd,
+            cpu: t.cpuPercent,
+            rss: t.rssKb,
+            status: 'running',
+            active: true,
+          });
+      } catch (error) {
+        note = '后台终端列表暂不可用。' + (error instanceof Error ? error.message : '');
+      }
+    }
+    return {
+      children,
+      jobs,
+      note,
+      cursor,
+      running: e.conversation.turns.at(-1)?.status === 'running',
+      plan: e.conversation.plan,
+      goal: e.conversation.goal,
+    };
+  }
+  if (action === 'parent' && ['codex', 'codex-local'].includes(row.provider))
+    return (clients[row.provider] as any).parentHistory(device.remoteId, row.remoteId, p.cursor);
+  if (action === 'capabilities') {
+    const entry = await pool.ready(open(key));
+    return {
+      ...entry.capabilities,
+      actions: (await command('deviceOptions', { id: device.id })).actions,
+      deviceId: row.deviceId,
+      cwd: row.cwd,
+      provider: row.provider,
+      permission: entry.conversation.permission,
+      goalValue: entry.conversation.goal,
+    };
+  }
+  if (action === 'sideSend') {
+    const side = p.existing
+      ? hub.session(p.existing)
+      : await command('createSide', { parent: key, deviceId: p.deviceId, mode: p.mode });
+    if (side.id === key || side.deviceId !== p.deviceId) throw Error('侧边对话目标无效');
+    const result = await command('send', { key: side.id, text: p.text, messageId: p.requestKey });
+    return { key: result?.key || side.id };
+  }
+  if (action === 'goal') {
+    const e = await pool.ready(open(key));
+    if (!e.client.goal || !e.capabilities.goal) throw Error('当前 Agent 不支持持续目标');
+    return e.client.goal(e.device, e.session, p.objective || undefined);
+  }
+  if (action === 'handoffPreview' || action === 'mcpStatus') return command(action, { key });
+  if (action === 'handoff') return command(action, { key, deviceId: p.deviceId, mode: p.mode, text: p.text });
+  if (action === 'artifact') return command(action, { key, path: p.path });
+  if (action === 'review') return command(action, { key, target: p.target });
+  if (action === 'compact') return command(action, { key, instruction: p.text });
+  if (action === 'rollback' && Number.isSafeInteger(p.turns) && p.turns > 0 && p.turns <= 100)
+    return command(action, { key, turns: p.turns });
+  if (action === 'delete' || action === 'archive' || action === 'fork')
+    return command('sessionAction', { key, action, value: action === 'fork' ? p.turn : undefined });
+  throw Error('未知对话操作');
+}
+
 const watches = new Map<string, () => void>();
 async function dispatch(method: string, params: any) {
+  if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   if (method === 'dshDispatch') {
-    return aiTool('create_task', params, true, params.source, { attachments: params.attachments });
+    if (params.model)
+      validateModel(
+        (await command('deviceOptions', { id: params.deviceId })).models,
+        params.model,
+        params.effort,
+      );
+    return aiTool(
+      'create_task',
+      params,
+      true,
+      params.source,
+      {
+        attachments: params.attachments,
+        model: params.model,
+        effort: params.effort,
+        permission: params.permission,
+      },
+      params.dispatch === true,
+    );
   }
   if (method === 'index') return hub.snapshot();
   if (method === 'localAgent') {
@@ -52,6 +268,13 @@ async function dispatch(method: string, params: any) {
     if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备离线或尚未配对');
     const entry = open(params.key);
     if (entry.capabilities.readOnly) throw new Error(entry.capabilities.readOnly);
+    if (method === 'send' && params.options?.skillName) {
+      const skill = (await pool.ready(entry)).capabilities.skills.find(
+        (s) => s.name === params.options.skillName,
+      );
+      if (!skill) throw Error('所选技能不可用');
+      params.options.skill = skill;
+    }
     if (method === 'send' && params.options?.model)
       validateModel(
         (await pool.ready(entry)).capabilities.models,
@@ -62,11 +285,28 @@ async function dispatch(method: string, params: any) {
       const pending = features(params.key).approvals.find((a) => a?.id === params.interaction);
       if (!pending || approvalIdentity(pending.request) !== params.expected)
         throw Error('审批已过期，请重新查看当前请求');
-      const body = decisionFor(pending, params.decision, params.scope, params.feedback);
+      const body =
+        pending.kind === 'question'
+          ? questionReply(pending.request, params.reply)
+          : decisionFor(pending, params.decision, params.scope, params.feedback);
       const token = JSON.stringify([params.key, params.interaction]);
       if (answering.has(token)) throw Error('这条审批正在提交');
       answering.add(token);
       try {
+        if (
+          pending.id.startsWith('async:') &&
+          pending.request.asyncTurn &&
+          row.provider.startsWith('codex')
+        ) {
+          await command('steer', {
+            key: params.key,
+            text: asyncReply(pending.request, body),
+            messageId: params.messageId,
+          });
+          replied.add(token);
+          if (replied.size > 512) replied.delete(replied.values().next().value!);
+          return null;
+        }
         return await command('answer', { key: params.key, interaction: pending.id, body });
       } finally {
         answering.delete(token);
@@ -77,7 +317,8 @@ async function dispatch(method: string, params: any) {
   const key = params.key,
     row = hub.session(key),
     device = hub.device(row.deviceId);
-  if (device.access !== 'ready') throw new Error('请先完成设备配对');
+  if (device.access !== 'ready' && !(method === 'watch' && device.offlineCache))
+    throw new Error('请先完成设备配对');
   const client = clients[row.provider];
   if (method === 'history') return client.older(device.remoteId, row.remoteId, params.agent, params.ordinal);
   watches.get(key)?.();
@@ -94,23 +335,32 @@ async function dispatch(method: string, params: any) {
     stop?.();
   };
   watches.set(key, close);
-  let lastFeatures = '';
+  let lastFeatures = '',
+    lastStatus = '',
+    lastReceived = false;
   function publish() {
     timer = undefined;
-    if (closed || !hub.findSession(key)) return;
+    const current = hub.findSession(key);
+    if (closed || !current) return;
+    const target = hub.findDevice(current.deviceId);
+    if (target?.access !== 'ready' && !target?.offlineCache) return;
     const next = features(key),
       signature = JSON.stringify(next);
+    const patch = sync.next(conversation);
+    if (!patch && signature === lastFeatures && lastStatus === status && lastReceived === received) return;
+    lastStatus = status;
+    lastReceived = received;
     emit('dshChat', {
       key,
       status,
       received,
-      patch: sync.next(conversation),
+      patch,
       ...(signature !== lastFeatures && { features: next }),
     });
     lastFeatures = signature;
   }
   function schedule() {
-    if (!closed && !timer) timer = setTimeout(publish, 40);
+    if (!closed && !timer) timer = setTimeout(publish, lastFeatures ? 64 : 12);
   }
   try {
     const cached = await native<{ conversation: Conversation } | null>('conversationCacheRead', {

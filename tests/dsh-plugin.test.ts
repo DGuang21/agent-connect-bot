@@ -130,6 +130,35 @@ test('a Kimi model retry becomes DSH retry cards, and a stopped turn after a mod
   assert.equal(h.generation, 0);
 });
 
+test('DSH retains the same row across network loss and worker rediscovery without replaying writes', async () => {
+  const calls: string[] = [], removed: string[] = [];
+  let exit!: () => void, event!: (name:string, value?:any) => void;
+  const source = new SessionSource({emit:(name:string,id:string)=>{if(name==='api-session/removed')removed.push(id);}},
+    ((notify:any,stop:any) => {
+      exit=stop;event=notify;
+      return { call:async (name:string)=>{calls.push(name);return name==='index'?snapshot:null;},close(){} };
+    }) as any);
+  await source.start();
+  const id=sessionId(row.id);
+  const lease=source.acquire(id);
+  await lease.thread.watch;
+  source.updateIndex({...snapshot,devices:[{...snapshot.devices[0],access:'unknown',offlineCache:true,status:'offline'}]});
+  assert.equal(source.rows.get(id).summary.agentAvailable,false);
+  await assert.rejects(source.write('prompt',{sessionId:id,requestId:'retry',content:[]}),/离线/);
+  source.updateIndex(snapshot);
+  assert.equal(source.rows.get(id).summary.agentAvailable,true);
+  exit(); await source.start();
+  event('snapshot',{devices:[],sessions:[],accounts:[],refreshing:false});
+  assert.equal(source.rows.size,1);
+  event('dshReady');await new Promise(r=>setTimeout(r,0));
+  assert.equal(calls.filter(name=>name==='watch').length,3);
+  assert.equal(calls.includes('send'),false);
+  assert.deepEqual(removed,[]);
+  source.updateIndex({...snapshot,devices:[]});
+  assert.deepEqual(removed,[id]);
+  lease.done();source.close();
+});
+
 test('ordinary DSH IDs cannot be used to send through the adapter, and a retried prompt is forwarded once', async () => {
   const calls: { method: string; params: any }[] = [];
   const source = new SessionSource(

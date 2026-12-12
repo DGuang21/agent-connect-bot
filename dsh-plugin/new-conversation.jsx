@@ -161,18 +161,21 @@ function useHeroRow(root, remote) {
     // children (chip, preset, branch, worktree) hide while remote is set.
     for (const el of path)
       if (el !== root.current && el !== row && row.contains(el)) el.setAttribute('data-ac-path', '');
+    row.setAttribute('data-ac-home','');
     row.toggleAttribute('data-ac-remote', remote);
     // The composer below the row carries DSH's own model and access controls.
     const stack = row.parentElement;
     stack?.toggleAttribute('data-ac-remote-hero', remote);
     return () => {
       row.removeAttribute('data-ac-remote');
+      row.removeAttribute('data-ac-home');
+      for (const el of path) el.removeAttribute('data-ac-path');
       stack?.removeAttribute('data-ac-remote-hero');
     };
   }, [root, remote]);
 }
 
-export function AgentChoice({ draft, load }) {
+export function AgentChoice({ draft, load, open, options, remember }) {
   const selection = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState('');
   const [catalog, setCatalog] = useState();
@@ -208,13 +211,23 @@ export function AgentChoice({ draft, load }) {
     const cwd = queued.cwd || device?.projects[0];
     draft.select(cwd ? { deviceId: queued.deviceId, cwd } : { deviceId: queued.deviceId, cwd: '', manual: true });
   }, [queued, catalog, devices, draft, selection.sending]);
+  const [choices,setChoices] = useState();
+  const deviceId = picked?.online ? picked.id : undefined;
+  useEffect(() => {
+    setChoices(null);
+    if (!deviceId) return;
+    const c = new AbortController();
+    options(deviceId,c.signal).then(v => { if (!c.signal.aborted) setChoices(v); },e => { if (!c.signal.aborted) setError(e.message); });
+    return () => c.abort();
+  },[deviceId,revision]);
+  const efforts = choices?.models?.find(m => m.id === selection.model)?.efforts;
   const remote = !!selection.deviceId;
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);
   // Choosing an Agent also chooses where it last worked; the project seat changes it.
   function chooseAgent(id) {
     setMenu('');
-    if (id === 'dsh') return draft.select({});
+    if (id === 'dsh') { remember({}); return draft.select({}); }
     const device = devices.find((d) => d.id === id);
     if (!device) return;
     if (device.id === selection.deviceId) return;
@@ -223,7 +236,7 @@ export function AgentChoice({ draft, load }) {
   }
   function chooseProject(choice) {
     setMenu('');
-    draft.select({ deviceId: selection.deviceId, cwd: choice.cwd, ...(choice.manual && { manual: true }) });
+    draft.select({ ...selection, manual:false, cwd: choice.cwd, ...(choice.manual && { manual: true }) });
   }
   const agentItems = [
     { id: 'dsh', label: menuLabel('当前 DSH', '本机'), icon: <Mark provider="deepseek" /> },
@@ -238,7 +251,7 @@ export function AgentChoice({ draft, load }) {
       <Menu
         dense
         portal
-        align={remote ? 'start' : 'end'}
+        align="start"
         open={menu === 'agent'}
         onClose={close}
         selectedId={selection.deviceId || 'dsh'}
@@ -278,6 +291,27 @@ export function AgentChoice({ draft, load }) {
           <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
         </button>
       )}
+      {choices && [
+        ['model','默认模型',choices.models],
+        ['effort','推理强度',efforts?.map(id => ({ id, name:id }))],
+        ['permission','默认权限',choices.permissions],
+      ].map(([key,label,rows]) => rows?.length ? <select key={key} aria-label={label} className="ac-seat" value={selection[key] || ''}
+        disabled={selection.sending} onChange={e => draft.select({ ...selection, [key]:e.target.value, ...(key === 'model' && { effort:undefined }) })}>
+        <option value="">{label}</option>{rows.map(v => <option key={v.id} value={v.id} title={v.detail}>{v.name}</option>)}
+      </select> : null)}
+      {choices?.dispatch && picked?.local && <label className="ac-seat" title="为此对话提供 Agent Connect 调度工具">
+        <input type="checkbox" checked={!!selection.dispatch} disabled={selection.sending} onChange={e=>draft.select({...selection,dispatch:e.target.checked})}/>MCP 调度
+      </label>}
+      {!!catalog?.recent?.length && <Menu dense portal align="start" open={menu === 'recent'} onClose={close}
+        anchor={<button type="button" disabled={selection.sending} className="ac-seat" onClick={() => setMenu(menu === 'recent' ? '' : 'recent')}>最近<IconChevronDownOutlineRegular size={12}/></button>}
+        items={[...devices.filter(d => d.online && d.projects.length).slice(0,6).map(d => ({
+          id:'project:'+d.id, label:menuLabel('新建 · '+leaf(d.projects[0]),d.label), icon:<Mark provider={d.provider}/> })),
+          {id:'divider',type:'separator'}, ...catalog.recent.map(r => { const d = devices.find(x => x.id === r.deviceId);
+            return { id:r.id, label:menuLabel(r.title, [d?.label,leaf(r.cwd)].join(' · ')), icon:<Mark provider={d?.provider}/> }; })]}
+        onSelect={id => { close(); if (id.startsWith('project:')) {
+            const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]});
+          } else open(id); }}/>}
+      {error && remote && <small role="alert">{error}</small>}
       {menu === 'project' && picked && (
         <ProjectPopover anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
       )}

@@ -118,6 +118,7 @@ export class SessionSource {
   inboxSeqs = new Map();
   projectionListeners = new Set();
   threads = new Map();
+  controls = new Map();
   receipts = new Map();
   disposed = false;
   constructor(ctx, factory = (event, exit) => new Worker(event, exit)) {
@@ -173,7 +174,7 @@ export class SessionSource {
   // One queued prompt per idle turn; the next waits for that turn to be seen.
   flushQueue(id) {
     const queue = this.queues.get(id);
-    if (!queue) return;
+    if (!queue || this.rows.get(id)?.summary.agentAvailable === false) return;
     // Seeing the turn run means the previous delivery has started.
     if (this.remoteRunning(id)) {
       queue.inFlight = null;
@@ -250,16 +251,36 @@ export class SessionSource {
   start() {
     if (this.disposed) return Promise.reject(Error('插件已卸载'));
     if (this.ready) return this.ready;
+    clearTimeout(this.retry);
+    const restarted = !!this.recovering;
     const worker = this.factory(
       (kind, data) => {
         if (this.worker !== worker) return;
         if (kind === 'agentSettings') this.localAgents = data.localAgents;
         if (kind === 'login') this.login = data;
-        if (kind === 'snapshot') this.updateIndex(data);
+        if (kind === 'snapshot' && !this.recovering) this.updateIndex(data);
+        if (kind === 'dshReady' && this.recovering) {
+          void worker.call('index').then(snapshot => {
+            if (worker !== this.worker || this.disposed) return;
+            this.updateIndex(snapshot);
+            this.recovering = false;
+            this.failures = 0;
+            for (const [id, thread] of this.threads) {
+              if (!this.rows.has(id) || thread.closed) continue;
+              thread.watch = worker.call('watch', { key:thread.history.row.id });
+              void thread.watch.catch(() => {});
+            }
+          }).catch(() => worker.close());
+        }
+        if (kind === 'dshInteraction') {
+          const id = this.rowIds.get(data.key);
+          if (id) this.changed(id);
+        }
         if (kind === 'dshChat') {
           const id = this.rowIds.get(data.key);
           const thread = this.threads.get(id);
           if (thread) {
+            const previous = thread.history.generation, initialized = thread.history.initialized;
             const frames = thread.history.update(data);
             this.retitle(id, thread.history.conversation);
             const conversation = thread.history.conversation;
@@ -269,14 +290,20 @@ export class SessionSource {
             );
             this.flushQueue(id);
             if (data.features) this.changed(id);
-            for (const notify of thread.listeners) notify(frames);
+            if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
+              for (const notify of thread.listeners) notify(frames);
           }
         }
       },
       () => {
         if (worker !== this.worker) return;
         this.worker = this.ready = undefined;
-        this.updateIndex(empty());
+        if (this.disposed) return;
+        // The subprocess disappearing is not authoritative session removal.
+        // Never retry a write. Reconnect read subscriptions after discovery.
+        this.recovering = true;
+        this.failures = (this.failures || 0) + 1;
+        this.retry = setTimeout(() => void this.start().catch(() => {}), Math.min(30000, 1000 * 2 ** Math.min(5,this.failures - 1))).unref();
       },
     );
     this.worker = worker;
@@ -284,7 +311,7 @@ export class SessionSource {
       .call('boot', { dshPlugin: true })
       .then(() => worker.call('index'))
       .then((snapshot) => {
-        if (this.worker === worker) this.updateIndex(snapshot);
+        if (this.worker === worker && !restarted) this.updateIndex(snapshot);
       })
       .catch((error) => {
         worker.close();
@@ -305,7 +332,7 @@ export class SessionSource {
       sessions: snapshot.sessions.filter((r) => r.provider !== 'qoder'),
     };
     this.index = snapshot;
-    const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready').map((d) => [d.id, d]));
+    const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
     const next = new Map();
     let changed = false;
     for (const row of snapshot.sessions) {
@@ -321,6 +348,11 @@ export class SessionSource {
       const updatedAt = Math.max(Date.parse(row.updatedAt) || 0, this.activity.get(id) || 0),
         cwd = row.cwd || '/';
       const previous = old?.summary;
+      const reader = this.threads.get(id);
+      if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.worker) {
+        reader.watch = this.worker.call('watch',{key:row.id});
+        void reader.watch.catch(()=>{});
+      }
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
           previous.cwd === cwd && previous.updatedAt === updatedAt &&
@@ -359,6 +391,7 @@ export class SessionSource {
         this.inboxSeqs.delete(id);
         this.ctx.emit('api-session/removed', id);
         this.release(id);
+        this.controls.delete(id);
         this.selections.delete(id);
         this.revisions.delete(id);
         this.titles.delete(id);
@@ -493,7 +526,9 @@ export class SessionSource {
     if (pending?.failed) throw Error(pending.failed + ' 请在排队区编辑重试或移除。');
     if (pending) return { accepted: true };
     if (this.receipts.has(key)) return this.receipts.get(key);
+    if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
+    if (request.mode !== 'steer') request = { ...request, agentOptions: this.controls.get(id) };
     if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length)) {
       const queued = { accepted: true };
       this.receipts.set(key, queued);
@@ -534,10 +569,15 @@ export class SessionSource {
         text,
         messageId: request.requestId,
         options: {
+          ...(!steer && request.agentOptions),
           attachments,
           ...(selection && { model: selection.model, effort: selection.reasoningEffort }),
         },
       });
+      if (!steer && request.agentOptions && request.agentOptions === this.controls.get(id)) {
+        const { permission, mode } = request.agentOptions;
+        this.controls.set(id, { permission, mode });
+      }
       let shown = this.attachments.get(id);
       for (const b of blocks)
         if (b.type === 'image') {
@@ -557,6 +597,7 @@ export class SessionSource {
   }
   close() {
     this.disposed = true;
+    clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);
     this.worker?.close();
   }
@@ -637,8 +678,14 @@ export function apply(ctx) {
     },
     fork: routed(async (r) => {
       const row = source.rows.get(r.sessionId)?.row;
-      if (!row || r.atSeq !== undefined) return unsupported();
-      const child = await source.call('sessionAction', { key: row.id, action: 'fork' });
+      if (!row) return unsupported();
+      let value;
+      if (r.atSeq !== undefined) {
+        const history = source.threads.get(r.sessionId)?.history;
+        value = history?.keys[r.atSeq - history.base]?.turnId;
+        if (!value || !['codex', 'codex-local'].includes(row.provider) || !history.closed.has(value)) return unsupported();
+      }
+      const child = await source.call('sessionAction', { key: row.id, action: 'fork', ...(value && { value }) });
       if (!child?.id) throw Error('Agent 未返回分叉会话');
       return { sessionId: sessionId(child.id) };
     }),

@@ -14,8 +14,12 @@ import AppKit
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
         let host = ProtocolHost()
+        _ = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in _ = try? await host.call("resumeConnections") }
+        }
         let statistics = TokenStatistics()
         statistics.start()
+        let tools = DesktopTools(host: host, stats: statistics)
         host.event = { kind, data in
             switch kind {
             case "usageRecords", "usageModel", "usageModels", "usageSources", "usageSummaryStatus":
@@ -28,18 +32,19 @@ import AppKit
                     return (id, settings[id]?["enabled"] as? Bool ?? row["enabled"] as? Bool ?? false)
                 })
                 write(["event": "agentSettings", "data": ["localAgents": flags]])
+            case "relay": tools.phone = data
             case "login":
                 if let value = data["url"] as? String, let url = URL(string: value), url.scheme == "https" {
                     NSWorkspace.shared.open(url)
                 }
                 write(["event": kind, "data": ["provider": data["provider"] ?? "", "code": data["code"] ?? "", "error": data["error"] ?? "", "complete": data["complete"] ?? false]])
-            case "snapshot", "dshChat", "fatal": write(["event": kind, "data": data])
+            case "snapshot", "dshChat", "dshInteraction", "dshReady", "fatal": write(["event": kind, "data": data])
             default: break
             }
         }
         let commands: Set<String> = ["boot", "index", "watch", "unwatch", "history", "send", "steer", "stop", "answer",
                                       "features", "dshDispatch", "workspaceDiff", "quotas", "tokenStats", "refresh", "more", "create", "sessionAction", "login", "desktopLogin", "verify", "pair",
-                                      "codexAccounts", "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
+                                      "studio", "phoneState", "directAI", "mapModel", "codexAccounts", "cancelLogin", "dshRemoteSave", "localAgent", "shutdown"]
         DispatchQueue.global(qos: .userInitiated).async {
             while let line = readLine() {
                 guard let frame = try? jsonObject(line) as? [String: Any],
@@ -49,7 +54,15 @@ import AppKit
                 DispatchQueue.main.async {
                     Task { @MainActor in
                         do {
-                            if method == "tokenStats" {
+                            if method == "directAI" {
+                                write(["id": id, "result": try tools.request(params)])
+                            } else if method == "phoneState" {
+                                write(["id": id, "result": tools.phoneInfo()])
+                            } else if method == "mapModel" {
+                                guard let provider = params["provider"] as? String, let raw = params["raw"] as? String, let target = params["target"] as? String else { throw appError("无效模型映射") }
+                                statistics.mapModel(provider: provider, raw: raw, target: target.isEmpty ? nil : target)
+                                write(["id": id, "result": true])
+                            } else if method == "tokenStats" {
                                 await statistics.waitUntilLoaded()
                                 if params["refresh"] as? Bool == true {
                                     statistics.refresh()
@@ -58,9 +71,10 @@ import AppKit
                                 }
                                 let records = statistics.records, aliases = statistics.aliases
                                 let period = TokenPeriod(rawValue: params["period"] as? String ?? "") ?? .all
-                                let totals = await Task.detached(priority: .utility) { TokenSummary.make(records, period: period, aliases: aliases) }.value
-                                let agents = totals.agents.map { ["name": $0.name, "total": $0.total] as [String: Any] }
-                                write(["id": id, "result": ["total": totals.total, "input": totals.input, "output": totals.output, "cached": totals.cached, "agents": agents, "refreshing": statistics.remoteRunning, "notice": statistics.notice ?? ""] as [String: Any]])
+                                var result = await Task.detached(priority: .utility) { DesktopTools.usage(records, period, aliases) }.value
+                                result["refreshing"] = statistics.remoteRunning
+                                result["notice"] = statistics.notice ?? ""
+                                write(["id": id, "result": result])
                             } else {
                                 let result = try await host.call(method, params)
                                 write(["id": id, "result": result])

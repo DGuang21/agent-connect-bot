@@ -36,6 +36,7 @@ export function bindDesktop(ctx, source) {
                   key: row.id,
                   interaction: approval.id,
                   expected: approvalIdentity(approval.request),
+                  ...(approval.kind === 'question' && { reply: input.reply, messageId: input.key }),
                   decision: input.decision,
                   scope: input.scope,
                   feedback: input.feedback,
@@ -61,7 +62,7 @@ export function bindDesktop(ctx, source) {
 }
 function approvalKey(id, a) {
   return createHash('sha256')
-    .update(JSON.stringify([id, a.id, approvalIdentity(a.request)]))
+    .update(JSON.stringify([id, a.id, a.kind, approvalIdentity(a.request)]))
     .digest('hex');
 }
 export function describe(source, id, f) {

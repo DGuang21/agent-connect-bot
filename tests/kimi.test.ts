@@ -100,6 +100,31 @@ function socketFixture(options: { tokens?: Tokens; request?: Runtime['request'] 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+test('Kimi watches one task on the existing socket, scopes UTF-8 output and never replays task.stop',async()=>{
+  const {client,sockets}=socketFixture(); await client.restore();
+  const release=client.watch('host','sess',()=>{},()=>{});await tick();
+  const ws=sockets[0];ws.open();ws.message({type:'response',code:0,request_id:ws.sent[0].request_id});
+  const task={agent_id:'main',task_id:'same'};
+  const output=client.taskCommand('host','sess',task,'watch');
+  const watch=ws.sent.at(-1);
+  assert.equal(watch.type,'task.watch');assert.equal(watch.tail_bytes,32768);
+  for (const [agent_id,offset,text] of [['other',0,'x'],['main',0,'中'],['main',0,'中'],['main',3,'文']])
+    ws.message({type:'task.output',session_id:'sess',task_id:'same',agent_id,offset,text});
+  ws.message({type:'response',request_id:watch.request_id,code:0});
+  assert.equal((await output).output,'中文');
+  await client.taskCommand('host','sess',task,'watch');
+  assert.equal(ws.sent.filter(v=>v.type==='task.watch').length,1);
+  const bg=client.taskCommand('host','sess',task,'background');
+  assert.equal(ws.sent.at(-1).type,'task.background');
+  ws.message({type:'response',request_id:ws.sent.at(-1).request_id,code:0,task:{...task,detached:true}});
+  assert.ok((await bg).detached);
+  const stopped=client.taskCommand('host','sess',task,'stop');
+  release();
+  await assert.rejects(stopped,/断开/);
+  assert.equal(ws.sent.filter(v=>v.type==='task.stop').length,1);
+  assert.equal(sockets.length,1);
+});
+
 test('one dropped Kimi socket schedules exactly one reconnect even when onerror and onclose both fire', async () => {
   const { client, sockets } = socketFixture(); await client.restore();
   const statuses: string[] = [], stop = client.watch('host', 'sess', () => {}, s => statuses.push(s));

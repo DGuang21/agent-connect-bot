@@ -1,3 +1,4 @@
+import Question from './question.jsx';
 import desktopStyles from './settings.css';
 import sidebarStyles from './sidebar.css';
 import { registerDesktopSettings } from './settings.jsx';
@@ -9,6 +10,8 @@ export const inject = [
   'conversation',
   'uiSession',
   'uiWorkspace',
+  'sidebarRight',
+  'sidebarRightTabs',
   'workspaces',
   'slots',
   'remote',
@@ -67,7 +70,8 @@ function approvalDescription(r) {
     typeof r.tool_input_display === 'string'
       ? r.tool_input_display
       : JSON.stringify(r.tool_input_display, null, 2);
-  return [r.action, input, ...(r.permissions_text || []), r.remember_detail, r.link]
+  const task = r.dispatch_task;
+  return [task && [task.device_name || task.device_id, task.cwd, task.prompt].join('\n'), r.action, input, ...(r.permissions_text || []), r.remember_detail, r.link]
     .filter(Boolean)
     .join('\n');
 }
@@ -82,6 +86,7 @@ function Approval({ matched: p, renderFactorySlot }) {
       throw e;
     }
   };
+  if (p.kind === 'question') return <Question key={p.key} pending={p} />;
   return renderFactorySlot('conversation.approval.card', {
     requestKey: p.key,
     title: p.request.title || p.request.tool_name || '远端 Agent 请求审批',
@@ -166,9 +171,15 @@ export function apply(ctx) {
       const p = {
         ...a,
         sessionId: id,
-        kind: 'approval',
+        kind: a.kind === 'question' ? 'question' : 'approval',
         active: true,
         agentConnect: true,
+        async reply(input) {
+          if (!p.active) throw Error('问题已失效');
+          await invoke('answer', id, { key: a.key, reply: input }, life.signal);
+          if (request === p) clear();
+          await refresh();
+        },
         async answer(decision, scope) {
           await invoke(
             'answer',
@@ -176,7 +187,7 @@ export function apply(ctx) {
             { key: a.key, decision, scope, feedback: decision === 'rejected' ? p.feedback : undefined },
             life.signal,
           );
-          clear();
+          if (request === p) clear();
           await refresh();
         },
         async defer() {
@@ -201,8 +212,10 @@ export function apply(ctx) {
           dirty = false;
           const f = await invoke('features', id, {}, life.signal);
           if (life.signal.aborted) return;
-          selection.set({ next: f.selected, lastUsed: null });
-          catalog.set({ status: 'ready', value: f.catalog, error: null });
+          if (JSON.stringify(selection.getSnapshot()?.next) !== JSON.stringify(f.selected))
+            selection.set({ next: f.selected, lastUsed: null });
+          if (JSON.stringify(catalog.getSnapshot().value) !== JSON.stringify(f.catalog))
+            catalog.set({ status: 'ready', value: f.catalog, error: null });
           update(f);
         } while (dirty && !life.signal.aborted);
       })()

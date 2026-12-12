@@ -1,3 +1,5 @@
+import { rpc, useRequest, Status } from './requests.jsx';
+import { registerStudio, Advanced, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
 import { registerAgentSidebar, setNativeList, setSidebarPrefs, useSidebarPrefs, usesNativeList } from './agent-sidebar.jsx';
 import { groupOptions } from './sidebar-sections.mjs';
@@ -38,84 +40,6 @@ const modes = [
   { value: 'devices', label: '按设备' },
 ];
 const btn = { variant: 'outline', size: 'sm' };
-async function rpc(name, input = {}, signal) {
-  const res = await fetch('/api/agent-connect/' + name, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-    signal,
-  });
-  if (!res.ok) throw Error('请求失败（' + res.status + '）');
-  const result = await res.json();
-  if (!result.ok) throw Error(result.error.message);
-  return result.value;
-}
-function useRequest(endpoint, params, poll) {
-  const [data, setData] = useState(null),
-    [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
-  const life = useRef(),
-    serial = useRef(0);
-  const key = JSON.stringify(params);
-  async function load(input = {}, background = false) {
-    const signal = life.current?.signal,
-      seq = ++serial.current;
-    if (!background) setBusy(true);
-    try {
-      const value = await rpc(endpoint, { ...params, ...input }, signal);
-      if (!signal?.aborted && seq === serial.current) {
-        setData((previous) => background && JSON.stringify(previous) === JSON.stringify(value) ? previous : value);
-        setError('');
-      }
-      return value;
-    } catch (e) {
-      if (!signal?.aborted && seq === serial.current) setError(e.message);
-    } finally {
-      if (!signal?.aborted && seq === serial.current) setBusy(false);
-    }
-  }
-  useEffect(() => {
-    const c = new AbortController();
-    life.current = c;
-    setData(null);
-    void load();
-    return () => c.abort();
-  }, [endpoint, key]);
-  const interval = data && !busy && !error && poll?.(data);
-  useEffect(() => {
-    if (!interval) return;
-    let timer, disposed = false, running = false;
-    const schedule = () => {
-      clearTimeout(timer);
-      if (!disposed && !document.hidden && !running) timer = setTimeout(refresh, interval);
-    };
-    async function refresh() {
-      running = true;
-      await load({}, true);
-      running = false;
-      schedule();
-    }
-    schedule();
-    document.addEventListener('visibilitychange', schedule);
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', schedule);
-    };
-  }, [interval, key, endpoint]);
-  return { data, busy, error, load };
-}
-function Status({ error, busy, data }) {
-  return error ? (
-    <p className="ac-alert" role="alert">
-      {error}
-    </p>
-  ) : busy && !data ? (
-    <p className="ac-muted ac-note" role="status">
-      正在读取…
-    </p>
-  ) : null;
-}
 function PageHead({ title, action }) {
   return (
     <header className="ac-page-head">
@@ -216,7 +140,7 @@ function Quota() {
   return (
     <section className="ac-panel">
       <PageHead
-        title="账号额度"
+        title="余额"
         action={<Refresh label="刷新额度" busy={q.busy} onClick={() => q.load({ refresh: true })} />}
       />
       <Status {...q} />
@@ -359,6 +283,7 @@ function Usage() {
           ) : (
             <p className="ac-empty">这个时间段还没有用量记录。</p>
           )}
+          <Trends data={d} refresh={()=>u.load()}/>
           {d.notice && <p className="ac-caption ac-note">{d.notice}</p>}
           {d.refreshing && (
             <p className="ac-caption ac-note" role="status">
@@ -838,6 +763,49 @@ const listSwitch = () => ({
   separatorBefore: true,
   run: () => setNativeList(!usesNativeList()),
 });
+// DSH 0.2's account launcher has a fixed menu and no item slot. Inspect only
+// the portal opened by this launcher, without observing the conversation DOM.
+export function registerBalance(ctx,storeFactory) {
+  const visible=storeFactory(false);
+  ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'agent-connect.balance'},()=>{
+    const open=useGroups(visible);
+    return open ? <Modal open title="余额" closeLabel="关闭" onClose={()=>visible.set(false)}>
+      <div className="ac-balance"><Quota/></div>
+    </Modal> : null;
+  }));
+  ctx.effect(()=>{
+    let frame, button;
+    const launch=e=>{
+      const trigger=e.target.closest?.('button[data-signed-out][aria-haspopup="menu"]');
+      if (!trigger || trigger.getAttribute('aria-expanded')==='true') return;
+      const before=new Set(document.querySelectorAll('[role="menu"]'));
+      let left=6;
+      const attach=()=>{
+        if (!trigger.isConnected || trigger.getAttribute('aria-expanded')!=='true') return;
+        const menu=Array.from(document.querySelectorAll('[role="menu"]')).find(m=>!before.has(m));
+        const first=menu?.querySelector('[role="menuitem"]');
+        if (!first && --left) {frame=requestAnimationFrame(attach); return;}
+        if (!first || menu.querySelector('[data-ac-balance]')) return;
+        button=document.createElement('button');
+        button.type='button';button.className=first.className;button.setAttribute('role','menuitem');
+        button.setAttribute('data-ac-balance','');button.tabIndex=0;
+        const icon=document.createElement('span'), label=document.createElement('span');
+        icon.textContent='¥'; label.textContent='余额'; button.append(icon,label);
+        button.onclick=ev=>{
+          ev.preventDefault(); ev.stopPropagation();
+          if (trigger.getAttribute('aria-expanded')==='true') trigger.click();
+          visible.set(true);
+        };
+        button.onkeydown=ev=>{ if (['Enter',' '].includes(ev.key)) { ev.stopPropagation();ev.preventDefault();button.click(); } };
+        first.after(button);
+      };
+      cancelAnimationFrame(frame);frame=requestAnimationFrame(attach);
+    };
+    document.addEventListener('click',launch,true);
+    return ()=>{document.removeEventListener('click',launch,true);cancelAnimationFrame(frame);button?.remove();};
+  });
+}
+
 export function registerDesktopSettings(ctx, storeFactory, extend) {
   const state = storeFactory(null),
     editor = storeFactory(null);
@@ -863,6 +831,17 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   }
   void refresh().catch(() => {});
   ctx.on('connection/reset', () => void refresh().catch(() => {}));
+  ctx.effect(() => {
+    let timer;
+    const online = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void rpc('connections', { action:'refresh' }).catch(() => {}), 1000);
+    };
+    window.addEventListener('online',online);
+    return () => { clearTimeout(timer); window.removeEventListener('online',online); };
+  });
+  registerStudio(ctx);
+  registerBalance(ctx,storeFactory);
   registerSidebar(ctx, extend, rpc);
   registerAgentSidebar(ctx);
   // In DSH's own list an idle row leads with its Agent's mark (DSH keeps its
@@ -984,8 +963,9 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   );
   const pages = [
     ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
-    ['quota', '账号额度', Quota, IconGaugeOutlineRegular],
+    ['quota', '余额', Quota, IconGaugeOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
+    ['advanced', '连接与调度', Advanced, IconAgentPresetOutlineRegular],
     ['groups', '对话分组', Groups, IconLayersOutlineRegular],
   ];
   for (const [index, [id, label, Page, Icon]] of pages.entries()) {
