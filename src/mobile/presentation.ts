@@ -1,5 +1,5 @@
 import { splitMedia } from '../core/media';
-import { visibleReplies } from '../core/questions';
+import { answeredQuestions, visibleReplies } from '../core/questions';
 import type { HubSnapshot, HubSession } from '../core/hub';
 import type { Conversation, Item, Turn } from '../core/kimi';
 
@@ -158,7 +158,21 @@ export function activityDetail(item: Item) {
   return kind === 'command' ? displayCommand(summary) : summary;
 }
 // User prompts can carry wrapped attachments and client context; show them as chips, not raw tags.
-export function userMessage(text = '') {
+function messageBody(text: string) {
   const media = splitMedia(text);
-  return { names: media.names, text: visibleReplies(media.text.replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '')) };
+  return { ...media, text: media.text.replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '') };
+}
+
+export function userBubble(text = '') {
+  const media = messageBody(text), replies = answeredQuestions(media.text);
+  return {
+    names: media.names,
+    questions: replies.map(q => q.question),
+    text: replies.length ? replies.map((q, i) => replies.length > 1 ? (i + 1) + '. ' + q.answer : q.answer).join('\n') : visibleReplies(media.text),
+  };
+}
+
+export function userMessage(text = '') {
+  const media = messageBody(text);
+  return { names: media.names, text: visibleReplies(media.text) };
 }

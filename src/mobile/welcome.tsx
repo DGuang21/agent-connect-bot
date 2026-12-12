@@ -6,8 +6,8 @@ import { NativeButton } from './ui/native-button';
 import type { IconName } from './icon-types';
 
 const steps: { icon: IconName; title: string; detail: string }[] = [
-  { icon: 'devices', title: '在 Mac 上打开 Agent Connect', detail: '进入「设置 → 设备 → 手机访问」，启用中转。' },
-  { icon: 'qr', title: '生成配对二维码', detail: '二维码 5 分钟内有效，只能使用一次。' },
+  { icon: 'devices', title: '在 Mac 上打开 DSH', detail: '安装 Agent Connect 插件后，进入「设置 → 连接与调度 → 手机 App」。' },
+  { icon: 'qr', title: '用本 App 扫描二维码', detail: '首次打开会自动生成二维码，5 分钟内有效。需要换码时点「重置二维码」。' },
   { icon: 'chat', title: '扫码后即可继续工作', detail: '对话、审批和任务都由 Mac 同步到手机。' },
 ];
 export function Welcome() {

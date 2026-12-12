@@ -3,7 +3,7 @@ import { embeddedImages } from '../core/media';
 import { ActionSheetIOS, Alert, Image, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { Item } from '../core/kimi';
-import { activityDetail, activityIcon, activityKind, activitySummary, activityTitle, agentName, toolInput, userMessage, type TranscriptRow } from './presentation';
+import { activityDetail, activityIcon, activityKind, activitySummary, activityTitle, agentName, toolInput, userBubble, type TranscriptRow } from './presentation';
 import { Markdown } from './markdown';
 import { AgentIcon } from './ui/agent-icon';
 import { Icon } from './icon';
@@ -19,7 +19,8 @@ function messageActions(text: string, reuse: (text: string, quote: boolean) => v
   else Alert.alert('消息', undefined, options.slice(0, 3).map((text, i) => ({ text, onPress: () => run(i) })).concat({ text: '取消', onPress: () => {} }));
 }
 function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: boolean): void }) {
-  const { names, text } = userMessage(item.text);
+  const { names, text, questions } = userBubble(item.text);
+  const [expanded, setExpanded] = useState(false);
   if (!names.length && Array.isArray(item.attachments)) {
     for (const a of item.attachments.slice(0, 8)) if (typeof a?.name === 'string') names.push(a.name);
   }
@@ -29,6 +30,16 @@ function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: bo
       source={{ uri: 'data:' + image.mime + ';base64,' + image.data }} resizeMode="contain"
       style={{ width: 180, height: 132, marginBottom: 6, borderRadius: 12 }} />)}
     {!!names.length && <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginBottom: 6 }}>{names.map((n, i) => <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: color.fill }}><Icon name="paperclip" size={11} /><Text numberOfLines={1} style={{ fontSize: 12, color: color.secondary, maxWidth: 180 }}>{n}</Text></View>)}</View>}
+    {!!questions.length && <Pressable accessibilityRole="button" accessibilityLabel={expanded ? '收起原问题' : '展开原问题'}
+      accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)} hitSlop={5}
+      style={{ maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 9 }}>
+      <View style={{ flexShrink: 1, borderLeftWidth: 2, borderLeftColor: color.tertiary, paddingLeft: 8 }}>
+        <Text numberOfLines={expanded ? undefined : 1} style={{ fontSize: 14, lineHeight: 20, color: color.secondary }}>
+          {questions.map((q, i) => questions.length > 1 ? (i + 1) + '. ' + q : q).join(expanded ? '\n' : ' · ')}
+        </Text>
+      </View>
+      <Icon name={expanded ? 'down' : 'chevron'} size={11} color={color.tertiary} />
+    </Pressable>}
     {!!text && <Pressable onLongPress={() => messageActions(text, reuse, true)} delayLongPress={300} style={{ backgroundColor: color.bubble, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9 }}>
       <Text selectable={false} numberOfLines={long && !open ? 8 : undefined} style={{ fontSize: 17, lineHeight: 24, color: color.label }}>{text}</Text>
       {long && <Text onPress={() => setOpen(!open)} style={{ fontSize: 14, color: color.tint, marginTop: 6 }}>{open ? '收起' : '显示全部'}</Text>}

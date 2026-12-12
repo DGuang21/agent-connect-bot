@@ -2,13 +2,14 @@
   "expo": {
     "name": "Agent Connect",
     "slug": "agent-connect-client",
+    "owner": "slax-reader",
     "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.daguang.agentconnect",
+      "bundleIdentifier": "app.slax.connector",
       "appleTeamId": "8G3A932HJG",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
@@ -21,7 +22,10 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -48,6 +52,16 @@
       "./plugins/with-relay-development.cjs",
       "expo-font"
     ],
-    "scheme": "agent-connect"
+    "scheme": "agent-connect",
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "8d6dafce-8008-407f-bf5a-5147b4af3128"
+      }
+    }
   }
 }
