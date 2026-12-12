@@ -2,6 +2,7 @@ import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
 import { codexConsumerUsageURL, consumerUsageRequest, parseConsumerUsage } from './codex-account-usage';
 import { codexUsageQuery, codexUsageSplit, codexUsageError, parseCodexUsage, CodexUsageDetails, type CodexUsageRow } from './codex-usage';
 import { checkedArtifact } from './artifacts';
+import { embeddedImages, mediaSuffix, stageCodexFiles } from './media';
 import { CodexRemoteStream, base64, type CodexSocketIO, type Enrollment, type KeyIdentity } from './codex-stream';
 import { classifyFailure, HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { tokenClaims as claims, tokenIdentity as identityOf, enrollmentAccountMatches, validateStepUp, challengeExpiration, sameCodexAccount } from './codex-auth';
@@ -35,8 +36,12 @@ const threadOf = (p: any): string | undefined => p?.threadId ?? p?.conversationI
 const changesText = (changes: any) => (Array.isArray(changes) ? changes : []).map((c: any) => `${c.path}\n${c.diff || ''}`).join('\n');
 export function codexItem(item: any): Item {
   const base = { item_id: item.id, status: item.status === 'inProgress' ? 'running' : 'ended', provider: 'codex', ...(typeof item.durationMs === 'number' ? { duration_ms: item.durationMs } : {}) };
-  if (item.type === 'userMessage') return { ...base, type: 'user_message', text: (item.content || []).map((c: any) =>
-    c.text || (/image/i.test(c.type) ? '[图片]' : /audio/i.test(c.type) ? '[音频]' : c.name || '')).join('\n') };
+  if (item.type === 'userMessage') {
+    const images = embeddedImages(item);
+    const text = (item.content || []).filter((c: any) => !(images.length && c.type === 'image')).map((c: any) =>
+      c.text || (/image/i.test(c.type) ? '[图片]' : /audio/i.test(c.type) ? '[音频]' : c.name || '')).join('\n');
+    return { ...base, type: 'user_message', text, ...(images.length && { images }) };
+  }
   if (item.type === 'agentMessage' && item.questions?.length) {
     return { ...base, type: 'assistant_message', text: item.text || '', phase: item.phase, delivery: item.delivery, questions: item.questions };
   }
@@ -596,9 +601,14 @@ export class CodexClient {
       }
     }, write);
   }
-  private async startTurn(stream: AppStream, device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
-    const input: any[] = [{ type: 'text', text: text + textAttachments(options), text_elements: [] }];
+  private async messageInput(stream: AppStream, text: string, options?: SendOptions) {
+    const paths = await stageCodexFiles(stream, options, () => this.io.randomSecret());
+    const input: any[] = [{ type: 'text', text: text + textAttachments(options) + mediaSuffix(options, paths), text_elements: [] }];
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
+    return input;
+  }
+  private async startTurn(stream: AppStream, device: string, threadId: string, text: string, messageId: string, options?: SendOptions) {
+    const input = await this.messageInput(stream, text, options);
     if (options?.skill) input.push({ type: 'skill', name: options.skill.name, path: options.skill.path });
     if (options?.goal) await this.goal(device, threadId, options.goal);
     const extra: any = {};
@@ -725,11 +735,11 @@ export class CodexClient {
         this.modelLists.set(stream, catalog = { until: Date.now() + 60000, value });
         void value.catch(() => this.modelLists.delete(stream));
       }
-      return { files: true, images: true, skills: [], modes: [], models: await catalog.value.catch(() => []),
+      return { files: true, binaryFiles: true, images: true, skills: [], modes: [], models: await catalog.value.catch(() => []),
         plan: false, goal: false, workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), stream.rpc('model/list', {}), stream.rpc('thread/goal/get', { threadId: session })]);
-    return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], images: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
+    return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], images: true, binaryFiles: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
@@ -750,9 +760,10 @@ export class CodexClient {
     return { reviewThreadId: result?.reviewThreadId || session };
   }
   // Steering requires the active turn id; a mismatch fails instead of misdirecting.
-  async steer(device: string, session: string, text: string, messageId: string) {
+  async steer(device: string, session: string, text: string, messageId: string, options?: SendOptions) {
     const expectedTurnId = this.activeTurns.get(this.threadKey(device, session)); if (!expectedTurnId) throw new Error('当前没有正在运行的任务，请直接发送消息');
-    return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input: [{ type: 'text', text, text_elements: [] }] });
+    const input = await this.messageInput(await this.stream(device), text, options);
+    return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input });
   }
   // Only rewrites conversation history; files changed by the agent are untouched.
   async rollback(device: string, session: string, turns: number) {

@@ -1,3 +1,4 @@
+import { splitMedia } from '../core/media';
 import { visibleReplies } from '../core/questions';
 import type { HubSnapshot, HubSession } from '../core/hub';
 import type { Conversation, Item, Turn } from '../core/kimi';
@@ -157,9 +158,7 @@ export function activityDetail(item: Item) {
   return kind === 'command' ? displayCommand(summary) : summary;
 }
 // User prompts can carry wrapped attachments and client context; show them as chips, not raw tags.
-const attachment = /<attachment name=("(?:[^"\\]|\\.)*")>[\s\S]*?<\/attachment>/g;
 export function userMessage(text = '') {
-  const names: string[] = [];
-  for (const m of text.matchAll(attachment)) { try { names.push(JSON.parse(m[1])); } catch { names.push('附件'); } }
-  return { names, text: visibleReplies(text.replace(attachment, '').replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '')) };
+  const media = splitMedia(text);
+  return { names: media.names, text: visibleReplies(media.text.replace(/<(system-reminder|agent_connect_dispatch_context)>[\s\S]*?<\/\1>/g, '')) };
 }

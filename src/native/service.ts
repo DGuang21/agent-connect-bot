@@ -707,7 +707,9 @@ async function command(method: string, p: any) {
     }
     case 'usageSync': throw new Error('统计仅允许读取用量摘要，已停用历史遍历');
     case 'usageSyncCancel': return null;
-    case 'quotas': if (p.refresh) await Promise.all(hub.snapshot().devices.map(d => quotaStore.refresh(d, true))); return { rows: quotaStore.snapshot() };
+    case 'quotas':
+      if (p.refresh || p.ifStale) await Promise.all(hub.snapshot().devices.map(d => quotaStore.refresh(d, !!p.refresh)));
+      return { rows: quotaStore.snapshot() };
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
@@ -777,7 +779,7 @@ async function command(method: string, p: any) {
       const entry = await pool.ready(open(p.key)), options: SendOptions = p.options || {};
       if (options.goal && !entry.capabilities.goal || options.plan && !entry.capabilities.plan || options.skill && !entry.capabilities.skills.some(s => s.name === options.skill!.name)) throw new Error('当前 Agent 不支持所选能力，请刷新会话');
       if (options.permission && !entry.capabilities.permissions?.some(v => v.id === options.permission)) throw new Error('当前 Agent 不支持所选权限');
-      for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || a.text == null) throw new Error('当前 Agent 不支持这个附件类型');
+      for (const a of options.attachments || []) if (a.mime.startsWith('image/') ? !entry.capabilities.images : !entry.capabilities.files || (a.text == null && !(a.data != null && ['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)))) throw new Error('当前 Agent 不支持这个附件类型');
       const side = handoffContext.get(p.key); let text = typeof p.text === 'string' ? p.text : p.text;
       if (side && typeof text === 'string') { const parent = hub.snapshot().sessions.find(x => x.id === side.from), source = parent && pool.get(parent.id); text = handoffPrompt(side.mode, { title: parent?.title || '主对话', agent: parent ? hub.device(parent.deviceId).name : '', device: parent ? hub.device(parent.deviceId).name : '', cwd: parent?.cwd || '', conversationId: side.from }, source?.conversation || emptyConversation(), text); handoffContext.delete(p.key); }
       if (typeof text === 'string') text = textDispatch.prompt(p.key, text, !entry.conversation.turns.length); textDispatch.userSent(p.key);
@@ -796,7 +798,8 @@ async function command(method: string, p: any) {
     case 'stop': { const e = open(p.key); await e.client.abort(e.device, e.session); return null; }
     case 'steer': {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
-      await e.client.steer(e.device, e.session, required(p.text, 'text'), required(p.messageId, 'messageId', 200)); return null;
+      if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
+      await e.client.steer(e.device, e.session, p.options?.attachments?.length && !p.text ? '' : required(p.text, 'text'), required(p.messageId, 'messageId', 200), p.options); return null;
     }
     case 'review': {
       const e = await pool.ready(open(p.key)); if (!e.client.review) throw new Error('该 Agent 不支持代码审查');

@@ -204,7 +204,7 @@
 }
 
 .acs-section + .acs-section {
-  margin-top: 4px;
+  margin-top: 9px;
 }
 .acs-section > * + * {
   margin-top: 2px;
@@ -249,6 +249,20 @@
 }
 .acs-group-head {
   gap: var(--dsh-sidebar-label-gap);
+  height: 29px;
+}
+.acs-group-head .acs-group-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.acs-group-head .acs-count {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.acs-group-head .acs-group-tag {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
 }
 .acs-slot {
   flex: none;
@@ -259,11 +273,38 @@
   height: 20px;
   color: var(--dsw-alias-label-tertiary);
 }
-.acs-progress {
-  display:inline-flex; flex:none; align-items:center; gap:5px; margin-left:auto;
-  color:var(--dsw-alias-state-business-primary); font-size:11px; font-weight:500;
+.acs-indent::after {
+  content: "";
+  height: 34px;
+  border-left: 1px solid var(--dsw-alias-border-l1);
 }
-.acs-row:is(:hover,.is-menu) .acs-progress { display:none }
+.acs-row:last-child .acs-indent::after {
+  height: 24px;
+  margin-bottom: 10px;
+}
+.acs-progress {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dsw-alias-state-business-primary);
+}
+.acs-progress::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.acs-progress[data-state="warning"] {
+  color: var(--dsw-alias-state-warn-label);
+}
+.acs-progress + .acs-actions {
+  margin-left: 8px;
+}
 .acs-running {
   display: block;
   box-sizing: border-box;
@@ -322,9 +363,6 @@
   color: var(--dsw-alias-label-tertiary);
   margin-inline-end: -1px;
 }
-.acs-time.is-label {
-  font-size: 12px;
-}
 .acs-pin {
   display: inline-flex;
   width: 16px;
@@ -346,15 +384,9 @@
   gap: 13px;
   margin-left: auto;
 }
-.acs-group-arrow {
-  display: none;
-  color: var(--dsw-alias-label-caption);
-}
 .acs-arrow {
-  transition: transform 150ms var(--ds-ease-in-out);
-}
-.acs-arrow.is-open {
-  transform: rotate(90deg);
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
 }
 @media (hover: hover) {
   .acs-row:hover,
@@ -376,12 +408,6 @@
   .acs-group-head:hover .acs-rest:has(+ .acs-actions) {
     display: none;
   }
-  .acs-group-head:hover .acs-group-icon {
-    display: none;
-  }
-  .acs-group-head:hover .acs-group-arrow {
-    display: inline-flex;
-  }
 }
 @media (hover: none) {
   .acs-row .acs-actions,
@@ -396,6 +422,7 @@
 .acs-row.is-selected {
   background-color: var(--dsw-alias-interactive-bg-hover);
 }
+.acs-row.is-selected .acs-title { font-weight: 500; }
 
 /* Search results add the meta and snippet lines of DSH's search rows. */
 .acs-row.is-search {
@@ -471,33 +498,53 @@
 }
 
 .acs-hover {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-hovercard-label-secondary);
 }
 .acs-hover-title {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 19px;
+  font-weight: 500;
   color: var(--dsw-alias-hovercard-label-primary);
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.acs-hover-path,
+.acs-hover-meta > span:first-of-type {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.acs-hover-path {
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
 }
 .acs-hover-meta {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--dsw-alias-hovercard-label-secondary);
-  word-break: break-all;
-}
-.acs-hover-status {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 20px;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+}
+.acs-hover-detail {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
   color: var(--dsw-alias-hovercard-label-tertiary);
 }
+.acs-hover-detail[data-state="ongoing"] { color: var(--dsw-alias-hovercard-state-business, #90bcff); }
+.acs-hover-detail[data-state="warning"] { color: var(--dsw-alias-hovercard-state-warn, #ffd293); }
 @media (prefers-reduced-motion: reduce) {
-  .acs-tree,
-  .acs-arrow {
+  .acs-tree {
     animation: none;
     transition: none;
   }

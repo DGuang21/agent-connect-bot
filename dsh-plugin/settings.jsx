@@ -1,10 +1,11 @@
+import { registerBalance, useQuota } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, Advanced, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
 import { registerAgentSidebar, setNativeList, setSidebarPrefs, useSidebarPrefs, usesNativeList } from './agent-sidebar.jsx';
 import { groupOptions } from './sidebar-sections.mjs';
 import { brandIcon } from './brand.mjs';
-import React, { useEffect, useState, useRef, useSyncExternalStore } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   Button,
   IconEllipsisOutlineRegular,
@@ -120,14 +121,7 @@ function Fold({ title, count, children }) {
   );
 }
 function Quota() {
-  const q = useRequest('quota', {}),
-    refreshed = useRef(false);
-  useEffect(() => {
-    if (q.data && !refreshed.current && q.data.rows.some((r) => !r.updatedAt)) {
-      refreshed.current = true;
-      void q.load({ refresh: true });
-    }
-  }, [q.data]);
+  const q = useQuota();
   const rows = q.data?.rows || [];
   const hasData = (r) => r.windows.length > 0 || r.balances.length > 0;
   const reported = rows.filter(hasData),
@@ -763,49 +757,6 @@ const listSwitch = () => ({
   separatorBefore: true,
   run: () => setNativeList(!usesNativeList()),
 });
-// DSH 0.2's account launcher has a fixed menu and no item slot. Inspect only
-// the portal opened by this launcher, without observing the conversation DOM.
-export function registerBalance(ctx,storeFactory) {
-  const visible=storeFactory(false);
-  ctx.slots.inject('shell.overlay',()=>ctx.slots.register({name:'shell.overlay',id:'agent-connect.balance'},()=>{
-    const open=useGroups(visible);
-    return open ? <Modal open title="余额" closeLabel="关闭" onClose={()=>visible.set(false)}>
-      <div className="ac-balance"><Quota/></div>
-    </Modal> : null;
-  }));
-  ctx.effect(()=>{
-    let frame, button;
-    const launch=e=>{
-      const trigger=e.target.closest?.('button[data-signed-out][aria-haspopup="menu"]');
-      if (!trigger || trigger.getAttribute('aria-expanded')==='true') return;
-      const before=new Set(document.querySelectorAll('[role="menu"]'));
-      let left=6;
-      const attach=()=>{
-        if (!trigger.isConnected || trigger.getAttribute('aria-expanded')!=='true') return;
-        const menu=Array.from(document.querySelectorAll('[role="menu"]')).find(m=>!before.has(m));
-        const first=menu?.querySelector('[role="menuitem"]');
-        if (!first && --left) {frame=requestAnimationFrame(attach); return;}
-        if (!first || menu.querySelector('[data-ac-balance]')) return;
-        button=document.createElement('button');
-        button.type='button';button.className=first.className;button.setAttribute('role','menuitem');
-        button.setAttribute('data-ac-balance','');button.tabIndex=0;
-        const icon=document.createElement('span'), label=document.createElement('span');
-        icon.textContent='¥'; label.textContent='余额'; button.append(icon,label);
-        button.onclick=ev=>{
-          ev.preventDefault(); ev.stopPropagation();
-          if (trigger.getAttribute('aria-expanded')==='true') trigger.click();
-          visible.set(true);
-        };
-        button.onkeydown=ev=>{ if (['Enter',' '].includes(ev.key)) { ev.stopPropagation();ev.preventDefault();button.click(); } };
-        first.after(button);
-      };
-      cancelAnimationFrame(frame);frame=requestAnimationFrame(attach);
-    };
-    document.addEventListener('click',launch,true);
-    return ()=>{document.removeEventListener('click',launch,true);cancelAnimationFrame(frame);button?.remove();};
-  });
-}
-
 export function registerDesktopSettings(ctx, storeFactory, extend) {
   const state = storeFactory(null),
     editor = storeFactory(null);
@@ -841,7 +792,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
     return () => { clearTimeout(timer); window.removeEventListener('online',online); };
   });
   registerStudio(ctx);
-  registerBalance(ctx,storeFactory);
+  registerBalance(ctx, names);
   registerSidebar(ctx, extend, rpc);
   registerAgentSidebar(ctx);
   // In DSH's own list an idle row leads with its Agent's mark (DSH keeps its

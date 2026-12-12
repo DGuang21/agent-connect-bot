@@ -231,6 +231,19 @@ final class ProtocolEngine: NSObject, URLSessionWebSocketDelegate, @unchecked Se
                 let options = p["options"] as? [String: Any] ?? [:]; req.httpMethod = options["method"] as? String ?? "GET"
                 guard ["GET", "POST"].contains(req.httpMethod!) else { throw appError("不支持的请求") }
                 req.allHTTPHeaderFields = options["headers"] as? [String: String]; req.httpBody = (options["body"] as? String).map { Data($0.utf8) }
+                if let file = options["file"] as? [String: String] {
+                    guard kind == "http", req.url?.host == "code-rc.kimi.com",
+                          req.url?.path.hasSuffix("/api/v1/files") == true,
+                          let boundary = file["boundary"], boundary.range(of: "^agentconnect-[a-zA-Z0-9-]+$", options: .regularExpression) != nil,
+                          let name = file["name"], name.rangeOfCharacter(from: .controlCharacters) == nil,
+                          let data = Data(base64Encoded: file["data"] ?? ""), data.count <= 8 * 1024 * 1024 else { throw appError("附件无效") }
+                    let safe = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                    var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safe)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+                    body.append(data)
+                    body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+                    req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+                    req.httpBody = body
+                }
                 network.dataTask(with: req) { [self] data, response, error in
                     if let error { complete(id, NSNull(), error); return }
                     let http = response as? HTTPURLResponse

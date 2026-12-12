@@ -103,7 +103,7 @@ function Mark({ agent, size = 16 }) {
   ) : null;
 }
 function statusOf(node) {
-  if (node.offline) return {state:'idle',label:'离线，等待重连'};
+  if (node.offline) return { state: 'idle', label: '离线，等待重连' };
   if (node.pending) return { state: 'warning', ...PENDING[node.pending] };
   if (node.running)
     return { state: 'ongoing', short: node.subagents ? node.subagents + ' 个运行中' : '进行中', label: node.subagents ? node.subagents + ' 个子智能体运行中' : '进行中' };
@@ -136,7 +136,12 @@ const Row = React.memo(function Row({ node, selected, now, open, mark, search, s
     if (selected) ref.current?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
   const status = statusOf(node);
-  const where = (node.device ? node.device + ' · ' : '') + node.agentName;
+  const where = [node.agentName, node.device || (node.local ? '本机' : '远程')].join(' · ');
+  const elapsed = timeLabel(node.updatedAt, now);
+  const progress = !node.archived && (status.state === 'ongoing' || status.state === 'warning');
+  const path = tilde(node.cwd);
+  const detail = node.archived ? '已归档' : node.offline ? '等待重连'
+    : progress ? status.short : node.unread ? '有新回复' : elapsed && elapsed !== '刚刚' ? elapsed + '前' : elapsed;
   const row = (
     <div
       ref={ref}
@@ -162,10 +167,8 @@ const Row = React.memo(function Row({ node, selected, now, open, mark, search, s
         },
       })}
     >
-      <span className="acs-slot">
-        {!node.blank &&
-          !node.archived &&
-          (mark ? <Mark agent={node.agent} size={14} /> : status.state !== 'idle' && status.state !== 'ongoing' ? <StatusMark state={status.state} /> : null)}
+      <span className={'acs-slot' + (!mark ? ' acs-indent' : '')}>
+        {!node.blank && !node.archived && mark && <Mark agent={node.agent} size={14} />}
       </span>
       {search ? (
         <span className="acs-text">
@@ -176,15 +179,15 @@ const Row = React.memo(function Row({ node, selected, now, open, mark, search, s
       ) : (
         <span className="acs-title">{node.title}</span>
       )}
-      {!node.blank && !node.archived && status.state === 'ongoing' && (
-        <span className="acs-progress" title={status.label}><StatusMark state="ongoing" />{status.short}</span>
+      {!node.blank && progress && (
+        <span className="acs-progress" data-state={status.state} aria-label={status.label}>
+          {status.short}
+        </span>
       )}
-      {mark && !node.archived && ['warning','done'].includes(status.state) && <StatusMark state={status.state} />}
-      {!node.blank && !search && status.state !== 'ongoing' && (
+      {!node.archived && status.state === 'done' && <StatusMark state="done" />}
+      {!node.blank && !search && !progress && (
         <span className="acs-rest">
-          <span className={'acs-time' + (status.short ? ' is-label' : '')}>
-            {status.short || timeLabel(node.updatedAt, now)}
-          </span>
+          <span className="acs-time">{elapsed}</span>
           {node.pinned && !node.archived && (
             <span className="acs-pin" aria-label="已置顶">
               <IconPinFillRegular size={12} />
@@ -210,24 +213,17 @@ const Row = React.memo(function Row({ node, selected, now, open, mark, search, s
       content={
         <div className="acs-hover">
           <div className="acs-hover-title">{node.title}</div>
-          {node.cwd && <div className="acs-hover-meta">{tilde(node.cwd)}</div>}
+          {path && <div className="acs-hover-path" title={path}><bdi dir="ltr">{path}</bdi></div>}
           <div className="acs-hover-meta">
-            {(node.device ? '远程 · ' + node.device : '本机') + ' · ' + node.agentName}
-          </div>
-          {node.updatedAt > 0 && (
-            <div className="acs-hover-meta">
-              {timeLabel(node.updatedAt, now) === '刚刚' ? '刚刚' : timeLabel(node.updatedAt, now) + '前'}
-            </div>
-          )}
-          <div className="acs-hover-status">
-            <StatusMark state={node.archived ? 'idle' : status.state} />
-            {node.archived ? '已归档' : status.label}
+            <Mark agent={node.agent} size={13} />
+            <span>{where}</span>
+            {detail && <span className="acs-hover-detail" data-state={status.state}>{detail}</span>}
           </div>
         </div>
       }
       openDelayMs={800}
       grouped
-      disabled={menuOpen}
+      disabled={menuOpen || !!active}
       copyText={node.title}
       copyLabel="复制"
       copiedLabel="已复制"
@@ -255,8 +251,7 @@ function Section({ section, rows, more, onMore }) {
   );
 }
 
-// Group rows follow DSH's project rows: the leading icon turns into the
-// disclosure arrow on hover, and the actions replace the resting details.
+// Keep the Agent mark in place while showing group actions.
 function Group({ icon, label, tag, offline, expanded, toggle, nodes, rows, more, onMore, onNew, newLabel, menuTarget, props }) {
   const { getTriggerProps } = props.useContextMenu();
   const state = expanded ? undefined : summary(nodes);
@@ -278,11 +273,9 @@ function Group({ icon, label, tag, offline, expanded, toggle, nodes, rows, more,
         })}
       >
         <span className="acs-slot acs-group-icon">{icon}</span>
-        <span className="acs-slot acs-group-arrow">
-          <IconTriangleRightFillRegular className={'acs-arrow' + (expanded ? ' is-open' : '')} />
-        </span>
         <span className="acs-group-title">{label}</span>
         {tag && <span className="acs-group-tag" title={tag}>{tag}</span>}
+        {!expanded && <IconTriangleRightFillRegular className="acs-arrow" size={10} />}
         {offline && <span className="acs-group-tag">离线</span>}
         <span className="acs-rest">
           {state && <StatusMark state={state} />}

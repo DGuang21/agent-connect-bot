@@ -13,7 +13,7 @@ import {
 } from '../src/native/service';
 import { native, emit } from '../src/native/platform';
 import { ChatSync } from '../src/relay/sync';
-import { emptyConversation, type Conversation } from '../src/core/kimi';
+import { emptyConversation, type Conversation, type KimiClient } from '../src/core/kimi';
 import { localAgentIDs } from '../src/core/local-launch';
 
 import { activity } from '../src/core/activity';
@@ -230,6 +230,14 @@ const watches = new Map<string, () => void>();
 async function dispatch(method: string, params: any) {
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
+  if (method === 'kimiAttachment') {
+    const row = hub.session(params.key), device = hub.device(row.deviceId);
+    const turn = pool.get(params.key)?.conversation.turns.find(t => t.turn_id === params.turn);
+    const item = turn?.items.find(i => i.item_id === params.item && i.type === 'user_message');
+    if (row.provider !== 'kimi' || device.status !== 'online' || device.access !== 'ready' ||
+        !item?.attachments?.some((a: any) => a.file_id === params.fileId)) throw Error('当前对话没有此附件');
+    return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId);
+  }
   if (method === 'dshDispatch') {
     if (params.model)
       validateModel(
@@ -244,6 +252,7 @@ async function dispatch(method: string, params: any) {
       params.source,
       {
         attachments: params.attachments,
+        mediaId: params.mediaId,
         model: params.model,
         effort: params.effort,
         permission: params.permission,
@@ -294,7 +303,7 @@ async function dispatch(method: string, params: any) {
       const isAsync = pending.id.startsWith('async:') && !!pending.request.asyncTurn && row.provider.startsWith('codex');
       return interactionState.submit(params.key, pending.id, isAsync, () =>
         isAsync
-          ? command('steer', { key: params.key, text: asyncReply(pending.request, body), messageId: params.messageId })
+          ? command('steer', { key: params.key, text: asyncReply(pending.request, body), messageId: params.messageId, options: params.options })
           : command('answer', { key: params.key, interaction: pending.id, body }),
       );
     }

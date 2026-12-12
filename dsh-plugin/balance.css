@@ -1,0 +1,79 @@
+/* This section lives in the native menu's own scroll viewport. */
+[role="menu"]:has(> [role="presentation"] > [data-ac-balance]) {
+  width: min(304px, calc(100vw - 28px));
+  max-width: calc(100vw - 28px);
+}
+[data-ac-balance] {
+  flex: none;
+  order: -1;
+  padding: 4px 10px 12px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+.acb-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) 86px 57px;
+  column-gap: 8px;
+  color: var(--dsw-alias-label-secondary);
+  min-height: 22px;
+}
+.acb-line > span:first-child,
+.acb-identity > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acb-line b {
+  font-weight: 500;
+  text-align: right;
+  color: var(--dsw-alias-label-primary);
+}
+.acb-line b[data-low=true] {
+  color: var(--dsw-alias-state-warn-label);
+}
+.acb-money {
+  grid-template-columns: 1fr auto;
+}
+.acb-line time, .acb-head > span, .acb-identity > span, .acb-note {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.acb-line time, .acb-head > span { text-align: right; }
+.acb-head > div, .acb-identity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.acb-head > div {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--dsw-alias-label-primary);
+}
+.acb-head button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--dsw-alias-label-tertiary);
+}
+.acb-head button:is(:hover,:focus-visible) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+.acb-head button:disabled { opacity: .55; cursor: wait; }
+.acb-identity { margin: 8px 0 3px; }
+.acb-identity strong { font-weight: 600; font-size: 13px; flex: none; }
+.acb-identity .acb-plan { margin-left: auto; }
+.acb-note { line-height: 17px; white-space: normal; overflow-wrap: anywhere; }

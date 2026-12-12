@@ -4,7 +4,7 @@ import { File } from 'expo-file-system';
 import * as Crypto from 'expo-crypto';
 import type { AgentCapabilities, Attachment } from '../core/agent';
 
-// Attachments match the desktop Attachment shape: images as base64, documents as UTF-8 text.
+// Documents stay UTF-8 where possible. Binary support is negotiated per device.
 const textFile = (name: string, mime: string) => mime.startsWith('text/') || /json|javascript|xml|yaml|x-sh/.test(mime) || /\.(md|txt|log|csv|json|ts|tsx|js|jsx|py|swift|go|rs|yaml|yml|toml|html|css|sh|sql|java|kt|c|cc|cpp|h|rb|php)$/i.test(name);
 const limit = 8 * 1024 * 1024;
 export async function pickPhotos(caps: AgentCapabilities, count: number, camera = false): Promise<Attachment[]> {
@@ -30,8 +30,9 @@ export async function pickFiles(caps: AgentCapabilities, count: number): Promise
       if (file.size > limit) throw new Error(`${asset.name} 超过 8 MB`);
       const mime = asset.mimeType || file.type || 'application/octet-stream', image = mime.startsWith('image/');
       if (image ? !caps.images : !caps.files) throw new Error('当前 Agent 不支持这个附件类型');
-      if (!image && !textFile(asset.name, mime)) throw new Error(`${asset.name} 不是文本文件。Agent 的文件入口只接受文本文件和图片。`);
-      out.push({ id: Crypto.randomUUID(), name: asset.name, mime, size: file.size, ...(image ? { data: await file.base64() } : { text: await file.text() }) });
+      const binary = !image && (!textFile(asset.name, mime) || /\.mobileprovision$/i.test(asset.name));
+      if (binary && !caps.binaryFiles) throw new Error(`${asset.name} 不是文本文件。Agent 的文件入口只接受文本文件和图片。`);
+      out.push({ id: Crypto.randomUUID(), name: asset.name, mime, size: file.size, ...(image || binary ? { data: await file.base64() } : { text: await file.text() }) });
     } finally { if (file.exists) file.delete(); }
   }
   return out;

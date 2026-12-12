@@ -83,7 +83,7 @@ export function registerPreferences(ctx, source) {
                   ),
                 };
               } else if (route === 'quota')
-                value = await source.call('quotas', { refresh: input.refresh === true });
+                value = await source.call('quotas', { refresh: input.refresh === true, ifStale: input.ifStale === true });
               else if (route === 'usage')
                 value = await source.call('tokenStats', {
                   period: input.period,

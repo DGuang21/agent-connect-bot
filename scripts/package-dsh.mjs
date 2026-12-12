@@ -70,7 +70,7 @@ const clientBundle = await build({
   format: 'cjs',
   target: 'es2022',
   loader: { '.css': 'text', '.png': 'dataurl' },
-  external: ['react', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-model-selection'],
+  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-model-selection'],
   write: false,
 });
 await writeFile(

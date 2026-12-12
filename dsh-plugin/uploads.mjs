@@ -1,3 +1,9 @@
+import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { basename, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 const fileLimit = 8 * 1024 * 1024,
@@ -24,6 +30,58 @@ function decodeText(data) {
   return text;
 }
 
+const portable = (provider) => ['codex', 'codex-local', 'kimi'].includes(provider);
+function fileBody(name, data, provider) {
+  if (!portable(provider)) return { mime: 'text/plain', text: decodeText(data) };
+  if (!/\.(mobileprovision|p12|zip|pdf|gz|docx?|xlsx?|pptx?|bin|plist)$/i.test(name)) {
+    try {
+      return { mime: 'text/plain', text: decodeText(data) };
+    } catch {}
+  }
+  return { mime: 'application/octet-stream', data: data.toString('base64') };
+}
+
+// Only explicit mentions in a new submission can become uploads. Never scan
+// history, remote tool results or ordinary absolute paths for local files.
+export function localMentions(text, cwd) {
+  const matches = [];
+  const pattern =
+    /(?:^|[\s，。(（])@(?:"([^"\r\n]+)"|<([^>\r\n]+)>|((?:file:\/\/)?\/[^\s，。！？；、<>")）]+))/gu;
+  for (const m of text.matchAll(pattern)) {
+    let path = m[1] || m[2] || m[3];
+    if (path.startsWith('file://')) {
+      try {
+        path = fileURLToPath(path);
+      } catch {
+        continue;
+      }
+    }
+    if (
+      !/^\/(Users|Volumes|private|var\/folders|tmp)\//.test(path) ||
+      /[\x00-\x1f]/.test(path) ||
+      path.length > 4096 ||
+      (cwd && (path === cwd || path.startsWith(cwd + '/')))
+    )
+      continue;
+    matches.push({ path, start: m.index + m[0].indexOf('@'), end: m.index + m[0].length });
+  }
+  return matches;
+}
+
+async function approveLocal(device, paths) {
+  const prompt = '将下列本机文件发送到远程设备「' + device.name + '」？\n\n' + paths.join('\n');
+  try {
+    const script =
+      'on run argv\nreturn button returned of (display dialog (item 1 of argv) with title "Agent Connect" buttons {"取消", "仅发送路径", "发送附件"} default button "发送附件" cancel button "取消")\nend run';
+    const { stdout } = await promisify(execFile)('/usr/bin/osascript', ['-e', script, '--', prompt], {
+      timeout: 90000,
+    });
+    return stdout.trim() === '发送附件';
+  } catch {
+    throw Error('未确认发送本机文件。请使用附件按钮选择文件后重试');
+  }
+}
+
 // The DSH store owns the bytes. Upload receipts belong to a single conversation and expire.
 export class Uploads {
   receipts = new Map();
@@ -39,7 +97,7 @@ export class Uploads {
       throw Error('当前 Agent 不支持这个附件类型');
     if (Number(request.headers.get('content-length')) > fileLimit) throw Error('每个附件最多 8 MB');
     const bytes = await collect(request.body || [], request.signal);
-    if (!mime) decodeText(bytes);
+    if (!mime && !portable(features.provider)) decodeText(bytes);
     const ref = mime
       ? (await this.store.saveImages([{ name, data: bytes, mediaType: mime }]))[0]
       : await this.store.saveFile({ name, data: bytes });
@@ -48,7 +106,14 @@ export class Uploads {
       now = Date.now();
     for (const [key, r] of this.receipts) if (r.until <= now) this.receipts.delete(key);
     if (this.receipts.size >= 2048) throw Error('待发送附件过多');
-    this.receipts.set(receiptId, { id, ref, mime, size: bytes.length, until: now + 3600000 });
+    this.receipts.set(receiptId, {
+      id,
+      ref,
+      mime,
+      provider: features.provider,
+      size: bytes.length,
+      until: now + 3600000,
+    });
     return { receiptId, [mime ? 'image' : 'file']: ref };
   }
   reserve(id, parts, requestId) {
@@ -69,17 +134,24 @@ export class Uploads {
       },
     };
   }
-  async parts(id, parts, requestId, resolve = (key) => this.receipts.get(key)) {
+  async parts(id, parts, requestId, resolve = (key) => this.receipts.get(key), provider) {
     const attachments = [],
       blocks = [],
       receipts = [];
     let total = 0;
     for (const part of parts) {
       if (part.type === 'text') continue;
+      if (attachments.length >= 8) throw Error('最多添加 8 个附件');
       if (part.type === 'image') {
         if (!imageTypes.has(part.mediaType) || typeof part.data !== 'string') throw Error('图片格式无效');
         const size = Buffer.byteLength(part.data, 'base64');
         if (size > fileLimit || (total += size) > messageLimit) throw Error('附件超过大小限制');
+        if (this.store?.saveImages) {
+          const [attachment] = await this.store.saveImages([
+            { name: part.name || 'image', data: Buffer.from(part.data, 'base64'), mediaType: part.mediaType },
+          ]);
+          blocks.push({ type: 'image', attachment });
+        }
         attachments.push({
           id: requestId + '-' + attachments.length,
           name: part.name || 'image',
@@ -101,14 +173,60 @@ export class Uploads {
       attachments.push({
         id: part.receiptId,
         name: ref.name,
-        mime: mime || 'text/plain',
         size: data.length,
-        ...(mime ? { data: data.toString('base64') } : { text: decodeText(data) }),
+        ...(mime
+          ? { mime, data: data.toString('base64') }
+          : fileBody(ref.name, data, provider || record.provider)),
       });
       blocks.push({ type: mime ? 'image' : 'file', attachment: ref });
       receipts.push(part.receiptId);
     }
     return { attachments, blocks, receipts };
+  }
+  async includeLocal(text, device, cwd, resolved, approve = approveLocal) {
+    if (!device || device.remoteId === 'localhost' || !portable(device.provider)) return text;
+    const mentions = localMentions(text, cwd);
+    const paths = [...new Set(mentions.map((m) => m.path))];
+    if (!paths.length) return text;
+    if (paths.length + resolved.attachments.length > 8) throw Error('最多添加 8 个附件');
+    if (!(await approve(device, paths))) return text;
+    let total = resolved.attachments.reduce((n, a) => n + a.size, 0);
+    for (const path of paths) {
+      const name = basename(path);
+      const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(
+        () => {
+          throw Error('发送端无法读取「' + name + '」，请用附件按钮选择文件');
+        },
+      );
+      let data;
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size > fileLimit) throw Error('请选择 8 MB 以内的普通文件');
+        data = await collect(handle.createReadStream({ autoClose: false }));
+      } finally {
+        await handle.close();
+      }
+      if ((total += data.length) > messageLimit) throw Error('附件超过大小限制');
+      const mime = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      }[extname(name).toLowerCase()];
+      const attachment = mime
+        ? (await this.store.saveImages([{ name, mediaType: mime, data }]))[0]
+        : await this.store.saveFile({ name, data });
+      resolved.attachments.push({
+        id: randomUUID(),
+        name,
+        size: data.length,
+        ...(mime ? { mime, data: data.toString('base64') } : fileBody(name, data, device.provider)),
+      });
+      resolved.blocks.push({ type: mime ? 'image' : 'file', attachment });
+    }
+    for (const m of mentions.reverse()) text = text.slice(0, m.start) + text.slice(m.end);
+    return text.trim() || '请查看附件';
   }
   revoke(id) {
     for (const [key, r] of this.receipts) if (r.id === id) this.receipts.delete(key);

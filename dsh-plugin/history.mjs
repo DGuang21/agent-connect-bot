@@ -1,3 +1,5 @@
+import { mediaBlocks } from './media-history.mjs';
+import { splitMedia } from '../src/core/media.ts';
 import { visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
@@ -92,6 +94,11 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
     if (item.type === 'user_message') {
       const receipt = receipts.get(id);
       const rpcId = receipt?.id;
+      const media = splitMedia(item.text);
+      const blocks = receipt?.blocks?.length ? receipt.blocks : item[mediaBlocks] || [];
+      const plain = receipt?.text ?? visibleUserText(media.text);
+      const names = media.names.length ? media.names : (item.attachments || []).map(a => a?.name || '附件');
+      const fallback = [plain, ...names.map(n => '附件 · ' + n)].filter(Boolean).join('\n');
       add(
         'u:' + id,
         'user/message',
@@ -99,9 +106,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
           id,
           role: 'user',
           source: { kind: 'user', ...(rpcId && { rpcId }) },
-          content: receipt?.blocks?.length
-            ? [...(receipt.text ? [block(receipt.text)] : []), ...receipt.blocks]
-            : [block(visibleUserText(item.text))],
+          content: blocks.length ? [...(plain ? [block(plain)] : []), ...blocks] : [block(fallback)],
         },
         itemTime(item) ?? start,
         true,
@@ -272,7 +277,7 @@ export class History {
       if (item.type !== 'user_message') continue;
       const id = sessionId(JSON.stringify([this.row.id, turn.turn_id, item.item_id]));
       if (this.receipts.has(id)) continue;
-      const typed = visibleUserText(item.text);
+      const typed = visibleUserText(splitMedia(item.text).text);
       const receipt = this.pending.find(
         (p) =>
           !p.known.has(id) &&

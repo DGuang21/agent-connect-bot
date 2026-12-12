@@ -7,6 +7,11 @@ export default function Question({ pending }) {
     [answers, setAnswers] = useState({});
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [files, setFiles] = useState([]);
+  const picker = useRef(null);
+  const asyncQuestion = !!pending.request.asyncTurn;
+  const origin = pending.origin;
   const sending = useRef(false);
   const q = questions[index];
   if (!q) return <div role="alert">没有可显示的问题，请在原客户端查看。</div>;
@@ -18,8 +23,20 @@ export default function Question({ pending }) {
         ? { ids: value.ids.includes(id) ? value.ids.filter((i) => i !== id) : [...value.ids, id] }
         : { ids: [id], text: '' },
     );
-  const complete = !!(value.ids.length || value.text.trim());
   const last = index === questions.length - 1;
+  const complete = !!(value.ids.length || value.text.trim() || (last && files.length));
+  function pick(event) {
+    const next = [...files, ...event.target.files];
+    event.target.value = '';
+    if (
+      next.length > 8 ||
+      next.some((f) => f.size > 8 * 1024 * 1024) ||
+      next.reduce((n, f) => n + f.size, 0) > 12 * 1024 * 1024
+    )
+      return setError('最多 8 个附件，单个 8 MB，合计 12 MB');
+    setFiles(next);
+    setError('');
+  }
   async function submit(skip) {
     if (sending.current || (!skip && !complete)) return;
     if (!skip && !last) return setIndex(index + 1);
@@ -27,7 +44,14 @@ export default function Question({ pending }) {
     setBusy(true);
     setError('');
     try {
-      await pending.reply(skip ? { dismissed: true } : { answers });
+      if (skip) return await pending.reply({ dismissed: true });
+      const parts = [];
+      for (const file of files) parts.push(await pending.upload(file));
+      const reply =
+        value.ids.length || value.text.trim()
+          ? answers
+          : { ...answers, [q.id]: { ids: [], text: '已附上 ' + files.map((f) => f.name).join('、') } };
+      await pending.reply({ answers: reply, ...(parts.length && { files: parts }) });
     } catch (e) {
       setError(e.message);
     } finally {
@@ -40,7 +64,7 @@ export default function Question({ pending }) {
       className="ac-question ac-tools"
       aria-label="问题"
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || busy) return;
+        if (e.nativeEvent.isComposing || busy || collapsed) return;
         if (e.target.tagName !== 'INPUT' && /^[1-9]$/.test(e.key) && q.options[+e.key - 1]) {
           e.preventDefault();
           select(q.options[+e.key - 1].id);
@@ -48,59 +72,116 @@ export default function Question({ pending }) {
         e.stopPropagation();
       }}
     >
-      <small>
-        问题 {questions.length > 1 && index + 1 + ' / ' + questions.length} {q.multi && '· 可多选'}
-      </small>
-      <strong>{q.title}</strong>
-      {q.body && <div>{q.body}</div>}
-      <div className="ac-answers">
-        {q.options.map((o, i) => (
-          <button
-            type="button"
-            key={o.id}
-            disabled={busy}
-            aria-pressed={value.ids.includes(o.id)}
-            onClick={() => select(o.id)}
-          >
-            <kbd>{value.ids.includes(o.id) ? '✓' : i + 1}</kbd>
-            <span>
-              {o.label}
-              {o.description && <small>{o.description}</small>}
-            </span>
-          </button>
-        ))}
-      </div>
-      <div className="ac-bar">
-        {q.other && (
-          <input
-            type={q.secret ? 'password' : 'text'}
-            disabled={busy}
-            autoComplete="off"
-            placeholder={q.placeholder}
-            aria-label="自行填写回复"
-            value={value.text}
-            onChange={(e) => update({ text: e.target.value, ...(!q.multi && { ids: [] }) })}
-            onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.key === 'Enter') {
-                e.preventDefault();
-                submit(false);
-              }
-            }}
-          />
+      <div className="ac-question-head">
+        <small>
+          问题 {questions.length > 1 && index + 1 + ' / ' + questions.length} {q.multi && '· 可多选'}
+        </small>
+        {origin && (
+          <small>
+            {origin.agent} · {origin.local ? '本机' : '远程 ' + origin.device}
+          </small>
         )}
-        {!!index && (
-          <button disabled={busy} onClick={() => setIndex(index - 1)}>
-            上一题
+        {asyncQuestion && (
+          <button type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+            {collapsed ? '展开' : '收起'}
           </button>
         )}
-        <button disabled={busy} onClick={() => submit(true)}>
-          跳过
-        </button>
-        <button className="ac-primary" disabled={busy || !complete} onClick={() => submit(false)}>
-          {busy ? '提交中…' : last ? '发送' : '下一题'}
-        </button>
       </div>
-      {error && <div role="alert">{error}</div>}
+      {collapsed ? (
+        <span className="ac-question-short">{q.title}</span>
+      ) : (
+        <>
+          <strong>{q.title}</strong>
+          {q.body && <div>{q.body}</div>}
+          <div className="ac-answers">
+            {q.options.map((o, i) => (
+              <button
+                type="button"
+                key={o.id}
+                disabled={busy}
+                aria-pressed={value.ids.includes(o.id)}
+                onClick={() => select(o.id)}
+              >
+                <kbd>{value.ids.includes(o.id) ? '✓' : i + 1}</kbd>
+                <span>
+                  {o.label}
+                  {o.description && <small>{o.description}</small>}
+                </span>
+              </button>
+            ))}
+          </div>
+          {files.length > 0 && (
+            <div className="ac-question-files">
+              {files.map((file, i) => (
+                <button
+                  type="button"
+                  key={i}
+                  disabled={busy}
+                  onClick={() => setFiles(files.filter((_, j) => i !== j))}
+                  aria-label={'移除 ' + file.name}
+                >
+                  {file.name} ×
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="ac-bar">
+            {pending.upload && last && (
+              <>
+                <input ref={picker} type="file" multiple hidden onChange={pick} />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => picker.current.click()}
+                  aria-label="添加附件"
+                  title="添加附件"
+                >
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                  >
+                    <path d="m20 11-9 9A6 6 0 0 1 2.5 11.5l9-9a4 4 0 0 1 5.7 5.7l-9 9a2 2 0 0 1-2.9-2.8l8-8" />
+                  </svg>
+                </button>
+              </>
+            )}
+            {q.other && (
+              <input
+                type={q.secret ? 'password' : 'text'}
+                disabled={busy}
+                autoComplete="off"
+                placeholder={q.placeholder}
+                aria-label="自行填写回复"
+                value={value.text}
+                onChange={(e) => update({ text: e.target.value, ...(!q.multi && { ids: [] }) })}
+                onKeyDown={(e) => {
+                  if (!e.nativeEvent.isComposing && e.key === 'Enter') {
+                    e.preventDefault();
+                    submit(false);
+                  }
+                }}
+              />
+            )}
+            {!!index && (
+              <button disabled={busy} onClick={() => setIndex(index - 1)}>
+                上一题
+              </button>
+            )}
+            <button disabled={busy} onClick={() => submit(true)}>
+              跳过
+            </button>
+            <button className="ac-primary" disabled={busy || !complete} onClick={() => submit(false)}>
+              {busy ? '提交中…' : last ? '发送' : '下一题'}
+            </button>
+          </div>
+          {error && <div role="alert">{error}</div>}
+        </>
+      )}
     </section>
   );
 }

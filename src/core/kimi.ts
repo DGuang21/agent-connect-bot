@@ -1,9 +1,11 @@
+import { binaryFiles, checkBinary, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { readAccountQuota, kimiQuotaAccount, kimiQuota } from './quota';
 import { checkedArtifact, type ArtifactFile } from './artifacts';
 import { contextUsage, codexContext, type ContextUsage } from './context';
 // Direct Kimi Remote client. No agent process or relay runs in this app.
 import { type AgentCapabilities, type SendOptions, type DeviceOptions, type SessionAction, type ModelOption, textAttachments } from './agent';
+type FileUpload = { name: string; data: string; boundary: string };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
 export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean };
@@ -16,7 +18,7 @@ export type Conversation = { model?: string; effort?: string; permission?: strin
 export type Socket = { send(data: string): void; close(): void; onopen: null | (() => void); onmessage: null | ((event: { data: string }) => void); onclose: null | (() => void); onerror: null | (() => void) };
 export type Runtime = {
   binary?(url: string, headers: Record<string, string>): Promise<ArtifactFile & { status: number; errorMessage?: string }>;
-  request(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; text: string; retryAfter?: string }>;
+  request(url: string, options?: { method?: string; headers?: Record<string, string>; body?: string; file?: FileUpload }): Promise<{ status: number; text: string; retryAfter?: string }>;
   socket(url: string, token: string): Socket;
   load(): Promise<Tokens | null>; save(tokens: Tokens | null): Promise<void>; uuid(): string;
   trace?(event: string, data: Record<string, string | number | boolean>): void;
@@ -281,8 +283,8 @@ export class KimiClient {
     if (!this.tokens) throw new Error('登录已退出');
     return this.tokens.accessToken;
   }
-  async request<T = any>(path: string, body?: unknown): Promise<T> {
-    const run = (token: string) => this.io.request(REMOTE + path, { method: body === undefined ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  async request<T = any>(path: string, body?: unknown, file?: FileUpload): Promise<T> {
+    const run = (token: string) => this.io.request(REMOTE + path, { ...(file && { file }), method: body === undefined && !file ? 'GET' : 'POST', headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     let res = await run(await this.token());
     if (res.status === 401) res = await run(await this.token(true));
     if (res.status === 429) throw new RateLimitError('Kimi 请求过于频繁，请稍后再试', retryAfterMs(res.retryAfter));
@@ -309,9 +311,19 @@ export class KimiClient {
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
   createSession(device: string, cwd: string) { return this.request<Session>(this.path(device, '/api/v1/sessions'), { metadata: { cwd } }); }
-  send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
-    const content: any[] = [{ type: 'text', text: text + textAttachments(options) }];
+  private async promptContent(device: string, text: string, options?: SendOptions) {
+    const content: any[] = [{ type: 'text', text: text + textAttachments(options) + mediaSuffix(options) }];
+    for (const a of binaryFiles(options)) {
+      const upload = await this.request(this.path(device, '/api/v1/files'), undefined,
+        { name: a.name, data: checkBinary(a), boundary: 'agentconnect-' + this.io.uuid() });
+      if (!upload?.id || upload.size !== a.size) throw Error('Kimi 附件上传不完整');
+      content.push({ type: 'file', file_id: upload.id, name: a.name, media_type: upload.media_type || a.mime, size: a.size });
+    }
     for (const a of options?.attachments || []) if (a.mime.startsWith('image/')) content.push({ type: 'image', name: a.name, source: { kind: 'base64', media_type: a.mime, data: a.data } });
+    return content;
+  }
+  async send(device: string, session: string, text: string, promptId: string, options?: SendOptions) {
+    const content = await this.promptContent(device, text, options);
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/prompts`), { content, prompt_id: promptId, ...(options?.skill ? { skills: [{ name: options.skill.name, path: options.skill.path }] } : {}), ...(options?.plan != null ? { plan_mode: options.plan } : {}), ...(options?.goal ? { goal_objective: options.goal } : {}), ...(options?.model ? { model: options.model } : {}), ...(options?.effort ? { thinking: options.effort } : {}), ...(options?.permission ? { permission_mode: options.permission } : {}) });
   }
   async quota(device: string) {
@@ -359,12 +371,19 @@ export class KimiClient {
       name: e.name, type: e.kind === 'symlink' ? 'other' : e.kind, size: e.size,
     })), truncated: !!result.truncated };
   }
+  async readAttachment(device: string, id: string) {
+    if (!/^f_[a-zA-Z0-9_-]{1,128}$/.test(id)) throw Error('无效的 Kimi 附件');
+    return this.download(REMOTE + this.path(device, '/api/v1/files/' + id));
+  }
   async readFile(device: string, session: string, path: string, cwd: string) {
     if (!cwd.startsWith('/') || cwd === '/' || !path.startsWith(cwd + '/') || path.split('/').includes('..')) throw Error('文件不在项目内');
-    if (!this.io.binary) throw new Error('当前平台尚未启用文件预览');
     // Resolve against the session on the server, including final symlinks.
     const relative = path.slice(cwd.length + 1).split('/').map(encodeURIComponent).join('/');
     const url = REMOTE + this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + '/fs/' + relative + ':download?allow_external_symlinks=false');
+    return this.download(url);
+  }
+  private async download(url: string) {
+    if (!this.io.binary) throw new Error('当前平台尚未启用文件预览');
     const run = async (refresh = false) => this.io.binary!(url, { Authorization: `Bearer ${await this.token(refresh)}` });
     let response = await run(); if (response.status === 401) response = await run(true);
     if (response.status !== 200) throw new Error(`Kimi 工件读取失败（HTTP ${response.status}）${response.errorMessage ? '：' + response.errorMessage : ''}`);
@@ -374,7 +393,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: kimiPermissions(api), images: true, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -419,8 +438,8 @@ export class KimiClient {
     return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}${route}`), route === ':cancel' ? { include_background: true } : {});
   }
   /** Injects text into the running turn at the host's next safe point (`/steer`). Never retried. */
-  async steer(device: string, session: string, text: string, messageId: string) {
-    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/steer`), { prompt_id: messageId, content: [{ type: 'text', text }] });
+  async steer(device: string, session: string, text: string, messageId: string, options?: SendOptions) {
+    return this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/steer`), { prompt_id: messageId, content: await this.promptContent(device, text, options) });
   }
   /**
    * Removes the last `turns` user turns from the history with `:undo` (files stay

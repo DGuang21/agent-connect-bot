@@ -1,5 +1,6 @@
 import { memo, useState } from 'react';
-import { ActionSheetIOS, Alert, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
+import { embeddedImages } from '../core/media';
+import { ActionSheetIOS, Alert, Image, Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import type { Item } from '../core/kimi';
 import { activityDetail, activityIcon, activityKind, activitySummary, activityTitle, agentName, toolInput, userMessage, type TranscriptRow } from './presentation';
@@ -18,8 +19,15 @@ function messageActions(text: string, reuse: (text: string, quote: boolean) => v
   else Alert.alert('消息', undefined, options.slice(0, 3).map((text, i) => ({ text, onPress: () => run(i) })).concat({ text: '取消', onPress: () => {} }));
 }
 function UserBubble({ item, reuse }: { item: Item; reuse(text: string, quote: boolean): void }) {
-  const { names, text } = userMessage(item.text), [open, setOpen] = useState(false), long = text.length > 600;
+  const { names, text } = userMessage(item.text);
+  if (!names.length && Array.isArray(item.attachments)) {
+    for (const a of item.attachments.slice(0, 8)) if (typeof a?.name === 'string') names.push(a.name);
+  }
+  const [open, setOpen] = useState(false), long = text.length > 600;
   return <View style={{ alignItems: 'flex-end', paddingLeft: 48 }}>
+    {embeddedImages(item).map((image, index) => <Image key={index} accessible accessibilityLabel={image.name}
+      source={{ uri: 'data:' + image.mime + ';base64,' + image.data }} resizeMode="contain"
+      style={{ width: 180, height: 132, marginBottom: 6, borderRadius: 12 }} />)}
     {!!names.length && <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6, marginBottom: 6 }}>{names.map((n, i) => <View key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, backgroundColor: color.fill }}><Icon name="paperclip" size={11} /><Text numberOfLines={1} style={{ fontSize: 12, color: color.secondary, maxWidth: 180 }}>{n}</Text></View>)}</View>}
     {!!text && <Pressable onLongPress={() => messageActions(text, reuse, true)} delayLongPress={300} style={{ backgroundColor: color.bubble, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 9 }}>
       <Text selectable={false} numberOfLines={long && !open ? 8 : undefined} style={{ fontSize: 17, lineHeight: 24, color: color.label }}>{text}</Text>

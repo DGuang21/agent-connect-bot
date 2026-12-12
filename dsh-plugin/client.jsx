@@ -1,8 +1,9 @@
 import Question from './question.jsx';
 import desktopStyles from './settings.css';
+import balanceStyles from './balance.css';
 import sidebarStyles from './sidebar.css';
 import { registerDesktopSettings } from './settings.jsx';
-import React, { useState } from 'react';
+import React, { useState, useSyncExternalStore } from 'react';
 import { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection';
 
 export const inject = [
@@ -51,6 +52,11 @@ function store(value) {
       for (const update of listeners) update();
     },
   };
+}
+const noQuestion = store(null);
+function QuestionDock({ questions }) {
+  const pending = useSyncExternalStore(questions.subscribe, questions.getSnapshot);
+  return pending ? <Question key={pending.key} pending={pending} /> : null;
 }
 // DSH's desktop contributions capture these service objects at activation. Delegate
 // ordinary session IDs and restore the exact method when the plugin unloads.
@@ -142,7 +148,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles + sidebarStyles;
+    style.textContent = desktopStyles + sidebarStyles + balanceStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });
@@ -157,7 +163,7 @@ export function apply(ctx) {
     if (existing?.binding === binding) return existing;
     existing?.release();
     const catalog = store({ value: null, status: 'idle', error: null }),
-      selection = store(undefined);
+      selection = store(undefined), questions = store(null);
     const life = new AbortController();
     let inflight,
       dirty = false,
@@ -168,6 +174,7 @@ export function apply(ctx) {
       if (request) {
         request.active = false;
         pending.delete(request.key);
+        if (questions.getSnapshot() === request) questions.set(null);
         request = undefined;
       }
       remove?.();
@@ -183,6 +190,16 @@ export function apply(ctx) {
         kind: a.kind === 'question' ? 'question' : 'approval',
         active: true,
         agentConnect: true,
+        origin: value.origin,
+        upload: value.files && a.request?.asyncTurn ? async (file) => {
+          const params = new URLSearchParams({name:file.name});
+          if (file.type.startsWith('image/')) params.set('mediaType',file.type);
+          const response = await fetch(route('upload', id) + '&' + params, {method:'POST',body:file,signal:life.signal});
+          if (!response.ok) throw Error('上传失败，请重试');
+          const result = await response.json();
+          if (!result.ok) throw Error(result.error.message);
+          return { type:'file', receiptId:result.value.receiptId };
+        } : undefined,
         async reply(input) {
           if (!p.active) throw Error('问题已失效');
           await invoke('answer', id, { key: a.key, reply: input }, life.signal);
@@ -205,6 +222,10 @@ export function apply(ctx) {
         },
       };
       request = p;
+      if (p.kind === 'question' && p.request?.asyncTurn) {
+        questions.set(p);
+        return;
+      }
       pending.set(p.key, p);
       remove = addPending(p, async () => {
         clear();
@@ -253,7 +274,7 @@ export function apply(ctx) {
       () => false,
     );
     const entry = {
-      binding,
+      binding, questions,
       directory,
       refresh,
       release() {
@@ -356,6 +377,15 @@ export function apply(ctx) {
   ctx.on('connection/reset', () => {
     for (const entry of bindings.values()) void entry.refresh();
   });
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register({
+      name:'conversation.input.dock', id:'agent-connect-async', order:0,
+      inject:(id) => {
+        const binding = owned(id) && ctx.sessions.binding(id);
+        return {questions: binding ? attach(binding).questions : noQuestion};
+      },
+    },QuestionDock),
+  );
   ctx.slots.inject('conversation.composer', () =>
     ctx.slots.register(
       {

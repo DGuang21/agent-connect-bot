@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { agentNames } from './groups.mjs';
 import { sessionId } from './history.mjs';
 import { projectFeed } from './workspaces.mjs';
@@ -42,9 +43,15 @@ export function draftTargets(source, previousId) {
       };
     });
   const previous = source.rows.get(previousId)?.row;
-  return { devices, recent: source.index.sessions.filter(r => located(r.cwd) && source.rowIds?.has(r.id))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)).slice(0, 24)
-    .map(r => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })), previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd } };
+  return {
+    devices,
+    recent: source.index.sessions
+      .filter((r) => located(r.cwd) && source.rowIds?.has(r.id))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .slice(0, 24)
+      .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })),
+    previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd },
+  };
 }
 
 export async function dispatchDraft(ctx, source, input) {
@@ -59,36 +66,48 @@ export async function dispatchDraft(ctx, source, input) {
     !cwd.startsWith('/') ||
     cwd.length > 4096 ||
     typeof text !== 'string' ||
-    !text.trim() ||
     text.length > 200000 ||
-    !Array.isArray(attachments)
+    !Array.isArray(attachments) ||
+    (!text.trim() && !attachments.length)
   )
     throw Error('请选择 Agent 项目并填写任务');
   const device = source.index.devices.find((d) => d.id === deviceId);
   if (device?.access !== 'ready' || device.status !== 'online') throw Error('所选 Agent 已离线或还未配对');
-  const resolved = await source.uploads.parts(draftId, attachments, requestKey, (key) => {
-    const staged = ctx.fileUploads.resolve(agent, key);
-    if (!staged) return;
-    return {
-      id: draftId,
-      ref: staged.attachment,
-      mime: staged.type === 'image' ? staged.attachment.mediaType : undefined,
-      size: staged.attachment.bytes,
-      until: Infinity,
-    };
-  });
+  const resolved = await source.uploads.parts(
+    draftId,
+    attachments,
+    requestKey,
+    (key) => {
+      const staged = ctx.fileUploads.resolve(agent, key);
+      if (!staged) return;
+      return {
+        id: draftId,
+        ref: staged.attachment,
+        mime: staged.type === 'image' ? staged.attachment.mediaType : undefined,
+        size: staged.attachment.bytes,
+        until: Infinity,
+      };
+    },
+    device.provider,
+  );
+  const prompt = source.uploads.includeLocal
+    ? await source.uploads.includeLocal(text, device, cwd, resolved)
+    : text;
+  const mediaId = resolved.blocks?.length ? randomUUID() : undefined;
   const result = await source.call('dshDispatch', {
     source: draftId,
     deviceId,
     cwd,
     requestKey,
-    prompt: text,
+    prompt: prompt.trim() ? prompt : '请查看附件',
+    ...(mediaId && { mediaId }),
     ...(input.model && { model: input.model, effort: input.effort }),
-    ...(input.dispatch === true && {dispatch:true}),
+    ...(input.dispatch === true && { dispatch: true }),
     ...(input.permission && { permission: input.permission }),
     attachments: resolved.attachments,
   });
   const id = sessionId(result.conversationId);
+  if (mediaId) await source.media.remember(id, resolved.blocks, mediaId);
   if (!source.rows.has(id)) source.updateIndex(await source.call('index'));
   if (input.group && source.preferences.state.groups.some((g) => g.id === input.group)) {
     try {

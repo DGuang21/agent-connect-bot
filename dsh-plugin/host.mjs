@@ -4,6 +4,7 @@ import { originOf, GroupPreferences } from './groups.mjs';
 import { GitReviews } from './git.mjs';
 import { registerPreferences } from './preferences.mjs';
 import { bindDesktop, selectModel } from './desktop.mjs';
+import { MediaHistory, mediaItems } from './media-history.mjs';
 import { Uploads } from './uploads.mjs';
 import { Worker } from './worker.mjs';
 import { History, sessionId } from './history.mjs';
@@ -125,6 +126,10 @@ export class SessionSource {
   constructor(ctx, factory = (event, exit) => new Worker(event, exit)) {
     this.ctx = ctx;
     this.uploads = new Uploads(ctx.attachments);
+    this.media = new MediaHistory(ctx, this.attachments, (id, turn, item, fileId) => {
+      const row = this.rows.get(id)?.row;
+      if (row?.provider === 'kimi') return this.call('kimiAttachment', {key:row.id, turn, item, fileId});
+    });
     this.factory = factory;
     this.git = new GitReviews(this);
   }
@@ -281,18 +286,33 @@ export class SessionSource {
           const id = this.rowIds.get(data.key);
           const thread = this.threads.get(id);
           if (thread) {
-            const previous = thread.history.generation, initialized = thread.history.initialized;
-            const frames = thread.history.update(data);
-            this.retitle(id, thread.history.conversation);
-            const conversation = thread.history.conversation;
-            this.touch(
-              id,
-              conversation.turns.at(-1)?.status === 'running' ? Date.now() : latestActivity(conversation),
-            );
-            this.flushQueue(id);
-            if (data.features) this.changed(id);
-            if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
-              for (const notify of thread.listeners) notify(frames);
+            const items = mediaItems(data.patch?.reset?.turns || data.patch?.turns);
+            const publish = () => {
+              if (this.threads.get(id) !== thread || this.worker !== worker) return;
+              const previous = thread.history.generation, initialized = thread.history.initialized;
+              const frames = thread.history.update(data);
+              this.retitle(id, thread.history.conversation);
+              const conversation = thread.history.conversation;
+              this.touch(
+                id,
+                conversation.turns.at(-1)?.status === 'running' ? Date.now() : latestActivity(conversation),
+              );
+              this.flushQueue(id);
+              if (data.features) this.changed(id);
+              if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
+                for (const notify of thread.listeners) notify(frames);
+            };
+            // Serialize only when restoring bytes, preserving the normal
+            // synchronous streaming path for text deltas.
+            if (!items.length && !thread.mediaQueue) publish();
+            else {
+              const task = Promise.resolve(thread.mediaQueue)
+                .then(() => this.media.restore(id, items))
+                .then(publish)
+                .catch(error => this.ctx.logger?.warn(error.message))
+                .finally(() => { if (thread.mediaQueue === task) thread.mediaQueue = undefined; });
+              thread.mediaQueue = task;
+            }
           }
         }
       },
@@ -488,6 +508,7 @@ export class SessionSource {
     const { thread, done } = this.acquire(request.address.sessionId);
     try {
       await thread.watch;
+      await thread.mediaQueue;
       const h = thread.history;
       if (request.beforeSeq != null && request.beforeSeq <= h.base && h.hasMore && h.conversation.agentId) {
         const first = [...h.older.values(), ...h.conversation.turns].sort((a, b) => a.ordinal - b.ordinal)[0];
@@ -497,7 +518,8 @@ export class SessionSource {
             agent: h.conversation.agentId,
             ordinal: first.ordinal,
           })
-            .then((page) => {
+            .then(async (page) => {
+              await this.media.restore(request.address.sessionId, mediaItems(page.turns));
               for (const t of page.turns) h.older.set(t.turn_id, t);
               h.olderHasMore = page.has_more && page.turns.some((t) => t.ordinal < first.ordinal);
               h.project();
@@ -551,17 +573,21 @@ export class SessionSource {
     const parts = request.content;
     let undo, reservation;
     try {
-      const text = parts
+      let text = parts
         .filter((p) => p.type === 'text')
         .map((p) => p.text)
         .join('\n');
       if (/^\/connect(?:\s|$)/.test(text.trimStart()))
         throw Error('请在 DSH 自己的新会话中运行 /connect 命令');
       reservation = this.uploads.reserve(id, parts, request.requestId);
-      const { attachments, blocks } = await this.uploads.parts(id, parts, request.requestId);
+      const resolved = await this.uploads.parts(id, parts, request.requestId, undefined, row.provider);
+      const device = this.index.devices.find(d => d.id === row.deviceId);
+      text = await this.uploads.includeLocal(text, device, row.cwd, resolved);
+      const { attachments, blocks } = resolved;
       if (!text.trim() && !attachments.length) throw Error('请输入消息');
       const steer = request.mode === 'steer';
-      if (steer && attachments.length) throw Error('追加指令仅支持文本');
+      if (steer && attachments.length && !['codex','codex-local','kimi'].includes(row.provider)) throw Error('追加指令仅支持文本');
+      const mediaId = await this.media.remember(id, blocks);
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
       const selection = this.selections.get(id);
@@ -572,6 +598,7 @@ export class SessionSource {
         options: {
           ...(!steer && request.agentOptions),
           attachments,
+          ...(mediaId && {mediaId}),
           ...(selection && { model: selection.model, effort: selection.reasoningEffort }),
         },
       });
@@ -579,15 +606,6 @@ export class SessionSource {
         const { permission, mode } = request.agentOptions;
         this.controls.set(id, { permission, mode });
       }
-      let shown = this.attachments.get(id);
-      for (const b of blocks)
-        if (b.type === 'image') {
-          if (!shown) {
-            shown = new Map();
-            this.attachments.set(id, shown);
-          }
-          shown.set(b.attachment.attachmentId, b.attachment);
-        }
       reservation.commit();
       return { accepted: true };
     } catch (error) {
@@ -597,6 +615,7 @@ export class SessionSource {
     }
   }
   close() {
+    this.media.close();
     this.disposed = true;
     clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);

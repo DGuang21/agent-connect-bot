@@ -213,7 +213,7 @@ export class RelayWorkspace {
         for (const [value, choices] of [[options.permission, caps.permissions], [options.model, caps.models], [options.mode, caps.modes]] as const) if (value && !choices?.some(v => v.id === value)) throw new Error('当前 Agent 不支持所选选项');
         if (options.effort != null) { const efforts = caps.models.find(v => v.id === (options.model || r.conversation.model))?.efforts || caps.models.flatMap(v => v.efforts || []); if (typeof options.effort !== 'string' || !efforts.includes(options.effort)) throw new Error('当前模型不支持所选思考强度'); }
         if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
-        for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || typeof a.text !== 'string')) throw new Error('当前 Agent 不支持这个附件类型');
+        for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || s.provider === 'kimi'))))) throw new Error('当前 Agent 不支持这个附件类型');
         await client.send(d.remoteId, s.remoteId, text, messageId, options);
         for (const id of p.attachmentIds || []) r.uploads.delete(id);
       }

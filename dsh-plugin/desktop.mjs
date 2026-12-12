@@ -1,3 +1,4 @@
+import { originOf } from './groups.mjs';
 import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
 
@@ -10,7 +11,7 @@ export function bindDesktop(ctx, source) {
         methods: ['POST'],
         requestBody: operation === 'upload' ? 'streaming' : 'buffered',
         async fetch(request) {
-          let lease;
+          let lease, reservation;
           try {
             const url = new URL(request.url),
               id = url.searchParams.get('sessionId');
@@ -32,7 +33,27 @@ export function bindDesktop(ctx, source) {
                 const input = await request.json(),
                   approval = f.approvals.find((a) => approvalKey(id, a) === input.key);
                 if (!approval) throw Error('审批已过期');
+                let options;
+                if (approval.kind === 'question' && approval.request.asyncTurn && !input.reply?.dismissed) {
+                  const parts = input.reply?.files || [];
+                  if (!Array.isArray(parts) || parts.length > 8 || parts.some((p) => p.type !== 'file'))
+                    throw Error('附件格式无效');
+                  reservation = source.uploads.reserve(id, parts, input.key);
+                  const resolved = await source.uploads.parts(id, parts, input.key, undefined, row.provider);
+                  const device = source.index.devices.find((d) => d.id === row.deviceId);
+                  for (const q of approval.request.questions) {
+                    const answer = input.reply?.answers?.[q.id];
+                    if (typeof answer?.text === 'string')
+                      answer.text = await source.uploads.includeLocal(answer.text, device, row.cwd, resolved);
+                  }
+                  if (resolved.blocks.length)
+                    options = {
+                      attachments: resolved.attachments,
+                      mediaId: await source.media.remember(id, resolved.blocks),
+                    };
+                }
                 await source.call('answer', {
+                  ...(options && { options }),
                   key: row.id,
                   interaction: approval.id,
                   expected: approvalIdentity(approval.request),
@@ -41,6 +62,7 @@ export function bindDesktop(ctx, source) {
                   scope: input.scope,
                   feedback: input.feedback,
                 });
+                reservation?.commit();
                 source.changed(id);
                 value = {};
                 break;
@@ -53,6 +75,7 @@ export function bindDesktop(ctx, source) {
               { headers: { 'cache-control': 'no-store' } },
             );
           } finally {
+            reservation?.release();
             lease?.done();
           }
         },
@@ -77,6 +100,9 @@ export function describe(source, id, f) {
         },
       }),
     }));
+  const row = source.rows?.get(id)?.row;
+  const device = source.index?.devices?.find((d) => d.id === row?.deviceId);
+  const origin = device && row && originOf(row, device);
   const pref = source.selections.get(id);
   const model = models.some((m) => m.id === pref?.model)
     ? pref.model
@@ -85,6 +111,8 @@ export function describe(source, id, f) {
   const selected = { provider, model, ...(effort && { reasoningEffort: effort }) };
   return {
     selected,
+    ...(origin && { origin }),
+    ...(f.files && { files: true }),
     workspaceDiff: f.online && f.workspaceDiff === true,
     selectable: f.online && !f.readOnly && models.length > 0,
     catalog: {

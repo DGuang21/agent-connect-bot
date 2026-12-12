@@ -1,0 +1,233 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { Uploads, localMentions } from '../dsh-plugin/uploads.mjs';
+import { MediaHistory, mediaItems, mediaBlocks } from '../dsh-plugin/media-history.mjs';
+import { History } from '../dsh-plugin/history.mjs';
+import { accountLabel, resetLabel, needsQuotaRead } from '../dsh-plugin/balance.mjs';
+import { checkBinary, mediaSuffix, splitMedia, stageCodexFiles } from '../src/core/media';
+import { codexItem } from '../src/core/codex';
+import { KimiClient, type Runtime } from '../src/core/kimi';
+import { userMessage } from '../src/mobile/presentation';
+
+const bytes = Buffer.from([255, 0, 4, 252, 0, 7]);
+const file = {
+  id: 'a',
+  name: '测试.mobileprovision',
+  data: bytes.toString('base64'),
+  size: bytes.length,
+  mime: 'application/octet-stream',
+};
+const device = { provider: 'codex', name: 'Remote', remoteId: 'example' };
+function fixture() {
+  const receipts: any = {};
+  const saved = new Map();
+  const unit = {
+    loadAll: async () => ({ tables: { receipts } }),
+    putRecord: async (_: string, k: string, v: any) => {
+      receipts[k] = structuredClone(v);
+    },
+    async close() {},
+  };
+  const save = ({ data, ...meta }: any) => {
+    const attachmentId = randomUUID();
+    saved.set(attachmentId, data);
+    return { attachmentId, ...meta, bytes: data.length };
+  };
+  const attachments = {
+    async saveFile(input: any) {
+      return save(input);
+    },
+    async saveImages(input: any[]) {
+      return input.map(save);
+    },
+    async *readFileStream(ref: any) {
+      yield saved.get(ref.attachmentId);
+    },
+    async readImage(ref: any) {
+      return { data: saved.get(ref.attachmentId) };
+    },
+  };
+  return {
+    ctx: { attachments, storage: { backend: { get: () => ({ kv: { open: async () => unit } }) } } },
+    saved,
+    receipts,
+  };
+}
+
+test('explicit desktop mentions are read at submission only, with confirmation, limits and no final symlink', async (t) => {
+  const dir = await mkdtemp(tmpdir() + '/ac-upload-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = dir + '/sample space.mobileprovision';
+  await writeFile(path, bytes);
+  const text = '@"' + path + '" 请打包';
+  assert.equal(localMentions(text, dir).length, 0);
+  assert.equal(localMentions('普通路径 /tmp/plain @src/main.ts https://example.org', '/work').length, 0);
+  assert.equal(
+    localMentions('@/Volumes/EXT/User/test.mobileprovision app', '/work')[0].path,
+    '/Volumes/EXT/User/test.mobileprovision',
+  );
+  const { ctx, saved } = fixture(),
+    uploads = new Uploads(ctx.attachments);
+  const resolved: any = { attachments: [], blocks: [] };
+  assert.equal(await uploads.includeLocal(text, device, '/work', resolved, async () => false), text);
+  assert.equal(
+    await uploads.includeLocal(text, { ...device, remoteId: 'localhost' }, '/work', resolved, async () =>
+      assert.fail(),
+    ),
+    text,
+  );
+  assert.equal(saved.size, 0);
+  assert.equal(await uploads.includeLocal(text, device, '/work', resolved, async () => true), '请打包');
+  assert.equal(resolved.attachments[0].data, file.data);
+  assert.equal(resolved.blocks[0].type, 'file');
+  await symlink(path, dir + '/link');
+  await assert.rejects(
+    uploads.includeLocal('@' + dir + '/link', device, '/work', resolved, async () => true),
+    /发送端无法读取/,
+  );
+});
+
+test('Codex stages exact bytes in a private directory, rejects bad inputs, cleans up short writes', async () => {
+  const calls: string[] = [];
+  const dir = '/tmp/agent-connect-test-01234567';
+  let short = false;
+  const stream: any = {
+    rpc: async (method: string, p: any) => {
+      calls.push(method);
+      if (method === 'command/exec') {
+        assert.equal(p.command[0], '/usr/bin/mktemp');
+        return { exitCode: 0, stdout: dir + '\n' };
+      }
+      if (method === 'fs/writeFile') assert.deepEqual(Buffer.from(p.dataBase64, 'base64'), bytes);
+      if (method === 'fs/getMetadata') return { isFile: true, sizeBytes: short ? 0 : bytes.length };
+      if (method === 'fs/remove') assert.equal(p.path, dir);
+    },
+  };
+  for (const invalid of [{ name: '../bad' }, { size: 2 }, { data: '???' }])
+    assert.throws(() => checkBinary({ ...file, ...invalid }));
+  const options = { attachments: [file] };
+  const paths = await stageCodexFiles(stream, options, () => 'test');
+  assert.deepEqual(paths, [dir + '/' + file.name]);
+  const prompt = '请检查' + mediaSuffix(options, paths);
+  assert.deepEqual(userMessage(prompt), { names: [file.name], text: '请检查' });
+  assert.equal(prompt.includes(file.data), false);
+  short = true;
+  await assert.rejects(
+    stageCodexFiles(stream, options, () => 'test'),
+    /不完整/,
+  );
+  assert.equal(calls.at(-1), 'fs/remove');
+});
+
+test('DSH restores scoped file and image receipts across restart and does not trust provider references', async () => {
+  const { ctx, receipts } = fixture(),
+    uploads = new Uploads(ctx.attachments);
+  const receipt = await uploads.stage(
+    's',
+    { ...device, files: true, online: true },
+    new Request('http://dsh/upload?name=' + encodeURIComponent(file.name), { method: 'POST', body: bytes }),
+  );
+  const { attachments, blocks } = await uploads.parts(
+    's',
+    [
+      { type: 'file', receiptId: receipt.receiptId },
+      { type: 'image', name: 'image.png', data: 'YQ==', mediaType: 'image/png' },
+    ],
+    'request',
+  );
+  assert.equal(attachments[0].data, file.data);
+  const before = new MediaHistory(ctx, new Map());
+  const mediaId = await before.remember('s', blocks);
+  before.close();
+  assert.equal(JSON.stringify(receipts).includes(file.data), false);
+  const shown = new Map(),
+    after = new MediaHistory(ctx, shown);
+  const original = {
+    type: 'user_message',
+    item_id: 'u',
+    text: 'Hello' + mediaSuffix({ mediaId, attachments }),
+    mediaBlocks: blocks,
+  };
+  const item: any = { ...original };
+  const turn = { turn_id: 't', ordinal: 1, items: [item] };
+  await after.restore('s', mediaItems([turn]));
+  assert.equal(shown.get('s').size, 1);
+  const h = new History({ id: 's', provider: 'codex' });
+  h.update({ received: true, patch: { reset: { turns: [turn], interactions: [] } } });
+  const message = h.records.find((r: any) => r.type === 'user/message').data;
+  assert.deepEqual(
+    message.content.map((b: any) => b.type),
+    ['text', 'file', 'image'],
+  );
+  assert.equal(message.content[0].text, 'Hello');
+  const fake: any = { ...original };
+  await after.restore('another', [fake]);
+  assert.deepEqual(fake[mediaBlocks], []);
+  assert.equal(shown.has('another'), false);
+  after.close();
+});
+
+test('legacy embedded Codex images and text survive without opening remote paths or URLs', async () => {
+  const { ctx, saved } = fixture();
+  const item = codexItem({
+    type: 'userMessage',
+    id: 'old',
+    content: [
+      { type: 'text', text: 'hello\n\n<attachment name="文.txt">\nworld\n</attachment>' },
+      { type: 'image', url: 'data:image/png;base64,YQ==' },
+      { type: 'image', url: 'https://example.invalid/x.png' },
+    ],
+  });
+  const media = new MediaHistory(ctx, new Map());
+  await media.restore('old', mediaItems([{ id: 'turn', items: [item] }]));
+  assert.equal(splitMedia(item.text).text, 'hello');
+  assert.deepEqual(
+    [...saved.values()].map((b) => b.toString()),
+    ['world', 'a'],
+  );
+});
+
+test('Kimi uploads a binary file before sending a typed prompt and rejects an incomplete upload', async () => {
+  const seen: string[] = [];
+  let short = false;
+  const client = new KimiClient({
+    load: async () => ({ accessToken: 'test', expiresAt: Date.now() + 3600000, deviceId: 'd' }),
+    uuid: randomUUID,
+    request: async (url: string, p: any) => {
+      seen.push(url);
+      if (url.endsWith('/files')) {
+        assert.equal(p.file.data, file.data);
+        assert.equal(p.body, undefined);
+        return {
+          status: 200,
+          text: JSON.stringify({
+            code: 0,
+            data: { id: 'f_a', size: short ? 0 : file.size, media_type: file.mime },
+          }),
+        };
+      }
+      const content = JSON.parse(p.body).content;
+      assert.equal(content[1].file_id, 'f_a');
+      assert.equal(content[1].type, 'file');
+      return { status: 204, text: '' };
+    },
+  } as unknown as Runtime);
+  await client.restore();
+  await client.send('mac', 's', 'file', 'id', { attachments: [file] });
+  assert.equal(seen.length, 2);
+  short = true;
+  await assert.rejects(client.send('mac', 's', 'file', 'id', { attachments: [file] }), /不完整/);
+  assert.equal(seen.length, 3);
+  await assert.rejects(client.readAttachment('mac', '../bad'));
+});
+
+test('account menu abbreviates long email addresses, day labels and the five minute cache', () => {
+  const now = new Date(2026, 11, 31, 23, 30);
+  assert.equal(accountLabel('example123456@privaterelay.appleid.com'), 'exa…56');
+  assert.equal(resetLabel(new Date(2027, 0, 1, 2, 3), now), '明天 02:03');
+  assert.equal(needsQuotaRead([{ updatedAt: now.toISOString() }], now.getTime() + 290000), false);
+  assert.equal(needsQuotaRead([{ updatedAt: now.toISOString() }], now.getTime() + 310000), true);
+});
