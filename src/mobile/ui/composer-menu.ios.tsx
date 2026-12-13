@@ -1,18 +1,18 @@
 import { Button, Host, HStack, Image, Menu, Section, Text } from '@expo/ui/swift-ui';
 import { accessibilityLabel, buttonStyle, controlSize, disabled as off, font, layoutPriority, lineLimit } from '@expo/ui/swift-ui/modifiers';
-import { effortName, type ComposerMenuProps } from './composer-menu-types';
+import { composerModel, effortName, type ComposerMenuProps } from './composer-menu-types';
 
 // Native SwiftUI menus for the per-message options the Agent advertises.
 export function ComposerMenu({ caps, options, change, current, disabled, attach, goal, context }: ComposerMenuProps) {
-  const models = caps?.models || [], model = models.find(m => m.id === (options.model || current.model));
-  const efforts = model?.efforts || [], effort = options.effort || current.effort || model?.defaultEffort;
+  const models = caps?.models || [];
+  const { title: modelTitle, efforts, effort, model } = composerModel(models, current, options);
   const permissions = caps?.permissions || [], permission = permissions.find(p => p.id === (options.permission || current.permission));
   const attachments = !!(caps?.images || caps?.files);
   const groups = [...new Set(models.map(m => m.group || ''))];
   const check = (on: boolean) => on ? 'checkmark' as const : undefined;
-  const settings = !!(models.length || permissions.length || context?.total);
-  const title = model?.name || (models.length ? '模型' : '选项');
-  const strength = efforts.length > 1 && effort ? effortName(effort) : '';
+  const settings = !!(modelTitle || models.length || permissions.length || context?.total);
+  const title = modelTitle || (models.length ? '默认模型' : '选项');
+  const strength = effort ? effortName(effort) : '';
   const more = !!(caps?.skills.length || caps?.modes.length || caps?.plan || caps?.goal || attachments);
   if (!more && !settings) return null;
   // Let the parent propose the actual space left beside Send. Asking SwiftUI
@@ -43,6 +43,7 @@ export function ComposerMenu({ caps, options, change, current, disabled, attach,
         {!!strength && <Text modifiers={[font({ size: 13 }), layoutPriority(1), lineLimit(1)]}>{'· ' + strength}</Text>}
         <Image systemName="chevron.down" size={10} />
       </HStack>} modifiers={[buttonStyle('plain'), accessibilityLabel(['模型与选项', title, strength].filter(Boolean).join('，'))]}>
+        {!models.length && !!modelTitle && <Section title="当前模型"><Text>{modelTitle}</Text></Section>}
         {groups.map(g => <Section key={g} title={g || '模型'}>
           {models.filter(m => (m.group || '') === g).map(m => <Button key={m.id} systemImage={check(m.id === model?.id)} label={m.name} onPress={() => change({ model: m.id === current.model ? undefined : m.id, effort: undefined })} />)}
         </Section>)}

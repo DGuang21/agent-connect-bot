@@ -13,6 +13,7 @@ import { agentName, deviceName, projectName, createTranscriptView, type Transcri
 import { ChatRow } from './chat-rows';
 import { FileOpener } from './markdown';
 import { Interaction } from './interaction';
+import { deviceActions } from './session-actions';
 import { ComposerMenu } from './ui/composer-menu';
 import { pickFiles, pickPhotos, uploadAttachments } from './attachments';
 import { ConnectionBanner } from './ui/status';
@@ -72,7 +73,7 @@ function Chat({ chat }: { chat: string }) {
     <KeyboardAvoidingView keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: color.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Transcript chat={chat} provider={provider} connected={connected} subtitle={subtitle} empty={empty} reuse={reuse} scroll={scroll} />
       {!!status && !syncing && !offline && <Text pointerEvents="none" style={{ position: 'absolute', alignSelf: 'center', top: 8, backgroundColor: color.surface, borderRadius: 10, overflow: 'hidden', paddingVertical: 4, paddingHorizontal: 10, fontSize: 12, color: color.secondary }}>{status}</Text>}
-      <Composer chat={chat} provider={provider} connected={connected} online={online} offline={offline} syncing={syncing} input={input} scroll={scroll} />
+      <Composer chat={chat} deviceId={device?.id} provider={provider} connected={connected} online={online} offline={offline} syncing={syncing} input={input} scroll={scroll} />
     </KeyboardAvoidingView>
     </SafeAreaView>
     <View style={{ position: 'absolute', left: 0, right: 0, top: 0 }} pointerEvents="box-none"><ConnectionBanner /></View>
@@ -83,8 +84,8 @@ type ChatPart = { chat: string; provider: string; connected: boolean; scroll: Re
 
 // Draft changes never invalidate the transcript. A text delta does not update
 // the native title, glass composer, or SwiftUI model and permissions menus.
-const Composer = memo(function Composer({ chat, provider, connected, online, offline, syncing, input, scroll }: ChatPart & {
-  online: boolean; offline: boolean; syncing: boolean; input: RefObject<TextInputInstance | null>;
+const Composer = memo(function Composer({ chat, deviceId, provider, connected, online, offline, syncing, input, scroll }: ChatPart & {
+  deviceId?: string; online: boolean; offline: boolean; syncing: boolean; input: RefObject<TextInputInstance | null>;
 }) {
   const { request, drafts, pending } = useRelay();
   const caps = useRelayState(s => s.key === chat ? s.capabilities : null, sameOptions);
@@ -93,7 +94,20 @@ const Composer = memo(function Composer({ chat, provider, connected, online, off
   const effort = useRelayState(s => s.key === chat ? s.conversation.effort : undefined);
   const permission = useRelayState(s => s.key === chat ? s.conversation.permission : undefined);
   const context = useRelayState(s => s.key === chat ? s.conversation.context : undefined, sameOptions);
-  const current = useMemo(() => ({ model, effort, permission }), [model, effort, permission]);
+  const [defaults, setDefaults] = useState<{ id: string; model?: string; effort?: string }>();
+  const needsDefault = !model && !caps?.models.some(m => m.isDefault);
+  useEffect(() => {
+    if (!connected || !deviceId || !needsDefault) return;
+    let live = true;
+    void deviceActions(request, deviceId).then(value => {
+      if (live) setDefaults({ id: deviceId, ...value.defaults });
+    }, () => {});
+    return () => { live = false; };
+  }, [connected, deviceId, needsDefault, request]);
+  const current = useMemo(() => {
+    const fallback = needsDefault && defaults?.id === deviceId ? defaults : undefined;
+    return { model: model || fallback?.model, effort: effort || fallback?.effort, permission };
+  }, [model, effort, permission, needsDefault, defaults, deviceId]);
   const [draft, setDraft] = useDraft(drafts, chat), [options, setOptions] = useState<SendOptions>({}), [attachments, setAttachments] = useState<Attachment[]>([]);
   const [sending, setSending] = useState(false);
   const change = useCallback((patch: Partial<SendOptions>) => { tap(); setOptions(prev => ({ ...prev, ...patch })); }, []);
@@ -119,7 +133,7 @@ const Composer = memo(function Composer({ chat, provider, connected, online, off
         const ids = attachments.length ? await uploadAttachments(request, chat, attachments) : undefined;
         const clean = Object.fromEntries(Object.entries(options).filter(([, v]) => v != null && v !== false));
         await request('send', { key: chat, text, messageId: current.id, options: Object.keys(clean).length ? clean : undefined, attachmentIds: ids });
-        setAttachments([]); setOptions(prev => ({ model: prev.model, effort: prev.effort, permission: prev.permission }));
+        setAttachments([]); setOptions(prev => ({ permission: prev.permission }));
       }
       pending.delete(chat); if (drafts.get(chat) === text) setDraft(''); success(); scroll.current?.latest();
     } catch (e) { warning(); Alert.alert('消息未发送', errorMessage(e)); }

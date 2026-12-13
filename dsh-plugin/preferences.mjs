@@ -5,7 +5,7 @@ import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mj
 // Qoder is reached through its web service only; the local Qoder CLI is not offered.
 const LOCAL_ONLY = new Set(['qoder']);
 export function registerPreferences(ctx, source) {
-  for (const route of ['tools', 'projects', 'targets', 'dispatch', 'groups', 'connections', 'quota', 'usage'])
+  for (const route of ['tools', 'projects', 'targets', 'dispatch', 'sidebarView', 'connections', 'quota', 'usage'])
     ctx.effect(() =>
       ctx.connection.fetch.register({
         path: '/api/agent-connect/' + route,
@@ -32,16 +32,13 @@ export function registerPreferences(ctx, source) {
                 route === 'targets'
                   ? { ...draftTargets(source, input.previous), preset: workspaceTarget(source, input.workspace) }
                   : await dispatchDraft(ctx, source, input);
-            } else if (route === 'groups') {
+            } else if (route === 'sidebarView') {
               await source.preferences.ready;
-              if (
-                (input.action === 'assign' || input.sessionId) &&
-                !source.rows.has(input.sessionId) &&
-                !source.localIds.has(input.sessionId)
-              )
-                throw Error('找不到该会话');
-              value = input.action ? await source.preferences.edit(input) : source.preferences.state;
-              if (input.action) source.invalidateGroups();
+              if (input.mode !== undefined) {
+                await source.preferences.select(input.mode);
+                source.invalidateGroups();
+              }
+              value = source.preferences.state;
             } else {
               await source.start();
               if (route === 'connections') {

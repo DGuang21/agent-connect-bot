@@ -31,6 +31,8 @@ export default function NewConversation() {
   const [optionsFor, setOptionsFor] = useState('');
   if (device && optionsFor !== device.id) { setOptionsFor(device.id); setOptions(null); setModel(''); setDispatch(false); }
   useEffect(() => { if (!device || !online) return; let live = true; void deviceActions(request, device.id).then(v => { if (live) setOptions(v); }, () => {}); return () => { live = false; }; }, [device?.id, online]); // eslint-disable-line react-hooks/exhaustive-deps
+  const defaultModel = options?.defaults?.model;
+  const defaultName = options?.models.find(m => defaultModel ? m.id === defaultModel : m.isDefault)?.name || defaultModel;
   const create = async () => {
     if (!device || !path.startsWith('/') || busy) return;
     setBusy(true);
@@ -54,7 +56,7 @@ export default function NewConversation() {
         {ready.map(d => <Text key={d.id} modifiers={[tag(d.id)]}>{`${agentName(d.provider)} · ${deviceName(d.name)}`}</Text>)}
       </Picker>
       {!!options?.models.length && <Picker label="模型" selection={model} onSelectionChange={v => setModel(String(v))} modifiers={[pickerStyle('menu')]}>
-        {[<Text key="" modifiers={[tag('')]}>默认</Text>, ...options.models.map(m => <Text key={m.id} modifiers={[tag(m.id)]}>{m.name}</Text>)]}
+        {[<Text key="" modifiers={[tag('')]}>{defaultName ? defaultName + '（默认）' : '默认'}</Text>, ...options.models.map(m => <Text key={m.id} modifiers={[tag(m.id)]}>{m.name}</Text>)]}
       </Picker>}
       {options?.dispatch && <Toggle label="作为主 Agent 调度其他设备" isOn={dispatch} onIsOnChange={setDispatch} />}
     </Group>

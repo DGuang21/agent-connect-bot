@@ -1,5 +1,5 @@
 import { catalogModels } from './draft-models.mjs';
-import { originOf } from './groups.mjs';
+import { originOf } from './origin.mjs';
 import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
 

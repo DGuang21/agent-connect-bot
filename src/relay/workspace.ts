@@ -27,6 +27,10 @@ export function shareConversations<T extends ChatAgent>(client: T): T {
     } else {
       entry.listeners.add(listener); onStatus(entry.status);
       const c = entry.conversation;
+      // A second reader joins an existing provider stream. Replay settings
+      // before the first turns frame so the phone paints the right model.
+      if (c.model || c.effort || c.permission)
+        onFrame({ type: 'model', session_id: session, agent_id: 'main', model: c.model, effort: c.effort, permission: c.permission });
       if (c.agentId) onFrame({ type: 'turns', session_id: session, agent_id: c.agentId, turns: c.turns, has_more: c.hasMore });
       // task.list replaces a single owner's tasks. Flattening all owners into
       // "main" loses child tasks and can conflate two unrelated task IDs.
@@ -60,7 +64,7 @@ type Upload = { key: string; value: Attachment; field: 'text' | 'data'; content:
 // `delta` readers (current phones) receive patches; older phone builds get full chat payloads.
 type Reader = { ready: boolean; preview?: Conversation; selection?: number; codex: boolean; capabilities: AgentCapabilities; uploads: Map<string, Upload>; key: string; status: string; conversation: Conversation; stop?: () => void; timer?: ReturnType<typeof setTimeout>; last: number; generation: number; busy: Set<string>; delta: boolean; chat: ChatSync; list: SnapshotSync; sent: string };
 type ReplyCache = {
-  read(key: string): Promise<Turn[] | undefined>;
+  read(key: string): Promise<Pick<Conversation, 'turns' | 'model' | 'effort'> | undefined>;
   save(key: string, value: { conversation: Conversation; capabilities: AgentCapabilities }): void;
 };
 export class RelayWorkspace {
@@ -79,13 +83,13 @@ export class RelayWorkspace {
       else if (r.key) {
         const d = this.hub.device(this.hub.session(r.key).deviceId);
         if (!r.stop && d.status === 'online' && d.access === 'ready') this.select(peer, r.key, r.selection);
-        else if (r.stop && d.offlineCache) {
+        else if (r.stop && (d.offlineCache || (d.provider === 'codex' && d.status !== 'online'))) {
           // Only discovery failed. Keep the visible transcript read-only until
           // the device is back. Account removal still clears it.
           r.generation++; r.stop(); r.stop = undefined;
           clearTimeout(r.timer); r.timer = undefined; r.uploads.clear();
           r.status = '设备离线，等待恢复连接'; r.ready = false;
-          r.preview = { ...r.conversation, interactions: [] }; r.chat.reset(); this.publish(peer, r);
+          r.preview = { ...(r.preview ?? r.conversation), interactions: [] }; r.chat.reset(); this.publish(peer, r);
         }
       }
     }
@@ -144,14 +148,24 @@ export class RelayWorkspace {
         update();
       }
     };
-    void this.cache?.read(key).catch(() => undefined).then(turns => {
+    // Only fill missing settings for this selection. Never restore approval
+    // requests or treat a cached model as a new instruction to the Agent.
+    const fillSettings = (settings?: Pick<Conversation, 'model' | 'effort'>) => {
+      if (!settings?.model || r.conversation.model) return;
+      r.conversation = { ...r.conversation, model: settings.model, effort: r.conversation.effort || settings.effort };
+      if (r.ready) update();
+    };
+    fillSettings(previous);
+    void this.cache?.read(key).catch(() => undefined).then(cached => {
       if (!current()) return;
+      const turns = cached?.turns;
+      fillSettings(cached);
       prior = turns; readDone = true;
       if (r.ready) {
         restore();
         this.cache?.save(key, r);
       } else if (!r.preview && turns?.length) {
-        r.preview = previewTurns(turns);
+        r.preview = previewTurns(turns, r.conversation);
         if (r.preview) this.publish(peer, r);
       }
     });
@@ -170,7 +184,8 @@ export class RelayWorkspace {
         r.ready = true; r.preview = undefined; restore();
         if (first && readDone) this.cache?.save(key, r);
       }
-      if (frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) this.cache?.save(key, r);
+      if ((frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) ||
+          (r.ready && frame.type === 'model')) this.cache?.save(key, r);
       if (frame.type === 'turn.started' || frame.type === 'turn.ended' || frame.type === 'interaction') this.hub.activity(key, r.conversation.turns.some(t => t.status === 'running'), r.conversation.interactions.length > 0);
       if (r.ready || frame.type === 'turns.failed') update();
     }, status => {
@@ -268,7 +283,14 @@ export class RelayWorkspace {
         if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
         for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || s.provider === 'kimi'))))) throw new Error('当前 Agent 不支持这个附件类型');
         const submittedAt = Date.now();
+        const before = r.conversation;
         await client.send(d.remoteId, s.remoteId, text, messageId, options);
+        if (r.generation === generation && (options.model || options.effort) &&
+            before.model === r.conversation.model && before.effort === r.conversation.effort) {
+          r.conversation = reduceFrame(r.conversation, { type: 'model', agent_id: 'main', session_id: s.remoteId, model: options.model, effort: options.effort });
+          this.cache?.save(key, r);
+          this.publish(peer, r);
+        }
         this.hub.userSent(key, submittedAt);
         for (const id of p.attachmentIds || []) r.uploads.delete(id);
       }

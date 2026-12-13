@@ -5,6 +5,7 @@ import { Section, Text, TextField, useNativeState } from '@expo/ui/swift-ui';
 import { onSubmit, submitLabel } from '@expo/ui/swift-ui/modifiers';
 import { activity } from '../core/activity';
 import type { DeviceOptions } from '../core/agent';
+import { composerModel, effortName } from './ui/composer-menu-types';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '../relay/protocol';
 import { agentName, deviceName, projectName, relativeTime } from './presentation';
@@ -28,11 +29,16 @@ export default function ConversationInfo() {
   const { children, jobs } = useMemo(() => conversation ? activity(conversation) : { children: [], jobs: [] }, [conversation]);
   const tasks = useMemo(() => allTasks.filter(t => t.source === key), [allTasks, key]);
   const [options, setOptions] = useState<DeviceOptions | null>(null), [mcp, setMCP] = useState<MCP | null>(null);
+  const active = composerModel(caps?.models.length ? caps.models : options?.models || [],
+    conversation?.model ? conversation : { model: options?.defaults?.model, effort: conversation?.effort || options?.defaults?.effort });
   const title = useNativeState(session?.title || ''), [draftTitle, setDraftTitle] = useState(session?.title || '');
   useEffect(() => { if (!session || !online) return; let live = true; void deviceActions(request, session.deviceId).then(v => { if (live) setOptions(v); }, () => {});
     if (features.includes('mcpStatus')) void request('mcpStatus', { key }).then(v => { if (live) setMCP(v); }, () => {}); return () => { live = false; }; }, [session?.deviceId, online]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!session) return <Empty icon="chat" title="对话已不存在" detail="它可能已在 Mac 上被删除或归档。" />;
-  const act = (action: 'read' | 'archive' | 'delete' | 'fork' | 'rename') => runSessionAction(request, session, action, (t, e) => Alert.alert(t, errorMessage(e)), a => { if (a === 'archive' || a === 'delete') router.dismissAll(); else if (a === 'fork') router.back(); });
+  const act = (action: 'read' | 'archive' | 'delete' | 'fork' | 'rename') => runSessionAction(request, session, action, (t, e) => Alert.alert(t, errorMessage(e)), (a, result) => {
+    if (a === 'archive' || a === 'delete') router.dismissAll();
+    else if (a === 'fork') router.replace({ pathname: '/chat/[key]', params: { key: result.id } });
+  });
   const saveTitle = () => { const v = draftTitle.trim(); if (!v || v === session.title) return; void request('sessionAction', { key, action: 'rename', value: v }).then(success, e => Alert.alert('无法重命名', errorMessage(e))); };
   const actions = options?.actions || [], usage = conversation?.context;
   return <>
@@ -46,8 +52,8 @@ export default function ConversationInfo() {
         <Value label="Agent">{agentName(session.provider)}</Value>
         <Value label="设备">{deviceName(device?.name || '') || '—'}</Value>
         <Value label="项目">{projectName(session.cwd)}</Value>
-        {!!conversation?.model && <Value label="模型">{conversation.model}</Value>}
-        {!!conversation?.effort && <Value label="思考强度">{conversation.effort}</Value>}
+        {!!active.title && <Value label="模型">{active.title}</Value>}
+        {!!active.effort && <Value label="思考强度">{effortName(active.effort)}</Value>}
         {!!conversation?.permission && <Value label="权限">{caps?.permissions?.find(p => p.id === conversation.permission)?.name || conversation.permission}</Value>}
         {usage && usage.total > 0 && <Value label="上下文">{`${Math.round(usage.used / 1000)}k / ${Math.round(usage.total / 1000)}k${usage.estimated ? '（估算）' : ''}`}</Value>}
         <Value label="最近活动">{relativeTime(session.updatedAt) || '—'}</Value>

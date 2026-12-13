@@ -227,3 +227,28 @@ test('recent chat tails are bounded, read-only and never include stale controls 
   history.clear();
   assert.equal(history.take('8'), undefined);
 });
+
+test('mobile model label follows the session, falls back to host defaults and scopes reasoning to the model', async () => {
+  const { composerModel } = await import('../src/mobile/ui/composer-menu-types');
+  const { codexModels } = await import('../src/core/codex');
+  const { RecentChats } = await import('../src/relay/preview');
+  const { reduceFrame } = await import('../src/core/kimi');
+  const models = codexModels([
+    { model: 'a', displayName: 'Model A', supportedReasoningEfforts: ['low','high'], defaultReasoningEffort: 'low' },
+    { model: 'b', displayName: 'Model B', isDefault: true, supportedReasoningEfforts: ['medium','high'], defaultReasoningEffort: 'medium' },
+  ]);
+  assert.equal(composerModel(models, {}).title, 'Model B');
+  assert.equal(composerModel(models, { model: 'a' }).title, 'Model A');
+  assert.equal(composerModel([], { model: 'external' }).title, 'external');
+  assert.equal(composerModel(models, { model: 'Model A' }).model?.id, 'a');
+  assert.equal(composerModel(models, { model: 'a', effort: 'high' }, { model: 'b' }).effort, 'medium');
+  const cache = new RecentChats();
+  const c = { ...chat('hello'), model: 'a', effort: 'high' };
+  cache.remember('first', c);
+  assert.equal(cache.take('other'), undefined);
+  assert.equal(cache.take('first')?.model, 'a');
+  assert.equal(reduceFrame(c, { type: 'model', agent_id: 'subagent', model: 'b' }).model, 'a');
+  const updated = reduceFrame(c, { type: 'model', agent_id: 'main', model: 'b' });
+  assert.equal(updated.model, 'b');
+  assert.equal(composerModel(models, updated).effort, 'medium');
+});

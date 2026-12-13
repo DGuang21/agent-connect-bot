@@ -10,7 +10,7 @@ import type { Runtime, Device, Session, Frame, Item, Turn } from './kimi';
 import type { AppStream } from './stdio';
 import { CodexHistoryReader, CodexSubscriptions } from './codex-subscriptions';
 import { dispatchInstructions, textAttachments, type AgentCapabilities, type SendOptions, type CreateOptions, type DeviceOptions, type SessionAction, type MCPServer, type ReviewTarget, type ModelOption } from './agent';
-export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
+export type CodexCredentials = { source?: 'desktop'; accessToken: string; refreshToken: string; expiresAt: number; key?: KeyIdentity; clientId?: string; accountUserId?: string; enrollment?: Enrollment; pairedEnvironmentIds?: string[]; offlineEnvironmentIds?: string[]; pendingEnrollment?: { key: KeyIdentity; start: any; stepUpToken: string } };
 export type CodexIO = CodexSocketIO & {
   readDesktopLogin?(): Promise<CodexCredentials>; request: Runtime['request']; load(): Promise<CodexCredentials | null>; save(value: CodexCredentials | null): Promise<void>;
   createKey(): Promise<KeyIdentity>; getKey(id: string): Promise<KeyIdentity>; deleteKey(id: string): Promise<void>;
@@ -84,7 +84,7 @@ export function codexItem(item: any): Item {
 export function codexModels(rows: any[]): ModelOption[] {
   return (Array.isArray(rows) ? rows : []).filter(m => m && !m.hidden && (m.model || m.id)).map(m => {
     const efforts: string[] = (Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : []).map((e: any) => typeof e === 'string' ? e : e?.reasoningEffort).filter((e: unknown): e is string => typeof e === 'string' && !!e);
-    return { id: m.model || m.id, name: m.displayName || m.model || m.id, ...(efforts.length ? { efforts, ...(efforts.includes(m.defaultReasoningEffort) ? { defaultEffort: m.defaultReasoningEffort } : {}) } : {}), thinking: efforts.length ? 'always' as const : 'none' as const };
+    return { id: m.model || m.id, ...(m.isDefault === true && { isDefault: true }), name: m.displayName || m.model || m.id, ...(efforts.length ? { efforts, ...(efforts.includes(m.defaultReasoningEffort) ? { defaultEffort: m.defaultReasoningEffort } : {}) } : {}), thinking: efforts.length ? 'always' as const : 'none' as const };
   });
 }
 const unixTime = (value: unknown) => typeof value === 'number' && value > 0 ? new Date(value * 1000).toISOString() : undefined;
@@ -246,8 +246,8 @@ export class CodexClient {
     const previous = this.credentials ?? await this.io.load().catch(() => null);
     const same = !!previous && sameCodexAccount(previous.accessToken, next.accessToken);
     if (!same) await this.logout(); else { this.generation++; this.suspend(); }
-    const { key, clientId, accountUserId, enrollment, pairedEnvironmentIds } = same ? previous! : {} as Partial<CodexCredentials>;
-    this.credentials = { ...next, ...(same ? { key, clientId, accountUserId, enrollment, pairedEnvironmentIds } : {}) };
+    const { key, clientId, accountUserId, enrollment, pairedEnvironmentIds, offlineEnvironmentIds } = same ? previous! : {} as Partial<CodexCredentials>;
+    this.credentials = { ...next, ...(same ? { key, clientId, accountUserId, enrollment, pairedEnvironmentIds, offlineEnvironmentIds } : {}) };
     if (same) { this.deviceAccess.clear(); for (const id of pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired'); }
     await this.io.save(this.credentials);
   }
@@ -315,6 +315,12 @@ export class CodexClient {
     if (result.status < 200 || result.status >= 300) throw Object.assign(new Error(result.data.detail || result.data.error?.message || `Codex 请求失败（${result.status}）`), { status:result.status });
     return result.data;
   }
+  // Missing environments may still have a transcript on disk. Keep these IDs
+  // separate from deviceAccess, which is used to authorize live connections.
+  canReadOffline(env: string) {
+    const login = this.credentials;
+    return !!login?.clientId && !!(login.pairedEnvironmentIds?.includes(env) || login.offlineEnvironmentIds?.includes(env));
+  }
   async devices(): Promise<{ devices: Device[] }> {
     if (this.local) return { devices: [{ device_id: 'localhost', alias: '本机 · Codex', status: await this.local.available() ? 'online' : 'offline', pairing: 'paired' }] };
     const generation = this.generation;
@@ -348,7 +354,7 @@ export class CodexClient {
     for (const device of devices) {
       const previous = this.deviceAccess.get(device.device_id);
       this.deviceAccess.set(device.device_id, device.pairing);
-      if (device.pairing === 'paired' && previous === 'unknown') this.gates.reset(device.device_id);
+      if (device.pairing === 'paired' && (previous !== 'paired' || this.gates.check(device.device_id).fatal)) this.gates.reset(device.device_id);
       if (device.pairing !== 'paired' && !device.checkFailed) this.closeDevice(device.device_id);
     }
     const found = new Set(devices.map(d => d.device_id));
@@ -356,8 +362,14 @@ export class CodexClient {
     if (this.credentials && clientId) {
       const known = new Set(this.credentials.pairedEnvironmentIds);
       const pairedEnvironmentIds = devices.filter(d => d.pairing === 'paired' || (d.checkFailed && known.has(d.device_id))).map(d => d.device_id).sort();
-      if (JSON.stringify(pairedEnvironmentIds) !== JSON.stringify(this.credentials.pairedEnvironmentIds)) {
-        this.credentials = { ...this.credentials, pairedEnvironmentIds }; await this.io.save(this.credentials);
+      const offline = new Set(this.credentials.offlineEnvironmentIds);
+      for (const id of known) if (!found.has(id)) offline.add(id);
+      for (const d of devices) if (!d.checkFailed) offline.delete(d.device_id);
+      const offlineEnvironmentIds = [...offline].sort();
+      if (JSON.stringify(pairedEnvironmentIds) !== JSON.stringify(this.credentials.pairedEnvironmentIds) ||
+          JSON.stringify(offlineEnvironmentIds) !== JSON.stringify(this.credentials.offlineEnvironmentIds ?? [])) {
+        this.credentials = { ...this.credentials, pairedEnvironmentIds, ...(offlineEnvironmentIds.length || this.credentials.offlineEnvironmentIds ? { offlineEnvironmentIds } : {}) };
+        await this.io.save(this.credentials);
       }
     }
     return { devices };
@@ -554,7 +566,10 @@ export class CodexClient {
       ...(action === 'fork' ? { ...(value && { lastTurnId: value }), excludeTurns: true, deferGoalContinuation: true, ...this.threadConfig() } : {}),
     });
     if (action === 'fork') {
+      if (!result?.thread?.id || result.thread.id === session) throw Error('Codex 没有返回独立的分叉会话');
       this.subscriptionsFor(device)?.created(stream, result.thread.id, false);
+      const model = result.model || result.thread.model;
+      if (model) this.threadModels.set(this.threadKey(device, result.thread.id), model);
       return codexSession(result.thread);
     }
   }
@@ -952,7 +967,14 @@ export class CodexClient {
             !fresh && this.subscriptions ? stream.rpc('thread/read', { threadId: session, includeTurns: false }).then(r => r.thread).catch(() => undefined) : undefined,
           ]);
           if (stopped || stream.isClosed) { unsubscribe(); unclose?.(); return; }
-          if (metadata?.model) reportSettings({ model: metadata.model, effort: metadata.reasoningEffort });
+          const settings = metadata?.threadSettings ?? metadata;
+          const latest = page.data.find((turn: any) => typeof turn.model === 'string' && turn.model);
+          const model = settings?.model || latest?.model || this.threadModels.get(key);
+          if (typeof model === 'string' && model) {
+            this.threadModels.set(key, model);
+            reportSettings({ model, effort: settings?.effort || settings?.reasoningEffort ||
+              (latest?.model === model ? latest.reasoningEffort : undefined) });
+          }
           const turns: Turn[] = page.data.slice().reverse().map(codexTurn); ordinal = turns.length;
           ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
           this.historyPages.delete(key);

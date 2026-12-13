@@ -3,7 +3,7 @@ import { CodexClient, type CodexCredentials, type CodexIO } from './codex';
 import { codexAccountKey } from './codex-auth';
 import type { Device } from './kimi';
 
-type Account = { discovery?: Device[]; id: string; client: CodexClient; error?: string };
+type Account = { discovery?: Device[]; id: string; client: CodexClient; error?: string; denied?: boolean };
 type Storage = {
   load(key: string): Promise<any>;
   save(key: string, value: unknown): Promise<void>;
@@ -88,6 +88,7 @@ export class CodexAccounts {
       if (existing) {
         existing.discovery = undefined;
         await existing.client.replaceLogin(next);
+        existing.denied = false;
         existing.error = undefined;
         return;
       }
@@ -130,6 +131,12 @@ export class CodexAccounts {
     if (!uuid.test(id) || split < 0 || split === device.length - 1) throw Error('无效的设备编号');
     return { client: this.account(id).client, env: device.slice(split + 1) };
   }
+  canReadOffline(device: string) {
+    try {
+      const { client, env } = this.resolve(device);
+      return client.canReadOffline(env) && ![...this.accounts.values()].some(a => a.client === client && a.denied);
+    } catch { return false; } // The account may have been removed since the cache was saved.
+  }
   async devices() {
     const entries = [...this.accounts.values()];
     const unavailable: Device[] = [];
@@ -137,6 +144,7 @@ export class CodexAccounts {
       try {
         const { devices } = await account.client.devices();
         account.error = undefined;
+        account.denied = false;
         const names = new Map<string, number>();
         const list = devices.map(device => {
           const count = (names.get(device.alias) ?? 0) + 1;
@@ -150,11 +158,12 @@ export class CodexAccounts {
       } catch (error) {
         // Name the missing hosts for the offline list only. Never promote
         // cached hosts into this refresh's authenticated device list.
-        if (classifyFailure(error).kind !== 'fatal' && account.discovery) {
+        if (classifyFailure(error).kind !== 'fatal') {
           account.error = '设备列表刷新失败，正在重试';
-          unavailable.push(...account.discovery);
+          unavailable.push(...account.discovery || []);
           return [];
         }
+        account.denied = true;
         account.discovery = undefined;
         account.error = '无法获取设备，请刷新或重新授权';
         return [];

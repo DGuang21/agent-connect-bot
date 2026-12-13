@@ -1,6 +1,7 @@
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
-import { originOf, GroupPreferences } from './groups.mjs';
+import { originOf } from './origin.mjs';
+import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
 import { registerPreferences } from './preferences.mjs';
 import { bindDesktop, selectModel } from './desktop.mjs';
@@ -8,7 +9,7 @@ import { MediaHistory, mediaItems } from './media-history.mjs';
 import { Uploads } from './uploads.mjs';
 import { Worker } from './worker.mjs';
 import { History, sessionId } from './history.mjs';
-import { deviceProjects, followProjects, projectFeed } from './workspaces.mjs';
+import { deviceProjects, followProjects } from './workspaces.mjs';
 import { registerCommands } from './commands.mjs';
 
 export const inject = [
@@ -450,6 +451,30 @@ export class SessionSource {
     }
     if (changed) this.invalidateGroups();
   }
+  async fork(id, { atSeq, turn } = {}) {
+    const entry = this.rows.get(id);
+    if (!entry || !entry.summary.agentAvailable) throw Error('会话离线，连接后才能分叉');
+    const { row } = entry;
+    if (atSeq !== undefined) {
+      const history = this.threads.get(id)?.history;
+      turn = history?.keys[atSeq - history.base]?.turnId;
+      if (!turn || !history.closed.has(turn)) throw Error('请从已完成的轮次分叉');
+      if (!['codex', 'codex-local'].includes(row.provider)) {
+        if (history.keys.at(-1)?.turnId !== turn) throw Error('该 Agent 只支持分叉完整对话');
+        turn = undefined;
+      }
+    }
+    if (turn && !['codex', 'codex-local'].includes(row.provider)) throw Error('该 Agent 只支持分叉完整对话');
+    const child = await this.call('sessionAction', { key: row.id, action: 'fork', ...(turn && { value: turn }) });
+    if (!child?.id || child.id === row.id || child.deviceId !== row.deviceId)
+      throw Error('Agent 没有返回同一设备上的独立分叉会话');
+    const childId = sessionId(child.id);
+    // The worker coalesces snapshots. Publish the child before DSH immediately
+    // opens and renames it, without ever issuing a second fork request.
+    if (!this.rows.has(childId)) this.updateIndex(await this.call('index'));
+    if (!this.rows.has(childId)) throw Error('已创建分叉，设备列表尚未同步，请刷新会话列表');
+    return { sessionId: childId };
+  }
   release(id) {
     const thread = this.threads.get(id);
     if (!thread) return;
@@ -657,7 +682,7 @@ export function apply(ctx) {
   ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {
     forgeEndpoint(forgeCtx, new RemoteForge(forgeCtx, source));
   });
-  source.preferences = new GroupPreferences(ctx.storage);
+  source.preferences = new SidebarPreferences(ctx.storage);
   source.preferences.ready.catch((e) => ctx.logger.warn(e.message));
   ctx.effect(() => () => source.preferences.close());
   registerPreferences(ctx, source);
@@ -730,19 +755,7 @@ export function apply(ctx) {
       if (!workspace) throw Error('请先在 DSH 添加工作区');
       return original({ workspaceId: workspace.workspaceId, ...(request.agentPreset && { agentPreset: request.agentPreset }) }, ...args);
     },
-    fork: routed(async (r) => {
-      const row = source.rows.get(r.sessionId)?.row;
-      if (!row) return unsupported();
-      let value;
-      if (r.atSeq !== undefined) {
-        const history = source.threads.get(r.sessionId)?.history;
-        value = history?.keys[r.atSeq - history.base]?.turnId;
-        if (!value || !['codex', 'codex-local'].includes(row.provider) || !history.closed.has(value)) return unsupported();
-      }
-      const child = await source.call('sessionAction', { key: row.id, action: 'fork', ...(value && { value }) });
-      if (!child?.id) throw Error('Agent 未返回分叉会话');
-      return { sessionId: sessionId(child.id) };
-    }),
+    fork: routed((r) => source.fork(r.sessionId, { atSeq: r.atSeq })),
     rename: routed(async (r) => {
       const row = source.rows.get(r.sessionId)?.row;
       if (!row) return unsupported();
@@ -765,35 +778,11 @@ export function apply(ctx) {
     [request.workspaceId, request.beforeWorkspaceId, request.sessionId].some((id) => id?.startsWith(prefix))
       ? unsupported()
       : original(request, ...args);
-  const customGroup = (id) =>
-    id?.startsWith('agent-connect-view/agent-connect-group-')
-      ? id.slice('agent-connect-view/'.length)
-      : undefined;
   const workspaceRoutes = {
     follow: (original, signal) => followProjects(source, original, signal),
-    async rename(fn, r, ...args) {
-      const id = customGroup(r.workspaceId);
-      if (!id) return groupMutation(fn, r, ...args);
-      await source.preferences.edit({ action: 'rename', id, name: r.title });
-      source.invalidateGroups();
-      return {
-        workspace: projectFeed(source, source.nativeProjects).find((w) => w.workspaceId === r.workspaceId),
-      };
-    },
-    async delete(fn, r, ...args) {
-      const id = customGroup(r.workspaceId);
-      if (!id) return groupMutation(fn, r, ...args);
-      await source.preferences.edit({ action: 'delete', id });
-      source.invalidateGroups();
-      return { deleted: true };
-    },
-    async insertBefore(fn, r, ...args) {
-      const id = customGroup(r.workspaceId);
-      if (!id) return groupMutation(fn, r, ...args);
-      await source.preferences.edit({ action: 'move', id, before: customGroup(r.beforeWorkspaceId) });
-      source.invalidateGroups();
-      return { workspaceIds: projectFeed(source, source.nativeProjects).map((w) => w.workspaceId) };
-    },
+    rename: groupMutation,
+    delete: groupMutation,
+    insertBefore: groupMutation,
     insertSessionBefore: groupMutation,
     archiveSession: routed(async (r) => {
       const row = source.rows.get(r.sessionId)?.row;

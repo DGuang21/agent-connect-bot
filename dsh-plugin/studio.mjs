@@ -146,6 +146,11 @@ export async function runTool(source, input) {
   if (!sessionActions.has(action)) throw Error('不支持的操作');
   if (['delete', 'rollback', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
     throw Error('请先停止任务并确认操作');
+  if (action === 'fork') {
+    if (input.turn !== undefined && !valid(input.turn)) throw Error('无效的分叉位置');
+    const child = await source.fork(id, { turn: input.turn });
+    return { id: child.sessionId };
+  }
   const result = await call({ ...input, key: row.id });
   if (action === 'parent' || action === 'child')
     return (
@@ -162,7 +167,7 @@ export async function runTool(source, input) {
       controls: source.controls.get(id),
       targets: draftTargets(source).devices.filter((d) => d.online),
     };
-  if (['handoff', 'delete', 'archive', 'fork'].includes(action)) {
+  if (['handoff', 'delete', 'archive'].includes(action)) {
     source.updateIndex(await source.call('index'));
     return { id: visible(result?.key || result?.id) };
   }

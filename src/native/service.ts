@@ -148,13 +148,16 @@ const pool = new ConversationPool((entry, frame) => {
   if (entry.key === chatKey) pushChat();
   if (entry.key === sideKey) pushSide();
 }, 32);
+// Startup snapshots hide Codex until its account store is restored. They must
+// not replace the on-disk session index while a slow login is still loading.
+let summariesReady = false;
 const nativeSnapshots = new LatestValue<HubSnapshot>(snapshot => emit('snapshot', snapshot));
 const hub = new AgentHub(clients, snapshot => {
   nativeSnapshots.push(snapshot); quotaStore.reconcile(snapshot.devices);
   relayWorkspace.snapshot(snapshot);
   if (!snapshot.devices.some(d => d.provider === 'deepseek' && d.status === 'online')) emit('usageSources', { provider: 'deepseek', replace: true, sources: [] });
   // Running sessions change updatedAt on every activity; persist the summary at most every 10 s.
-  pendingSummary = snapshot;
+  if (summariesReady) pendingSummary = snapshot;
   if (!cacheTimer) cacheTimer = setTimeout(() => { cacheTimer = undefined; const value = pendingSummary; pendingSummary = undefined; if (value) { summarySavedAt = Date.now(); void native('cacheSave', { devices: value.devices, sessions: value.sessions.slice(0, 3000) }); } }, Date.now() - summarySavedAt > 10000 ? 1500 : 10000 - (Date.now() - summarySavedAt));
   const allowed = new Set(snapshot.sessions.map(s => s.id)); pool.reconcile(allowed);
   pool.retain(new Set(snapshot.sessions.filter(s => s.isRunning || s.needsAttention).map(s => s.id)));
@@ -174,7 +177,7 @@ function saveTranscript(key: string, { conversation, capabilities }: CachedConve
 }
 const relayWorkspace = new RelayWorkspace(hub, provider => clients[provider as ProviderID], (peer, event, data) => relay.event(event, data, peer), relayCommand,
   key => { if (hostedByDSH) emit('dshInteraction', { key }); }, {
-    read: async key => (await native<CachedConversation | null>('conversationCacheRead', { key }))?.conversation.turns,
+    read: async key => (await native<CachedConversation | null>('conversationCacheRead', { key }))?.conversation,
     save: (key, value) => { if (!pool.get(key)?.loaded) saveTranscript(key, value); },
   });
 export const interactionState = relayWorkspace.interactions;
@@ -565,10 +568,18 @@ async function command(method: string, p: any) {
     }
     case 'sessionAction': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider], action = p.action as SessionAction;
+      if (d.provider === 'codex' && (d.access !== 'ready' || d.status !== 'online')) throw Error('Codex 已离线，恢复连接后才能管理会话');
       const options = deviceOptionCache.get(d.id) || await deviceOptions(d.id);
       if (!options.actions.includes(action) || !client.sessionAction) throw new Error('该 Agent 未提供此操作');
       if (row.isRunning && action !== 'rename') throw new Error('请先停止当前任务，再管理此会话');
       const result = await client.sessionAction(d.remoteId, row.remoteId, action, p.value);
+      if (action === 'fork') {
+        if (!result?.id || result.id === row.remoteId) throw Error('Agent 没有返回独立的新对话');
+        const current = hub.findDevice(row.deviceId);
+        if (!current || current.access !== 'ready') throw Error('设备状态已改变，请刷新列表查看分叉结果');
+        return hub.upsert(current, { ...result, cwd: result.cwd || row.cwd, title: result.title || row.title,
+          updated_at: result.updated_at || new Date().toISOString() });
+      }
       if (action === 'archive' || action === 'delete') { pool.close(row.id); hub.remove(row.id); if (selectedCache?.key === row.id) selectedCache = undefined; void native('conversationCacheRemove', { keys: [row.id] }).catch(() => {}); }
       else if (result) return hub.upsert(d, result);
       else if (action === 'rename') hub.upsert(d, { id: row.remoteId, title: required(p.value, 'title', 200), cwd: row.cwd, updated_at: row.updatedAt, unread: row.unread });
@@ -679,6 +690,7 @@ async function command(method: string, p: any) {
       return result;
     }
     case 'boot':
+      summariesReady = false;
       hostedByDSH = p.dshPlugin === true;
       if (hostedByDSH && !(activeCodex instanceof CodexAccounts)) {
         activeCodex = new CodexAccounts(codexIO, base);
@@ -692,7 +704,9 @@ async function command(method: string, p: any) {
       }
       dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
       if (!p.localOnly) hub.seed(await native<Partial<HubSnapshot>>('cacheLoad'));
-      await hub.restore(p.localOnly ? ['codex-local'] : undefined); await settings();
+      await hub.restore(p.localOnly ? ['codex-local'] : undefined);
+      summariesReady = true;
+      await settings();
       if (!p.localOnly) {
         void restoreDispatch().catch(e => emit('fatal', { message: e.message }));
         if (!p.dshPlugin || preferences.relayEnabled) void relay.restore().catch(e => emit('relay', { status: e.message, enabled: false, connected: false, server: 'https://agent-connect-api.lixapi.cn', qr: '', expiresAt: 0, devices: [] }));

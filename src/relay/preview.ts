@@ -2,7 +2,7 @@ import type { Conversation, Turn } from '../core/kimi';
 
 // A small tail for first paint. It is never used as the base of a provider
 // subscription or for approvals, capabilities, pagination or writes.
-export function previewTurns(turns: Turn[]): Conversation | undefined {
+export function previewTurns(turns: Turn[], settings?: Pick<Conversation, 'model' | 'effort'>): Conversation | undefined {
   const tail: Turn[] = [];
   let remaining = 96 * 1024, count = 96;
   for (let n = turns.length - 1; n >= 0 && tail.length < 12 && remaining > 0 && count > 0; n--) {
@@ -20,7 +20,8 @@ export function previewTurns(turns: Turn[]): Conversation | undefined {
     if (items.length) tail.push({ turn_id: t.turn_id, ordinal: t.ordinal, status: 'ended', items: items.reverse() });
   }
   if (!tail.length) return;
-  return { turns: tail.reverse(), interactions: [], hasMore: false };
+  return { turns: tail.reverse(), interactions: [], hasMore: false,
+    ...(settings?.model && { model: settings.model }), ...(settings?.effort && { effort: settings.effort }) };
 }
 
 // Per-pairing, in memory only. Discard entries as soon as the Mac stops
@@ -30,7 +31,7 @@ export class RecentChats {
   remember(key: string, conversation: Conversation) {
     if (!key) return;
     this.entries.delete(key);
-    const preview = previewTurns(conversation.turns);
+    const preview = previewTurns(conversation.turns, conversation);
     if (!preview) return;
     this.entries.set(key, preview);
     if (this.entries.size > 8) this.entries.delete(this.entries.keys().next().value!);

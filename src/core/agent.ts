@@ -4,7 +4,7 @@ import type { Frame, Session, Turn } from './kimi';
 export type Attachment = { id: string; name: string; mime: string; size: number; data?: string; text?: string };
 export type Skill = { name: string; description: string; path?: string };
 /** A model the host offers. `efforts` are the reasoning levels it advertises; `group` is its provider. */
-export type ModelOption = { id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
+export type ModelOption = { isDefault?: boolean; id: string; name: string; group?: string; efforts?: string[]; defaultEffort?: string; thinking?: 'toggle' | 'always' | 'none' };
 export type AgentCapabilities = { permissions?: { id: string; name: string; detail?: string }[]; images: boolean; binaryFiles?: boolean; files: boolean; skills: Skill[]; modes: { id: string; name: string }[]; models: ModelOption[]; goal: boolean; plan: boolean; review?: boolean; steer?: boolean; rollback?: boolean; workspaceDiff?: boolean; note?: string; compact?: boolean; readOnly?: string };
 export const noCapabilities = (): AgentCapabilities => ({ images: false, files: false, skills: [], modes: [], models: [], goal: false, plan: false });
 export type SendOptions = { mediaId?: string; attachments?: Attachment[]; skill?: Skill; mode?: string; permission?: string; model?: string; effort?: string; goal?: string; plan?: boolean };

@@ -8,8 +8,8 @@ import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
 import { SessionSource, promptChange } from '../dsh-plugin/host.mjs';
 import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
-import { editGroups } from '../dsh-plugin/groups.mjs';
-import { agentSections, deriveNodes, matches, projectSections, sectionPage, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
+import { SidebarPreferences, views } from '../dsh-plugin/sidebar-view.mjs';
+import { projectSidebar } from '../dsh-plugin/sidebar-projection.mjs';
 
 const row = {
   id: 'kimi-1',
@@ -448,9 +448,24 @@ test('desktop approval routes bind the decision to the displayed request across 
   assert.equal(answers.length, 1);
 });
 
-test('sidebar groups precede devices and never change the actual workspace catalog', async () => {
-  const { editGroups, defaultGrouping } = await import('../dsh-plugin/groups.mjs');
-  const { projectSidebar } = await import('../dsh-plugin/sidebar-projection.mjs');
+test('old custom groups fall back to the native Agent view, with only built-in modes persisted', async () => {
+  const saved: any[] = [];
+  const unit = {
+    loadAll: async () => ({ global: { mode: 'groups', groups: [{ id: 'private', members: ['a'] }] } }),
+    setGlobal: async (v: unknown) => saved.push(v),
+    close() {},
+  };
+  const prefs = new SidebarPreferences({ backend: { get: () => ({ kv: { open: async () => unit } }) } });
+  await prefs.ready;
+  assert.deepEqual(prefs.state, { mode: 'agents' });
+  assert.deepEqual(views.map(v => v.mode), ['agents', 'projects', 'devices']);
+  assert.throws(() => prefs.select('groups'));
+  await prefs.select('projects');
+  assert.deepEqual(saved, [{ mode: 'projects' }]);
+  await prefs.close();
+});
+
+test('the native workspace feed projects Agents, devices and projects without changing the catalog', () => {
   const local = 'dsh-1',
     remote = 'agent-connect-kimi1',
     remote2 = 'agent-connect-codex1';
@@ -463,22 +478,12 @@ test('sidebar groups precede devices and never change the actual workspace catal
     [remote]: origin('Kimi Code', 'remote1'),
     [remote2]: origin('Codex', 'remote2'),
   };
-  const native = projectSidebar(projects, rows, defaultGrouping());
+  const native = projectSidebar(projects, rows, { mode: 'agents' });
   assert.deepEqual(native.map((w: any) => w.title), ['DSH', 'Codex · Mac', 'Kimi Code · Mac']);
   assert.deepEqual(native.flatMap((w: any) => w.sessionIds).sort(), Object.keys(rows).sort());
-  let prefs = editGroups(defaultGrouping(), { action: 'create', name: '交付', sessionId: local });
-  prefs = editGroups(prefs, { action: 'assign', id: prefs.groups[0].id, sessionId: remote });
-  const groups = projectSidebar(projects, rows, prefs);
-  assert.equal(groups[0].title, '交付');
-  assert.deepEqual(groups[0].sessionIds, [local, remote]);
-  assert.deepEqual(
-    groups.flatMap((g: { sessionIds: string[] }) => g.sessionIds).sort(),
-    Object.keys(rows).sort(),
-  );
-  assert.equal(groups.at(-1).title, '其他对话');
   Object.assign(rows[remote], { cwd: '/Users/me/code/Repo', updatedAt: 5 });
   Object.assign(rows[remote2], { cwd: '/srv/other', updatedAt: 9 });
-  const byProject = projectSidebar(projects, rows, { ...prefs, mode: 'projects' });
+  const byProject = projectSidebar(projects, rows, { mode: 'projects' });
   assert.deepEqual(
     byProject.map((g: { title: string; sessionIds: string[] }) => [g.title, g.sessionIds]),
     [
@@ -488,7 +493,7 @@ test('sidebar groups precede devices and never change the actual workspace catal
   );
   assert.equal(byProject[1].workspaceId, 'real');
   assert.equal(byProject[0].path, '/srv/other');
-  const devices = projectSidebar(projects, rows, { ...prefs, mode: 'devices' });
+  const devices = projectSidebar(projects, rows, { mode: 'devices' });
   assert.deepEqual(
     devices.map((g: { title: string }) => g.title).sort(),
     ['本机', 'Mac · Codex', 'Mac · Kimi Code'].sort(),
@@ -496,13 +501,12 @@ test('sidebar groups precede devices and never change the actual workspace catal
   assert.deepEqual(projects[0].sessionIds, [local, remote]);
   rows[remote].projectionValues.agentConnectOrigin.device = 'Studio.local';
   rows[remote2].projectionValues.agentConnectOrigin.device = 'studio.LOCAL.';
-  const hosts = projectSidebar(projects, rows, { ...prefs, mode: 'devices' });
+  const hosts = projectSidebar(projects, rows, { mode: 'devices' });
   assert.deepEqual(
     hosts.map((g: { title: string }) => g.title),
     ['本机', 'Studio'],
   );
   assert.deepEqual(hosts[1].sessionIds, [remote, remote2]);
-  assert.equal(editGroups(prefs, { action: 'delete', id: prefs.groups[0].id }).groups.length, 0);
 });
 
 test('DSH Git uses remote session identity and keeps workspace reviews separate from native turn changes', async () => {
@@ -694,7 +698,7 @@ test('a remote project group resolves to the online Agent that last worked in it
   const source: any = {
     localIds: new Set(),
     nativeProjects: [],
-    preferences: { state: { mode: 'projects', groups: [] } },
+    preferences: { state: { mode: 'projects' } },
     index: { devices: [{ id: 'm1', access: 'ready', status: 'online' }, { id: 'old', access: 'ready', status: 'offline' }] },
     rows: new Map([
       entry('a', 'm1', '/w/app', '2026-12-10T00:00:00Z'),
@@ -721,7 +725,6 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
       sessions: [row],
     },
     rows: new Map([[key, { row }]]),
-    preferences: { state: { groups: [] } },
     uploads: { parts: async () => ({ attachments: [] }) },
     call: async (method: string, params: any) => {
       callLog.push({ method, params });
@@ -748,46 +751,14 @@ test('the draft dispatcher sends through the existing scheduler only for the sel
   assert.equal(callLog.length, 1);
 });
 
-test('Sidebar sections put DSH, then local Agents, then each remote device, newest session first', () => {
-  const remote = (id: string, provider: string, device: string, updatedAt: number, extra = {}) => ({
-    id, title: id, updatedAt, cwd: '/w/' + id, agentAvailable: true,
-    projectionValues: { agentConnectOrigin: { provider, agent: provider, device, id: provider + '@' + device, local: device === '本机' } },
-    ...extra,
-  });
-  const byId: Record<string, any> = {
-    a: remote('a', 'codex', 'm1', 10),
-    b: remote('b', 'kimi', 'Mac.local', 30),
-    c: remote('c', 'codex', 'm1', 50),
-    d: { id: 'd', title: 'native', updatedAt: 20, cwd: '/w/d' },
-    e: remote('e', 'claude', '本机', 5),
-    f: { id: 'f', title: 'sub', updatedAt: 99, origin: 'subagent' },
-    g: { id: 'g', blank: true, updatedAt: 1 },
-  };
-  const list = { ids: Object.keys(byId), byId };
-  const statuses = new Map([['a', { running: true }]]);
-  const nodes = deriveNodes(list, statuses, [], [], undefined);
-  assert.deepEqual(nodes.map((n: any) => n.id).sort(), ['a', 'b', 'c', 'd', 'e']);
-  const groups = agentSections(nodes);
-  assert.deepEqual(groups.map((g: any) => [g.label, g.device]), [['DSH', '本机'], ['claude', '本机'], ['codex', 'm1'], ['kimi', 'Mac']]);
-  assert.deepEqual(groups[2].nodes.map((n: any) => n.id), ['c', 'a']);
-  const running = nodes.filter((n: any) => matches(n, { scope: 'all', status: ['running'], archived: false }, undefined));
-  assert.deepEqual(running.map((n: any) => n.id), ['a']);
-  const day = 86400000, now = Date.parse('2026-12-11T12:00:00');
-  const dated = deriveNodes({ ids: ['x', 'y', 'z'], byId: { x: { id: 'x', updatedAt: now - 3600000 }, y: { id: 'y', updatedAt: now - day }, z: { id: 'z', updatedAt: now - 40 * day } } }, new Map(), [], [], undefined);
-  assert.deepEqual(timeSections(dated, now).map((s: any) => [s.key, s.nodes.map((n: any) => n.id)]), [['today', ['x']], ['yesterday', ['y']], ['older', ['z']]]);
-});
-
-test('DSH only promotes new user messages across native workspace, project and time groups', async () => {
+test('DSH only promotes new user messages in DSH’s native workspace feed', async () => {
   const start = Date.now() - 8000;
   const a = sessionId(row.id), b = sessionId('kimi-2');
   const list: Record<string, any> = {};
-  const recent = () => deriveNodes({ ids: [a, b], byId: list }, new Map(), [], [], a);
   const first = () => {
-    const nodes = recent();
-    const top = agentSections(nodes)[0].nodes[0].id;
-    assert.equal((timeSections(nodes, Date.now())[0].nodes as typeof nodes)[0].id, top);
-    assert.equal(projectSections(nodes, [{ workspaceId: 'w', path: '/work', sessionIds: [a, b] }], false)[0].nodes[0].id, top);
-    return top;
+    const view = projectSidebar([], list, { mode: 'agents' });
+    assert.equal(view.length, 1);
+    return [...view[0].sessionIds].sort((x,y) => list[y].updatedAt - list[x].updatedAt)[0];
   };
   let changes = 0;
   const ctx = {
@@ -951,37 +922,42 @@ test('Repeated snapshots keep row identity and skip workspace projections until 
   source.close();
 });
 
-test('Sidebar pages keep the selection visible, hide filtered drafts and mark unavailable local agents offline', () => {
-  const rows = Array.from({ length: 100 }, (_, i) => ({ id: String(i) }));
-  assert.deepEqual(sectionPage(rows, '55', 3).map((r: any) => r.id), ['0', '1', '2', '55']);
-  assert.equal(sectionPage(rows, '2', 3).length, 3);
-  const list = { ids: ['draft', 'local'], byId: {
-    draft: { id: 'draft', blank: true },
-    local: { id: 'local', agentAvailable: false, projectionValues: { agentConnectOrigin: { local: true, provider: 'claude' } } },
-  } };
-  const nodes = deriveNodes(list, new Map(), [], [], 'draft');
-  assert.equal(matches(nodes[0], { scope: 'all', status: ['running'] }, 'draft'), false);
-  assert.deepEqual(agentSections(nodes).map((g: any) => g.offline), [false, true]);
-});
-
-test('Custom groups retain their chosen order above newer projects', () => {
-  const groups = editGroups({ groups: [], mode: 'devices' }, { action: 'create', name: 'Pinned' });
-  assert.equal(groups.mode, 'groups');
-  const sections = projectSections([{ id: 'a', updatedAt: 10 }, { id: 'b', updatedAt: 50 }], [
-    { workspaceId: 'agent-connect-view/' + groups.groups[0].id, title: 'Pinned', sessionIds: ['a'] },
-    { workspaceId: 'project', title: 'Latest', sessionIds: ['b'] },
-  ], false);
-  assert.deepEqual(sections.map((g: any) => g.label), ['Pinned', 'Latest']);
-});
-
 test('Agent availability survives a DSH selector that only forwards projection values', () => {
   const source = new SessionSource({ emit() {} });
   const id = sessionId(row.id);
   for (const status of ['offline', 'online']) {
     source.updateIndex({ ...snapshot, devices: [{ ...snapshot.devices[0], remoteId: 'localhost', status }] });
     const projectionValues = source.rows.get(id)!.summary.projections.values;
-    const nodes = deriveNodes({ ids: [id], byId: { [id]: { id, projectionValues } } }, new Map(), [], [], id);
-    assert.equal(agentSections(nodes)[0].offline, status === 'offline');
+    assert.equal(projectionValues.agentConnectOrigin.online, status === 'online');
+    assert.deepEqual(projectSidebar([], { [id]: { projectionValues } }, { mode: 'agents' })[0].sessionIds, [id]);
   }
   source.close();
+});
+
+test('native and panel forks publish an independent child before opening it, without reissuing a write', async () => {
+  const parent = { ...row, provider: 'codex' };
+  const child = { ...parent, id: 'child', remoteId: 'new-id', title: 'Copy' };
+  const calls: any[] = [];
+  const source = new SessionSource({ emit() {} });
+  const id = sessionId(parent.id);
+  source.updateIndex({ ...snapshot, sessions: [parent] });
+  source.call = async (name: string, params: any) => {
+    calls.push([name, params]);
+    if (name === 'watch') return null;
+    if (name === 'index') return { ...snapshot, sessions: [parent, child] };
+    return child;
+  };
+  const lease = source.acquire(id);
+  await lease.thread.watch;
+  const history = lease.thread.history;
+  history.update(baseline([turn(0), turn(1)]));
+  const result = await source.fork(id, { atSeq: history.base });
+  assert.equal(result.sessionId, sessionId('child'));
+  assert.deepEqual(calls.filter(([m]) => m === 'sessionAction'), [['sessionAction', { key: row.id, action: 'fork', value: '0' }]]);
+  assert.equal(source.rows.get(result.sessionId)?.row.remoteId, 'new-id');
+  assert.equal(source.rows.get(id)?.row.remoteId, row.remoteId);
+  await assert.rejects(source.fork(id, { atSeq: history.base - 1 }), /已完成/);
+  source.call = async () => parent;
+  await assert.rejects(source.fork(id), /独立/);
+  lease.done(); source.close();
 });

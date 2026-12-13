@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { agentNames } from './groups.mjs';
+import { agentNames } from './origin.mjs';
 import { sessionId } from './history.mjs';
 import { projectFeed } from './workspaces.mjs';
 
@@ -110,13 +110,5 @@ export async function dispatchDraft(ctx, source, input) {
   const id = sessionId(result.conversationId);
   if (mediaId) await source.media.remember(id, resolved.blocks, mediaId);
   if (!source.rows.has(id)) source.updateIndex(await source.call('index'));
-  if (input.group && source.preferences.state.groups.some((g) => g.id === input.group)) {
-    try {
-      await source.preferences.edit({ action: 'assign', id: input.group, sessionId: id });
-      source.invalidateGroups();
-    } catch (error) {
-      ctx.logger.warn('Agent Connect: ' + error.message);
-    }
-  }
   return { sessionId: id };
 }

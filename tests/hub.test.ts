@@ -260,3 +260,57 @@ test('only user sends move the list, including cached snapshots and phone delta 
   restored.observePrompt(b.id, event);
   assert.equal(restored.session(b.id), after);
 });
+
+test('Codex omissions keep only verified offline rows, then reconnect without user action', async () => {
+  let phase = 'live', reads = 0;
+  const host = { device_id: 'host', alias: 'Mac', status: 'online', pairing: 'paired' as const };
+  const client = adapter({
+    canReadOffline: id => id === 'host' && phase !== 'revoked',
+    devices: async () => {
+      if (phase === 'timeout') throw Error('timeout');
+      return { devices: phase === 'live' ? [host] : [] };
+    },
+    sessions: async () => ({ items: [session('one', new Date(++reads * 1000).toISOString())], has_more: false }),
+  });
+  const hub = new AgentHub({ codex: client }, () => {});
+  await hub.restore(); await hub.refresh();
+  const key = hub.snapshot().sessions[0].id;
+  for (phase of ['missing', 'timeout', 'missing']) {
+    await hub.refresh();
+    assert.deepEqual(hub.snapshot().sessions.map(s => s.id), [key]);
+    assert.equal(hub.snapshot().devices[0].status, 'offline');
+    assert.equal(hub.snapshot().devices[0].access, 'unknown');
+    await hub.loadDevice(hub.snapshot().devices[0].id);
+    assert.equal(reads, 1);
+  }
+  const cold = new AgentHub({ codex: client }, () => {});
+  cold.seed(hub.snapshot());
+  assert.equal(cold.snapshot().sessions.length, 0);
+  await cold.restore(); await cold.refresh();
+  assert.equal(cold.snapshot().sessions[0].id, key);
+  assert.equal(cold.snapshot().sessions[0].cached, true);
+  phase = 'live'; await cold.refresh();
+  assert.equal(cold.snapshot().devices[0].status, 'online');
+  assert.equal(cold.snapshot().sessions[0].cached, false);
+  assert.equal(reads, 2);
+  phase = 'revoked'; await cold.refresh();
+  assert.deepEqual(cold.snapshot().sessions, []);
+  cold.forget('codex');
+  assert.deepEqual(cold.snapshot().devices, []);
+});
+
+test('a transient empty Codex page waits for confirmation and still honors explicit archives', async () => {
+  const first = [session('a', '2025-01-01'), session('b', '2025-01-02')];
+  let rows = first, archived: string[] = [];
+  const hub = new AgentHub({ codex: adapter({
+    sessions: async () => ({ items: rows, has_more: false }), archived: async () => archived,
+  }) }, () => {});
+  await hub.restore(); await hub.refresh();
+  rows = []; archived = ['b']; await hub.refresh();
+  assert.deepEqual(hub.snapshot().sessions.map(s => s.remoteId), ['a']);
+  rows = first; archived = []; await hub.refresh();
+  rows = []; await hub.refresh();
+  assert.equal(hub.snapshot().sessions.length, 2);
+  await hub.refresh();
+  assert.deepEqual(hub.snapshot().sessions, []);
+});

@@ -157,7 +157,7 @@ test('A lost transport rejects pending writes and does not silently replay them'
 test('a slow Agent never blocks the Mac cache, sends blank resets or enables preview actions', async () => {
   const old = { turn_id: 't', ordinal: 0, status: 'running', items: [{ item_id: 'a', type: 'assistant_message', text: 'warm' }] };
   const saved: string[] = [];
-  const f = fixture('codex', { read: async () => [old], save: (_, { conversation }) => saved.push(conversation.turns[0].items[0].text!) });
+  const f = fixture('codex', { read: async () => ({ turns: [old], model: 'saved', effort: 'medium' }), save: (_, { conversation }) => saved.push(conversation.turns[0].items[0].text!) });
   await f.hub.restore(); await f.hub.refresh();
   const key = f.hub.snapshot().sessions[0].id;
   let deliver!: (frame: Frame) => void;
@@ -173,6 +173,8 @@ test('a slow Agent never blocks the Mac cache, sends blank resets or enables pre
   assert.equal(first.preview, true);
   assert.equal(first.status, '正在同步');
   assert.equal(first.patch.reset.turns[0].items[0].text, 'warm');
+  assert.equal(first.patch.reset.model, 'saved');
+  assert.equal(first.patch.reset.effort, 'medium');
   assert.deepEqual(first.patch.reset.interactions, []);
   await assert.rejects(f.workspace.command('phone', 'send', { key, messageId: 'id', text: 'x' }), /尚未连接/);
   deliver({ type: 'turns', session_id: 'a', agent_id: 'main', turns: [{ ...old, status: 'ended', items: [{ ...old.items[0], text: 'warm, updated' }] }] });
@@ -191,9 +193,25 @@ test('a late Mac cache read cannot overwrite live history or leak across rapid s
   const [a,b] = f.hub.snapshot().sessions;
   f.workspace.join('phone');
   for (const row of [a,b]) await f.workspace.command('phone', 'select', { key:row.id });
-  for (const resolve of pending.values()) resolve([{ turn_id: 'turn', ordinal: 0, items: [{ item_id: 'x', type: 'assistant_message', text: 'wrong' }] }]);
+  for (const resolve of pending.values()) resolve({ turns: [{ turn_id: 'turn', ordinal: 0, items: [{ item_id: 'x', type: 'assistant_message', text: 'wrong' }] }] });
   await new Promise(resolve => setTimeout(resolve, 60));
   const values = f.events.filter(e => e.event === 'chat').map(e => e.data.conversation.turns[0]?.items[0].text);
   assert.deepEqual(values,['a','b']);
   f.workspace.leave('phone');
+});
+
+test('a phone joining an open desktop conversation receives the live model before the first history frame', async () => {
+  const f = fixture('codex');
+  await f.hub.restore(); await f.hub.refresh();
+  const row = f.hub.snapshot().sessions[0];
+  const stop = f.agent.watch('mac', row.remoteId, () => {}, () => {});
+  f.streams.get(row.remoteId)!({ type: 'model', agent_id: 'main', session_id: row.remoteId, model: 'chosen', effort: 'high' });
+  f.workspace.join('phone');
+  await f.workspace.command('phone', 'select', { key: row.id });
+  const live = f.events.find(e => e.event === 'chat' && !e.data.preview)?.data.conversation;
+  assert.equal(live.model, 'chosen');
+  assert.equal(live.effort, 'high');
+  assert.equal(f.counts().subscriptions, 1);
+  assert.equal(f.counts().sent, 0);
+  f.workspace.leave('phone'); stop();
 });

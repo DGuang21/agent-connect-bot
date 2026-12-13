@@ -2,25 +2,18 @@ import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
 import { registerStudio, Advanced, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
-import { registerAgentSidebar, setNativeList, setSidebarPrefs, useSidebarPrefs, usesNativeList } from './agent-sidebar.jsx';
-import { groupOptions } from './sidebar-sections.mjs';
 import { brandIcon } from './brand.mjs';
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useState } from 'react';
 import {
   Button,
-  IconEllipsisOutlineRegular,
   IconLinkOutlineRegular,
   IconDataOutlineRegular,
   IconRefreshOutlineRegular,
   IconAgentPresetOutlineRegular,
   IconChevronRightOutlineRegular,
-  IconFolderCloseRegular,
   IconGlobeOutlineRegular,
-  IconLayersOutlineRegular,
   IconPlusOutlineRegular,
   Input,
-  Menu,
-  Modal,
   SegmentedControl,
   Switch,
 } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -34,12 +27,6 @@ const names = {
   'qoder-web': 'Qoder',
   deepseek: 'DSH',
 };
-const modes = [
-  { value: 'agents', label: '按 Agent' },
-  { value: 'groups', label: '自定义优先' },
-  { value: 'projects', label: '按项目' },
-  { value: 'devices', label: '按设备' },
-];
 const btn = { variant: 'outline', size: 'sm' };
 function PageHead({ title, action }) {
   return (
@@ -473,222 +460,7 @@ function Connections() {
     </section>
   );
 }
-function useGroups(store) {
-  return useSyncExternalStore(store.subscribe, store.getSnapshot);
-}
-function GroupEditor({ store, edit, target, onClose }) {
-  const state = useGroups(store),
-    g = state?.groups.find((g) => g.id === target?.id);
-  const [name, setName] = useState(''),
-    [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setName(g?.name || '');
-    setError('');
-  }, [target, g?.name]);
-  async function save() {
-    setBusy(true);
-    try {
-      await edit(
-        target.kind === 'delete'
-          ? { action: 'delete', id: g.id }
-          : {
-              action: g ? 'rename' : 'create',
-              id: g?.id,
-              name,
-              ...(target.sessionId && { sessionId: target.sessionId }),
-            },
-      );
-      onClose();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  if (!target) return null;
-  const del = target.kind === 'delete';
-  return (
-    <Modal
-      open
-      title={del ? '移除分组' : g ? '重命名分组' : '新建对话分组'}
-      closeLabel="关闭"
-      onClose={onClose}
-      footer={
-        <>
-          <Button {...btn} onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" disabled={busy || (!del && !name.trim())} onClick={save}>
-            {del ? '移除分组' : '保存'}
-          </Button>
-        </>
-      }
-    >
-      {del ? (
-        <p>移除「{g?.name}」后，其中的会话会保留，并按当前方式重新分组。</p>
-      ) : (
-        <label>
-          分组名称　
-          <Input
-            autoFocus
-            maxLength={60}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing && !busy && name.trim()) void save();
-            }}
-          />
-        </label>
-      )}
-      {error && <p role="alert">{error}</p>}
-    </Modal>
-  );
-}
-function Groups({ store, edit, open, dialog = false }) {
-  const prefs = useSidebarPrefs(), native = usesNativeList();
-  const state = useGroups(store),
-    [error, setError] = useState(''),
-    [menuId, setMenuId] = useState();
-  const act = async (v) => {
-    try {
-      await edit(v);
-      setError('');
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-  return (
-    <section className="ac-panel">
-      {!dialog && <PageHead title="对话分组" />}
-      <Group title="侧栏" list>
-        <Line title="扩展会话列表" detail="默认使用 DSH 原生侧栏。打开后可按 Agent 和状态筛选，窗口会重新载入。">
-          <Switch
-            checked={!native}
-            label="扩展会话列表"
-            onChange={() => setNativeList(!usesNativeList())}
-          />
-        </Line>
-      </Group>
-      {!native && (
-        <Group title="分组方式">
-          <div className="ac-controls">
-            <SegmentedControl
-              id={dialog ? 'ac-dialog-group-by' : 'ac-group-by'}
-              label="分组方式"
-              value={prefs.groupBy}
-              options={groupOptions}
-              onChange={(groupBy) => setSidebarPrefs({ groupBy })}
-            />
-          </div>
-        </Group>
-      )}
-      {(native || prefs.groupBy === 'project') && (
-        <Group title="工作区分组">
-          <div className="ac-controls">
-            <SegmentedControl
-              id={dialog ? 'ac-dialog-list-mode' : 'ac-list-mode'}
-              label="工作区分组"
-              value={state?.mode ?? 'groups'}
-              options={modes}
-              onChange={(mode) => act({ action: 'mode', mode })}
-            />
-          </div>
-        </Group>
-      )}
-      {error && (
-        <p className="ac-alert" role="alert">
-          {error}
-        </p>
-      )}
-      {((!native && prefs.groupBy !== 'project') || (state && state.mode !== 'groups')) && (
-        <p className="ac-muted ac-note">新建分组或移入会话后，侧栏会优先显示自定义分组。</p>
-      )}
-      <Group
-        title="自定义分组"
-        action={
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<IconPlusOutlineRegular size={14} />}
-            onClick={() => open({ kind: 'create' })}
-          >
-            新建分组
-          </Button>
-        }
-        list
-      >
-        {state?.groups.map((g, i) => (
-          <Line key={g.id} icon={IconFolderCloseRegular} title={g.name} detail={g.members.length + ' 个会话'}>
-            <Menu
-              open={menuId === g.id}
-              onClose={() => setMenuId(undefined)}
-              align="end"
-              dense
-              portal
-              anchor={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={g.name + '的操作'}
-                  onClick={() => setMenuId(menuId === g.id ? undefined : g.id)}
-                >
-                  <IconEllipsisOutlineRegular size={16} />
-                </Button>
-              }
-              items={[
-                { id: 'rename', label: '重命名' },
-                { id: 'up', label: '上移', disabled: i === 0 },
-                { id: 'down', label: '下移', disabled: i === state.groups.length - 1 },
-                { type: 'separator', id: 'actions' },
-                { id: 'delete', label: '移除分组', danger: true },
-              ]}
-              onSelect={(kind) => {
-                setMenuId(undefined);
-                if (kind === 'up' || kind === 'down') {
-                  const before = state.groups[i + (kind === 'up' ? -1 : 2)]?.id;
-                  void act({ action: 'move', id: g.id, before });
-                } else open({ kind, id: g.id });
-              }}
-            />
-          </Line>
-        ))}
-        {state && !state.groups.length && (
-          <Line
-            icon={IconFolderCloseRegular}
-            title="还没有自定义分组"
-            detail="新建分组后，在会话菜单中选择「移到分组」。"
-          />
-        )}
-      </Group>
-    </section>
-  );
-}
 export function registerDesktopSettings(ctx, storeFactory, extend) {
-  const state = storeFactory(null),
-    editor = storeFactory(null);
-  let generation = 0;
-  async function refresh() {
-    const n = ++generation;
-    const next = await rpc('groups');
-    if (n === generation) state.set(next);
-  }
-  function grouped() {
-    if (!usesNativeList()) {
-      setSidebarPrefs({ groupBy: 'project' });
-      return;
-    }
-    const view = ctx.slots.entriesOfSlot('sidebar.workspaces').find((e) => e.store)?.store;
-    view?.create?.().actions.setGroupBy('workspace');
-  }
-  async function edit(input) {
-    const n = ++generation;
-    const next = await rpc('groups', input);
-    if (n === generation) state.set(next);
-    if (input.action === 'mode' || input.action === 'create' || (input.action === 'assign' && input.id)) grouped();
-  }
-  void refresh().catch(() => {});
-  ctx.on('connection/reset', () => void refresh().catch(() => {}));
   ctx.effect(() => {
     let timer;
     const online = () => {
@@ -700,120 +472,11 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   });
   registerStudio(ctx);
   registerBalance(ctx, names);
-  registerSidebar(ctx, extend, rpc);
-  registerAgentSidebar(ctx);
-  // In DSH's own list an idle row leads with its Agent's mark (DSH keeps its
-  // status dot while a turn runs or waits); the device is on the hover card.
-  ctx.slots.inject('sidebar.session.row.leading', () =>
-    ctx.slots.register(
-      { name: 'sidebar.session.row.leading', id: 'agent-connect-agent', order: 5 },
-      ({ sessionId, useSessions }) => {
-        const origin = useSessions((s) => s.byId[sessionId]?.projectionValues?.agentConnectOrigin);
-        const icon = origin && brandIcon(origin.provider || origin.agent);
-        if (!icon) return null;
-        return <img className="ac-row-agent" src={icon} alt="" aria-hidden="true" draggable={false} />;
-      },
-    ),
-  );
-  ctx.slots.inject('sidebar.session.row.hover', () =>
-    ctx.slots.register(
-      { name: 'sidebar.session.row.hover', id: 'agent-connect-source' },
-      ({ sessionId, useSessions }) => {
-        const origin = useSessions((s) => s.byId[sessionId]?.projectionValues?.agentConnectOrigin);
-        if (!origin && sessionId.startsWith('agent-connect-')) return null;
-        const location = origin && !origin.local ? '远程 · ' + origin.device : '本机';
-        return (
-          <div style={{ color: 'var(--dsw-alias-hovercard-label-secondary)', overflowWrap: 'anywhere' }}>
-            {location} · {origin?.agent || 'DSH'}
-          </div>
-        );
-      },
-    ),
-  );
-  ctx.slots.inject('contextMenu.icon', () =>
-    ctx.slots.register({ name: 'contextMenu.icon', key: 'agent-connect.groups' }, IconLayersOutlineRegular),
-  );
-  const manage = () => editor.set({ kind: 'manage' });
-  ctx.effect(() =>
-    ctx.contextMenus.register({
-      id: 'agent-connect.workspace-groups',
-      target: 'workspace',
-      order: 40,
-      observe: () => [state],
-      resolve: () => [
-        {
-          id: 'view',
-          label: '对话分组',
-          icon: { key: 'agent-connect.groups' },
-          children: [
-            ...modes.map(({ value, label }) => ({
-              id: value,
-              label: (state.getSnapshot()?.mode === value ? '✓ ' : '') + label,
-              run: () => edit({ action: 'mode', mode: value }),
-            })),
-            { id: 'manage', label: '管理分组…', separatorBefore: true, run: manage },
-          ],
-        },
-      ],
-    }),
-  );
-  const groupProps = {
-    store: state,
-    edit,
-    open: (target) => editor.set({ ...target, fromManager: editor.getSnapshot()?.kind === 'manage' }),
-  };
-  ctx.slots.inject('shell.overlay', () =>
-    ctx.slots.register({ name: 'shell.overlay', id: 'agent-connect-group-editor' }, () => {
-      const target = useGroups(editor);
-      if (target?.kind === 'manage')
-        return (
-          <Modal open title="对话分组" closeLabel="关闭" onClose={() => editor.set(null)}>
-            <Groups {...groupProps} dialog />
-          </Modal>
-        );
-      return (
-        <GroupEditor
-          store={state}
-          edit={edit}
-          target={target}
-          onClose={() => (target?.fromManager ? manage() : editor.set(null))}
-        />
-      );
-    }),
-  );
-  ctx.effect(() =>
-    ctx.contextMenus.register({
-      id: 'agent-connect.group',
-      target: 'session',
-      order: 35,
-      observe: () => [state],
-      resolve: ({ sessionId }) => {
-        const groups = state.getSnapshot()?.groups || [];
-        return [
-          {
-            id: 'assign',
-            label: '移到分组',
-            icon: { key: 'agent-connect.groups' },
-            children: [
-              ...groups.map((g) => ({
-                id: g.id,
-                label: (g.members.includes(sessionId) ? '✓ ' : '') + g.name,
-                run: () => edit({ action: 'assign', id: g.id, sessionId }),
-              })),
-              { id: 'none', label: '回到设备分组', run: () => edit({ action: 'assign', sessionId }) },
-              { id: 'new', label: '新建分组…', run: () => editor.set({ kind: 'create', sessionId }) },
-              { id: 'manage', label: '管理分组…', separatorBefore: true, run: manage },
-            ],
-          },
-        ];
-      },
-    }),
-  );
+  registerSidebar(ctx, extend, rpc, storeFactory);
   const pages = [
     ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
     ['advanced', '连接与调度', Advanced, IconAgentPresetOutlineRegular],
-    ['groups', '对话分组', Groups, IconLayersOutlineRegular],
   ];
   for (const [index, [id, label, Page, Icon]] of pages.entries()) {
     ctx.slots.inject('settings.section.icon', () =>
@@ -828,7 +491,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
           id: 'agent-connect-' + id,
           label: () => label,
           order: 35 + index,
-          inject: () => groupProps,
         },
         Page,
       ),

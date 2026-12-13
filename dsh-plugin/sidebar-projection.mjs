@@ -4,13 +4,11 @@ const leaf = (path) => path.replace(/\/+$/, '').split('/').pop() || path;
 const projectKey = (path) => leaf(path).toLowerCase();
 const located = (cwd) => typeof cwd === 'string' && cwd.startsWith('/') && cwd !== '/';
 
-// Every mode is a presentation of the same sessions; the actual DSH workspace
-// catalog is never edited. Projects follow cove's layout: one row per project
-// with every Agent's sessions in it, the most recently active project first.
+// Supply workspace data to DSH. The native browser owns rows, ordering,
+// selection, pinned items, filters and all rendering.
 export function projectSidebar(workspaces, byId, prefs) {
   if (!prefs) return workspaces;
-  const taken = new Set(),
-    devices = new Map();
+  const devices = new Map();
   const heading = (id, title, members, created = '1970-01-01T00:00:00.000Z', path) => ({
     workspaceId: 'agent-connect-view/' + id,
     title,
@@ -19,14 +17,6 @@ export function projectSidebar(workspaces, byId, prefs) {
     createdAt: created,
     updatedAt: created,
   });
-  const groups =
-    prefs.mode === 'groups'
-      ? prefs.groups.map((g) => {
-          const ids = g.members.filter((id) => byId[id] && !taken.has(id));
-          for (const id of ids) taken.add(id);
-          return heading(g.id, g.name, ids, g.created);
-        })
-      : [];
   if (prefs.mode === 'agents') {
     // Feed the stock workspace rows. Distinct accounts and devices must retain
     // their own creation target, even when the hostnames are the same.
@@ -49,7 +39,7 @@ export function projectSidebar(workspaces, byId, prefs) {
     const buckets = new Map(),
       chats = [];
     for (const [id, s] of Object.entries(byId)) {
-      if (taken.has(id) || s.parentSessionId || !s.projectionValues?.agentConnectOrigin) continue;
+      if (s.parentSessionId || !s.projectionValues?.agentConnectOrigin) continue;
       if (!located(s.cwd)) {
         chats.push(id);
         continue;
@@ -66,13 +56,13 @@ export function projectSidebar(workspaces, byId, prefs) {
     const projects = [];
     for (const w of workspaces) {
       if (w.workspaceId.startsWith('agent-connect-')) continue;
-      const own = w.sessionIds.filter((id) => !taken.has(id));
+      const own = w.sessionIds;
       const key = located(w.path) ? projectKey(w.path) : undefined;
       const bucket = key === undefined ? undefined : buckets.get(key);
       if (bucket) buckets.delete(key);
       const sessionIds = bucket ? [...new Set([...own, ...bucket.ids])] : own;
       projects.push({
-        view: sessionIds.length === w.sessionIds.length && !bucket ? w : { ...w, sessionIds },
+        view: bucket ? { ...w, sessionIds } : w,
         // Workspace metadata changes on its own; only session activity orders projects.
         updated: Math.max(bucket?.updated ?? -1, ...own.map(time)),
       });
@@ -84,13 +74,12 @@ export function projectSidebar(workspaces, byId, prefs) {
       });
     projects.sort((a, b) => b.updated - a.updated);
     return [
-      ...groups,
       ...projects.map((p) => p.view),
       ...(chats.length ? [heading('chats', '其他对话', chats)] : []),
     ];
   }
   for (const [id, s] of Object.entries(byId)) {
-    if (taken.has(id) || s.parentSessionId) continue;
+    if (s.parentSessionId) continue;
     const o = s.projectionValues?.agentConnectOrigin || (id.startsWith('agent-connect-') ? null : localDSH);
     if (!o) continue;
     // The same Bonjour host can be listed by several providers. This is a

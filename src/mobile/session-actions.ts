@@ -16,8 +16,10 @@ export function runSessionAction(request: (method: string, params: any) => Promi
   const go = async (value?: string) => {
     try {
       const result = action === 'read' ? await request('readState', { key: s.id, read: !!s.unread }) : await request('sessionAction', { key: s.id, action, value });
-      success(); after?.(action, result);
-      if (action === 'fork' && result?.id) router.push({ pathname: '/chat/[key]', params: { key: result.id } });
+      if (action === 'fork' && (!result?.id || result.id === s.id)) throw Error('Agent 没有返回独立的新对话');
+      success();
+      if (after) after(action, result);
+      else if (action === 'fork') router.push({ pathname: '/chat/[key]', params: { key: result.id } });
     } catch (e) { report('操作未完成', e); }
   };
   if (s.isRunning && action !== 'read' && action !== 'rename') return Alert.alert('任务仍在进行', '请先停止当前任务，再管理此对话。');

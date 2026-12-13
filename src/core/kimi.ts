@@ -29,7 +29,7 @@ export function kimiModels(items: any[]): ModelOption[] {
     const caps: string[] = Array.isArray(m.capabilities) ? m.capabilities : [];
     const efforts = Array.isArray(m.support_efforts) ? m.support_efforts.filter((e: unknown) => typeof e === 'string' && e) : [];
     const thinking = caps.includes('always_thinking') ? 'always' as const : caps.includes('thinking') || efforts.length || m.adaptive_thinking === true ? 'toggle' as const : 'none' as const;
-    return { id: m.model, name: m.display_name || m.model, ...(m.provider ? { group: String(m.provider) } : {}), ...(efforts.length ? { efforts, defaultEffort: efforts.includes(m.default_effort) ? m.default_effort : efforts[Math.floor(efforts.length / 2)] } : {}), thinking };
+    return { id: m.model, ...(m.is_default === true && { isDefault: true }), name: m.display_name || m.model, ...(m.provider ? { group: String(m.provider) } : {}), ...(efforts.length ? { efforts, defaultEffort: efforts.includes(m.default_effort) ? m.default_effort : efforts[Math.floor(efforts.length / 2)] } : {}), thinking };
   });
 }
 /** Kimi Code's own wording for its permission modes. */
@@ -144,13 +144,13 @@ export function retainReplies(turns: Turn[], prior: Turn[]) {
   return turns.map(t => keepReply(t, byId.get(t.turn_id)));
 }
 export function reduceFrame(state: Conversation, frame: Frame): Conversation {
-  if (frame.type === 'model' || frame.type === 'agent' && frame.agent_id === 'main') {
+  if ((frame.type === 'model' && (!frame.agent_id || frame.agent_id === 'main')) || (frame.type === 'agent' && frame.agent_id === 'main')) {
     // Kimi `agent` frames carry the session's model, thinking level and permission mode; Codex
     // reports the same through `model` frames built from thread/resume.
     const text = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
-    const model = text(frame.model), effort = text(frame.thinking ?? frame.effort), permission = text(frame.permission_mode ?? frame.permission);
+    const model = text(frame.model), effort = text(frame.thinking?.effort ?? frame.thinking ?? frame.effort), permission = text(frame.permission_mode ?? frame.permission);
     const live = frame.type === 'agent' ? { ...(typeof frame.status === 'string' ? { status: frame.status } : {}), ...(typeof frame.compacting === 'boolean' ? { compacting: frame.compacting } : {}) } : {};
-    if (model || effort || permission || Object.keys(live).length) return { ...state, ...live, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
+    if (model || effort || permission || Object.keys(live).length) return { ...state, ...live, ...(model && state.model && model !== state.model ? { effort: undefined } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permission ? { permission } : {}) };
   }
   // Kimi re-sends pending interactions after every accepted subscription; ones
   // that ended while disconnected get no frame, so the reset clears them first.

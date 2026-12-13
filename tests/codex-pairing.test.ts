@@ -76,3 +76,20 @@ test('A pairing response arriving after logout cannot restore credentials', asyn
   await new Promise(resolve => setTimeout(resolve, 0)); await f.client.logout(); release();
   await assert.rejects(pairing, /登录状态已改变/); assert.equal(f.saved(), null);
 });
+
+test('omitted environments retain account-scoped cache but never allow a live request after restart', async () => {
+  let missing = true;
+  const f = fixture(path => path.startsWith('/environments?')
+    ? { items: missing ? [] : [{ env_id: 'old', online: true }] } : { items: [] }, ['old']);
+  await f.client.restore(); await f.client.devices();
+  assert.deepEqual(f.saved()?.pairedEnvironmentIds, []);
+  await f.client.restore();
+  assert.equal(f.client.canReadOffline('old'), true);
+  assert.equal(f.client.canReadOffline('other'), false);
+  await assert.rejects(f.client.sessions('old'), /单独接入/);
+  assert.equal(f.sockets(), 0);
+  missing = false; await f.client.devices();
+  assert.equal(f.client.canReadOffline('old'), false);
+  await f.client.logout();
+  assert.equal(f.client.canReadOffline('old'), false);
+});

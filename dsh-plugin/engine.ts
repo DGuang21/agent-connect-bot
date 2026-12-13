@@ -41,7 +41,7 @@ function features(key: string) {
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
     files: !!caps?.files,
     images: !!caps?.images,
-    model: entry?.conversation.model,
+    model: entry?.conversation.model || caps?.models.find(m => m.isDefault)?.id,
     effort: entry?.conversation.effort,
     approvals: [
       ...(entry?.conversation.interactions || []),
@@ -355,9 +355,13 @@ async function dispatch(method: string, params: any) {
       key,
     }).catch(() => null);
     if (closed) return null;
-    if (cached?.conversation) conversation = { ...cached.conversation, interactions: [], error: undefined };
-    if (device.status !== 'online' && row.provider !== 'claude' && row.provider !== 'qoder') {
-      status = '设备离线';
+    const current = hub.findDevice(row.deviceId);
+    if (!current || (current.access !== 'ready' && !current.offlineCache)) throw Error('请先完成设备配对');
+    const memory = pool.get(key)?.conversation;
+    const saved = memory?.turns.length ? memory : cached?.conversation;
+    if (saved) conversation = { ...saved, interactions: [], error: undefined };
+    if (current.status !== 'online' && row.provider !== 'claude' && row.provider !== 'qoder') {
+      status = saved?.turns.length ? '设备离线，正在显示缓存' : '设备离线，尚无本地记录';
       received = true;
       publish();
       return null;

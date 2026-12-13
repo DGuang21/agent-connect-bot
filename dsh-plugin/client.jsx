@@ -1,8 +1,6 @@
 import Question from './question.jsx';
 import desktopStyles from './settings.css';
 import balanceStyles from './balance.css';
-import sidebarStyles from './sidebar.css';
-import { usesNativeList } from './agent-sidebar.jsx';
 import { registerDesktopSettings } from './settings.jsx';
 import React, { useState, useSyncExternalStore } from 'react';
 import { ModelDirectory, inject as modelDependencies } from '@deepseek-ai/dsh-client-ui-model-selection';
@@ -149,7 +147,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles + (usesNativeList() ? '' : sidebarStyles) + balanceStyles;
+    style.textContent = desktopStyles + balanceStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });
