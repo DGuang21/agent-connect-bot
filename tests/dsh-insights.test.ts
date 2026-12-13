@@ -115,7 +115,7 @@ function fixture(online = true) {
     devices: [
       { id: 'd', name: 'Mac', access: 'ready', status: online ? 'online' : 'offline', offlineCache: !online },
     ],
-    sessions: [row, { ...row, id: 'kimi', title: 'Kimi', updatedAt: '2026-12-13T00:00:00Z' }],
+    sessions: [row, { ...row, id: 'kimi', provider: 'kimi', title: 'Kimi', updatedAt: '2026-12-13T00:00:00Z' }],
   };
   source.updateIndex(snapshot);
   const calls: any[] = [];
@@ -154,6 +154,7 @@ test('overview never opens sessions, released samples live only while still pair
   const all = () => runTool(source, { action: 'contextOverview' });
   const rows = await all();
   assert.equal(rows[0].id, sessionId('kimi'));
+  assert.deepEqual(rows.map((r: any) => [r.agent, r.provider]), [['Kimi Code', 'kimi'], ['Codex', 'codex']]);
   assert.equal(calls.length, 0);
   const data = await runTool(source, { action: 'contextInsight', sessionId: id });
   assert.equal(data.online, false);

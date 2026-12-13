@@ -25,6 +25,43 @@
   flex-direction: column;
   gap: 20px;
 }
+.aci-global {
+  background: var(--dsw-alias-bg-base);
+  scrollbar-gutter: stable;
+}
+.aci-global .aci-body {
+  max-width: 960px;
+  padding: max(36px, var(--dsh-frame-top-clearance, 0px)) clamp(16px, 5cqi, 48px) 48px;
+}
+.aci.aci-global h2 {
+  font-size: 22px;
+  line-height: 1.5;
+}
+.aci-global .aci-head small {
+  margin-top: 3px;
+}
+.aci-global .aci-metrics b {
+  font-size: clamp(16px, 2.4cqi, 22px);
+  letter-spacing: -.02em;
+}
+.aci-use {
+  padding-block: 6px;
+}
+.aci-use b {
+  font-size: 15px;
+}
+.aci-list-title {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-bottom: -8px;
+}
+.aci-range {
+  flex-wrap: wrap;
+}
+.aci-session img {
+  flex: none;
+  border-radius: 4px;
+}
 .aci :is(h2, h3, p) {
   margin: 0;
 }
@@ -333,8 +370,16 @@
 }
 .aci-week {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--days), minmax(0, 1fr));
   gap: 2px;
+}
+.aci-week small {
+  white-space: nowrap;
+  min-height: 1.55em;
+  width: max-content;
+  position: relative;
+  left: 50%;
+  transform: translateX(-50%);
 }
 .aci-week button {
   border: none;

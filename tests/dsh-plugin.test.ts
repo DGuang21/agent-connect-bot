@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
 import { SessionSource, promptChange } from '../dsh-plugin/host.mjs';
 import { deviceProjects, followProjects } from '../dsh-plugin/workspaces.mjs';
-import { groupMarks, rowOrigin, sidebarMode, SidebarPreferences, views } from '../dsh-plugin/sidebar-view.mjs';
+import { groupMarks, rowOrigin, showRowMarks, sidebarMode, SidebarPreferences, views } from '../dsh-plugin/sidebar-view.mjs';
 import { projectSidebar } from '../dsh-plugin/sidebar-projection.mjs';
 
 const row = {
@@ -483,6 +483,16 @@ test('native sidebar decorations use only imported session summaries and actual 
   assert.equal(sidebarMode('workspace', 'devices'), 'devices');
   assert.equal(sidebarMode('workspace-tree', 'agents'), null);
   assert.equal(sidebarMode('flat', 'agents'), null);
+});
+
+test('Agent headings suppress repeated logos, but flat lists can reuse the same underlying groups', () => {
+  const group = (name: string) => ({ workspaceId: 'agent-connect-view/' + name });
+  const agents = [group('dsh'), group('agent/mac'), group('agent/remote')];
+  assert.equal(showRowMarks('workspace', agents), false);
+  assert.equal(showRowMarks('flat', agents), true);
+  assert.equal(showRowMarks('workspace', [group('device/localhost')]), true);
+  assert.equal(showRowMarks('workspace-tree', [group('project/remote')]), true);
+  assert.equal(showRowMarks('workspace', agents), false);
 });
 
 test('changing native views never tombstones a group and carries forward pin and archive updates', async () => {

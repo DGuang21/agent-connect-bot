@@ -1,15 +1,21 @@
 import React, { useMemo } from 'react';
 import { AgentAccess, AgentChoice } from './new-conversation.jsx';
 import { registerNewConversation } from './draft-client.mjs';
-import { groupMarks, rowOrigin, views } from './sidebar-view.mjs';
+import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
-function AgentMark({ sessionId, useSessions, position }) {
+function AgentMark({ sessionId, useSessions, useShowRowMarks }) {
+  const visible = useShowRowMarks(value => value);
+  if (!visible || !sessionId.startsWith('agent-connect-')) return null;
+  return <SessionMark sessionId={sessionId} useSessions={useSessions} />;
+}
+
+function SessionMark({ sessionId, useSessions }) {
   const origin = useSessions(list => rowOrigin(list, sessionId));
   const src = origin && brandIcon(origin.provider);
   if (!src) return null;
-  return <img data-ac-agent-mark={position} src={src} alt={origin.agent} draggable={false} width={16} height={16} />;
+  return <img data-ac-agent-mark="" src={src} alt={origin.agent} draggable={false} width={16} height={16} />;
 }
 
 // The native group heading has no icon slot. Decorate only our own virtual
@@ -32,12 +38,25 @@ function GroupMarks({ useSessions, useWorkspaces }) {
 // DSH owns the list, focus, ordering, status and row actions.
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
   registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />);
-  for (const position of ['leading', 'trailing']) {
-    const name = 'sidebar.session.row.' + position;
-    ctx.slots.inject(name, () => ctx.slots.register({
-      name, id: 'agent-connect.mark', order: 20, inject: () => ({ position }),
-    }, AgentMark));
-  }
+  const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
+  // Only the idle leading seat. DSH replaces it with its own status when
+  // needed. Share one layout subscription across all visible rows.
+  const name = 'sidebar.session.row.leading';
+  ctx.slots.inject(name, function* () {
+    const view = nativeView();
+    const list = ctx.workspaces.list;
+    const visible = storeFactory(false);
+    function update() {
+      const next = showRowMarks(view?.getSnapshot().groupBy, list.getSnapshot().items);
+      if (visible.getSnapshot() !== next) visible.set(next);
+    }
+    update();
+    if (view) yield view.subscribe(update);
+    yield list.subscribe(update);
+    yield ctx.slots.register({
+      name, id: 'agent-connect.mark', order: 20, inject: () => ({ hooks: { showRowMarks: visible } }),
+    }, AgentMark);
+  });
   if (ctx.sessions.fork) extend(ctx, ctx.sessions, 'fork', original => async request => {
     if (!request.sessionId?.startsWith('agent-connect-') || request.origin === 'side') return original(request);
     // DSH's sidebar command creates a copy but normally keeps the parent selected.
@@ -53,7 +72,6 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   const state = storeFactory(null);
   let revision = 0;
   let pending = Promise.resolve();
-  const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
   async function select(mode, activate = true) {
     const current = ++revision;
     // Apply rapid choices in order: the host persists them and broadcasts

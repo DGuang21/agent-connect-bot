@@ -6,6 +6,9 @@ import {
   SegmentedControl,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import { Status, useRequest } from './requests.jsx';
+import { brandIcon } from './brand.mjs';
+
+const insightTitle = '上下文洞察';
 
 const categories = { user: '提问', assistant: '回复', tool: '工具与文件', agents: '协作', system: '系统' };
 const states = {
@@ -422,7 +425,7 @@ function Detail({ sid, ctx, agent, back, section, setSection, inspect, pages, se
   return (
     <>
       <Header
-        title={agent?.name || d?.title || '远程上下文'}
+        title={agent?.name || d?.title || insightTitle}
         detail={detail}
         query={q}
         back={back}
@@ -504,27 +507,44 @@ function Detail({ sid, ctx, agent, back, section, setSection, inspect, pages, se
 
 // The native statistics store deduplicates protocol snapshots and usage events.
 // This endpoint only reads local records when refresh is not set.
-function Week({ query }) {
-  const d = query.data;
-  const [picked, setPicked] = useState(null);
-  if (!d?.days?.length || !d.total) return null;
-  const peak = Math.max(1, ...d.days.map((x) => x.total));
-  const date = (day) =>
-    new Date(day.date * 1000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
-  const selected = d.days.find((x) => x.date === picked);
+function Usage({ query, period, onPeriod }) {
+  const id = useId();
   return (
     <div className="aci-block">
-      <div className="aci-row">
-        <h3>近 7 天 · 全部 Agent</h3>
-        <small>
-          {selected && date(selected) + ' · '}
-          {fmt((selected || d).total)} Token
-        </small>
+      <div className="aci-row aci-range">
+        <h3>Token 用量</h3>
+        <SegmentedControl id={id} label="统计范围" value={period} onChange={onPeriod}
+          options={['今天', '7 天', '30 天'].map(value => ({ value, label: value }))} />
       </div>
-      <div className="aci-week">
-        {d.days.map((day) => (
+      <Status {...query} />
+      {!query.error && query.data && (query.data.total
+        ? <UsageChart key={period} data={query.data} />
+        : <small>这段时间还没有同步到用量记录。</small>)}
+    </div>
+  );
+}
+
+function UsageChart({ data: d }) {
+  const [picked, setPicked] = useState(null);
+  const days = d.days || [];
+  const peak = Math.max(1, ...days.map((x) => x.total));
+  const date = (day) =>
+    new Date(day.date * 1000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+  const selected = days.find((x) => x.date === picked);
+  const cache = d.input && d.cached != null ? Math.round(100 * d.cached / d.input) + '%' : '—';
+  return (
+    <>
+      <div className="aci-metrics aci-use">
+        <div><small>合计</small><b>{fmt(d.total)}</b></div>
+        <div><small>输入</small><b>{fmt(d.input)}</b></div>
+        <div><small>输出</small><b>{fmt(d.output)}</b></div>
+        <div title={'缓存输入 ' + fmt(d.cached)}><small>输入缓存命中率</small><b>{cache}</b></div>
+      </div>
+      {days.length > 1 && <div className="aci-week" style={{ '--days': days.length }}>
+        {days.map((day, i) => (
           <button
             key={day.date}
+            aria-label={date(day) + ' · ' + fmt(day.total) + ' Token'}
             aria-pressed={picked === day.date}
             onClick={() => setPicked(picked === day.date ? null : day.date)}
             title={date(day) + ' · ' + fmt(day.total) + ' Token'}
@@ -532,51 +552,50 @@ function Week({ query }) {
             <span>
               <i style={{ height: width(day.total, peak) }} />
             </span>
-            <small>{date(day)}</small>
+            <small>{days.length <= 7 || i % 7 === 2 ? date(day) : ''}</small>
           </button>
         ))}
-      </div>
+      </div>}
+      {selected && <small role="status">{date(selected)} · {fmt(selected.total)} Token</small>}
       <div className="aci-legend">
-        {d.agents.slice(0, 6).map((a, i) => (
+        {(d.agents || []).slice(0, 6).map((a, i) => (
           <span key={i}>
             {a.name} <b>{fmt(a.total)}</b>
           </span>
         ))}
       </div>
       <small>
-        按本机已同步且带日期的用量记录统计。
+        统计全部 Agent 在本机已同步的带日期记录。
         {d.estimate && '其中 ' + fmt(d.priced) + ' Token 估算费用为 ' + d.estimate + '。'}
       </small>
-    </div>
+    </>
   );
 }
 
-function Overview({ ctx, choose }) {
-  const week = useRequest('usage', { period: '7 天' });
+function Overview({ ctx, choose, filters, change }) {
+  const { filter, search, limit, device, period } = filters;
+  const usage = useRequest('usage', { period });
   const q = useRequest('tools', { action: 'contextOverview' }, () => 15000);
-  const [filter, setFilter] = useState(''),
-    [search, setSearch] = useState(''),
-    [limit, more] = useState(30);
   const rows = q.error ? [] : q.data || [];
   const agents = [...new Set(rows.map((r) => r.agent))];
-  const [device, setDevice] = useState('');
   const deviceNames = new Map(rows.map((r) => [r.deviceId, r.device]));
+  const query = search.trim().toLowerCase();
   const filtered = rows.filter(
     (r) =>
       (!filter || filter === r.agent) &&
       (!device || device === r.deviceId) &&
-      [r.title, r.device, r.model].join(' ').toLowerCase().includes(search.trim().toLowerCase()),
+      (!query || [r.title, r.device, r.model].join(' ').toLowerCase().includes(query)),
   );
   return (
     <>
       <Header
-        title="远程上下文洞察"
-        detail={agents.length + ' 类 Agent · ' + deviceNames.size + ' 台接入设备'}
+        title={insightTitle}
+        detail={'Agent Connect · ' + agents.length + ' 类 Agent · ' + deviceNames.size + ' 个连接'}
         query={{
           ...q,
           load: () => {
             q.load();
-            week.load();
+            usage.load();
           },
         }}
       />
@@ -598,22 +617,26 @@ function Overview({ ctx, choose }) {
           <b>{rows.filter((s) => !s.online).length}</b>
         </div>
       </div>
-      <Week query={week} />
+      <Usage query={usage} period={period} onPeriod={period => change({ period })} />
+      <div className="aci-row aci-list-title">
+        <h3>会话明细</h3>
+        <small>{fmt(filtered.length)} 条会话</small>
+      </div>
       <div className="aci-filter aci-search">
         <input
           type="search"
           aria-label="搜索会话"
           placeholder="搜索对话、设备或模型"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => change({ search: e.target.value, limit: 30 })}
         />
-        <select aria-label="筛选 Agent" value={filter} onChange={(e) => setFilter(e.target.value)}>
+        <select aria-label="筛选 Agent" value={filter} onChange={(e) => change({ filter: e.target.value, limit: 30 })}>
           <option value="">全部 Agent</option>
           {agents.map((a) => (
             <option key={a}>{a}</option>
           ))}
         </select>
-        <select aria-label="筛选设备" value={device} onChange={(e) => setDevice(e.target.value)}>
+        <select aria-label="筛选设备" value={device} onChange={(e) => change({ device: e.target.value, limit: 30 })}>
           <option value="">全部设备</option>
           {[...deviceNames].map(([id, name]) => (
             <option key={id} value={id}>
@@ -625,6 +648,7 @@ function Overview({ ctx, choose }) {
       <div>
         {filtered.slice(0, limit).map((r) => (
           <div className="aci-session" key={r.id}>
+            {r.provider && brandIcon(r.provider) && <img src={brandIcon(r.provider)} alt="" width={20} height={20} />}
             <button className="aci-title" onClick={() => choose(r.id)}>
               <strong>{r.title}</strong>
               <small>
@@ -647,7 +671,7 @@ function Overview({ ctx, choose }) {
       </div>
       {!filtered.length && q.data && <small>没有匹配的 Agent 对话。</small>}
       {filtered.length > limit && (
-        <button className="aci-link" onClick={() => more(limit + 30)}>
+        <button className="aci-link" onClick={() => change({ limit: limit + 30 })}>
           显示更多会话
         </button>
       )}
@@ -655,8 +679,9 @@ function Overview({ ctx, choose }) {
   );
 }
 
-function Insights({ ctx, sid }) {
+function Insights({ ctx, sid, globalPage = false }) {
   const [pages, setPages] = useState([]);
+  const [filters, setFilters] = useState({ filter: '', device: '', search: '', limit: 30, period: '7 天' });
   const [selected, setSelected] = useState(sid?.startsWith('agent-connect-') ? sid : '');
   const [section, setSection] = useState('summary'),
     [agent, setAgent] = useState(null);
@@ -671,7 +696,7 @@ function Insights({ ctx, sid }) {
         setSection('summary');
       };
   return (
-    <section className="aci" aria-label="远程上下文洞察">
+    <section className={globalPage ? 'aci aci-global' : 'aci'} aria-label={insightTitle}>
       <div className="aci-body">
         {selected ? (
           <Detail
@@ -683,7 +708,8 @@ function Insights({ ctx, sid }) {
             }}
           />
         ) : (
-          <Overview ctx={ctx} choose={setSelected} />
+          <Overview ctx={ctx} choose={setSelected} filters={filters}
+            change={patch => setFilters(previous => ({ ...previous, ...patch }))} />
         )}
       </div>
     </section>
@@ -695,7 +721,16 @@ export function registerInsights(ctx) {
     kind = 'ac-context';
   const panel = ({ insightSession }) => <Insights ctx={ctx} key={insightSession} sid={insightSession} />;
   const inject = (insightSession) => ({ insightSession });
-  const label = () => '远程洞察';
+  const label = () => insightTitle;
+  // A global launcher targets DSH's central panel, independent of the
+  // selected conversation. Only mounting that panel requests the overview.
+  ctx.slots.inject('main', () =>
+    ctx.slots.register({ name: 'main', key: id }, () => <Insights ctx={ctx} globalPage />),
+  );
+  ctx.slots.inject('sidebar.panellist', () =>
+    ctx.slots.register({ name: 'sidebar.panellist', id, order: 20, label },
+      ({ size }) => <IconDataOutlineRegular size={size} />),
+  );
   ctx.slots.inject('conversation.view', () =>
     ctx.slots.register({ name: 'conversation.view', id, order: 34, label, inject }, panel),
   );
@@ -723,7 +758,7 @@ export function registerInsights(ctx) {
   ctx.effect(() =>
     ctx.commandUi.register({
       name: kind,
-      label: () => '远程上下文洞察',
+      label,
       available: (s) => s.sessionId?.startsWith('agent-connect-'),
       ui: { kind: 'action', run: () => ctx.sidebarRight.openTab(kind) },
     }),

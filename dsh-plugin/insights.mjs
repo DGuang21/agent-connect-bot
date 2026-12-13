@@ -172,6 +172,7 @@ export function overview(source) {
       id,
       title: clip(title, 140),
       agent: o.agent,
+      provider: o.provider,
       device: o.device,
       deviceId: o.id,
       online: summary.agentAvailable,

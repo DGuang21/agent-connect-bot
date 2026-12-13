@@ -453,16 +453,14 @@
   height: 16px;
   border-radius: 4px;
 }
-/* DSH reserves the leading cell for unread, running, approval and schedule
-   marks. Use the trailing decoration only while that cell is unavailable. */
+/* Keep the scheduled-task clock in the shared idle seat when present. */
 [data-ac-agent-mark] {
   display: block;
   flex: none;
   pointer-events: none;
   border-radius: 3px;
 }
-[data-session-schedule-mark] ~ [data-ac-agent-mark="leading"],
-[data-row-key^="session:agent-connect-"]:has([data-ac-agent-mark="leading"]):not(:has([data-session-schedule-mark])) [data-ac-agent-mark="trailing"] {
+[data-row-key^="session:agent-connect-"]:has([data-session-schedule-mark]) [data-ac-agent-mark] {
   display: none;
 }
 .ac-seat.ac-destination {

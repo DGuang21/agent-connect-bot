@@ -16,6 +16,12 @@ export function rowOrigin(list, id) {
   return list.byId[id]?.projectionValues?.agentConnectOrigin;
 }
 
+// The flat list reuses the last workspace feed. Inspect the active DSH
+// layout as well as the actual headings, including during a view change.
+export function showRowMarks(layout, items) {
+  return layout === 'flat' || !items.some(({ workspaceId }) => workspaceId.startsWith('agent-connect-view/agent/'));
+}
+
 // Read group identities from DSH's index even when a group is collapsed.
 // No binding, conversation history or per-row remote lookup is involved.
 export function groupMarks(items, list) {
