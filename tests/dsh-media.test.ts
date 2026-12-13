@@ -1,3 +1,4 @@
+import { AssistantImages, imageParts } from '../dsh-plugin/assistant-images.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
@@ -232,4 +233,61 @@ test('account menu abbreviates long email addresses, day labels and the five min
   assert.equal(resetLabel(new Date(2027, 0, 1, 2, 3), now), '明天 02:03');
   assert.equal(needsQuotaRead([{ updatedAt: now.toISOString() }], now.getTime() + 290000), false);
   assert.equal(needsQuotaRead([{ updatedAt: now.toISOString() }], now.getTime() + 310000), true);
+});
+
+test('assistant images use the origin workspace, persist DSH receipts and survive an offline reload', async () => {
+  const { ctx, saved } = fixture();
+  const shown = new Map();
+  const row = { provider: 'codex', id: 'original', cwd: '/repo', deviceId: 'mac' };
+  const rows = new Map([['sid', { row }]]);
+  const requests: any[] = [];
+  const source = {
+    ctx, rows, media: new MediaHistory(ctx, shown),
+    call: async (method: string, params: any) => {
+      requests.push([method, params]);
+      return { path: params.path, dataBase64: bytes.toString('base64') };
+    },
+  };
+  const images = new AssistantImages(source);
+  const text = '截图\n![DSH 升级成功](/api/file?path=%2Frepo%2Fnew%20(1).png)\n完成';
+  const message = { id: 'm', content: [{ type: 'text', text }] };
+  const frame = { type: 'event', event: { type: 'assistant/message', data: { message } } };
+  const [view, page] = await Promise.all([images.project('sid', frame), images.project('sid', { cursor: 10, records: [frame] })]);
+  const content = view.event.data.message.content;
+  assert.deepEqual(requests, [['studio', { action: 'artifact', key: 'original', path: '/repo/new (1).png' }]]);
+  assert.deepEqual(content.map((b: any) => b.type), ['text', 'image', 'text']);
+  assert.equal(content[0].text, '截图\n');
+  assert.equal(message.content[0].text, text);
+  const id = content[1].attachment.attachmentId;
+  assert.deepEqual(saved.get(id), bytes);
+  assert.equal(page.cursor, 10);
+  assert.deepEqual(page.records[0], view);
+  shown.clear();
+  const offline = new AssistantImages({ ...source, media: new MediaHistory(ctx, shown), call: () => { throw Error('offline'); } });
+  assert.deepEqual(await offline.project('sid', frame), view);
+  assert.equal(shown.get('sid').get(id).name, 'new (1).png');
+  assert.equal(offline.project('foreign', frame), frame);
+  assert.equal(shown.has('foreign'), false);
+});
+
+test('image resolution accepts DSH and provider paths, ignores code and never opens unrelated files', async () => {
+  const target = (ref: string) => {
+    const part = imageParts('![x](' + ref + ')', '/repo')?.[0];
+    return part && 'target' in part ? part.target?.path : undefined;
+  };
+  for (const ref of ['file:///repo/a.jpg', 'a.jpg', 'sandbox:/repo/a.jpg', 'dsh-app://app/api/file?path=/repo/a.jpg'])
+    assert.equal(target(ref), '/repo/a.jpg');
+  for (const ref of ['../a.jpg', '/elsewhere/a.png', '/api/file?path=%2Fetc%2Fa.jpg', 'https://example.org/a.jpg', 'secret.json'])
+    assert.equal(target(ref), undefined);
+  for (const value of ['`![x](a.png)`', '```md\n![x](a.png)\n```', '![x](https://example.org/a.png)', '[x](a.png)'])
+    assert.equal(imageParts(value, '/repo'), undefined);
+  const row = { provider: 'kimi', id: 'kimi', cwd: '/repo' };
+  const images = new AssistantImages({
+    rows: new Map([['s', { row }]]), media: new MediaHistory({}, new Map()),
+    call: async () => ({ path: '/elsewhere', dataBase64: 'YQ==' }),
+  });
+  const text = '![missing](a.png) ![outside](../a.jpg)';
+  const event = { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } };
+  const result = await images.project('s', { event });
+  assert.deepEqual(result.event.data.message.content.map((b: any) => b.text), ['[missing](a.png)', ' ', 'outside']);
 });

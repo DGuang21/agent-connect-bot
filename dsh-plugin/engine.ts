@@ -256,6 +256,13 @@ async function studio(p: any): Promise<any> {
 
 const watches = new Map<string, () => void>();
 async function dispatch(method: string, params: any) {
+  if (params?.mentionContext && ['send', 'steer', 'dshDispatch'].includes(method)) {
+    const { textDispatch, bound } = dshSettings(params.key);
+    if (!textDispatch && !params.dispatch && !bound)
+      throw Error('当前会话未启用 Agent 调度，请在连接设置中开启后再提及远程 Agent');
+    // Draft handoffs must keep the user's original text in the task journal.
+    if (method !== 'dshDispatch') params.text = params.mentionContext + params.text;
+  }
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   if (method === 'kimiAttachment') {

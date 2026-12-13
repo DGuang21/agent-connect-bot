@@ -81,7 +81,7 @@ export async function runTool(source, input) {
   }
   if (action === 'agentTargets') {
     return draftTargets(source).devices.filter(d => d.online && !d.local).map(d => ({
-      id: d.id, label: d.label, online: true, projects: d.projects.slice(0, 1),
+      agent: d.agent,
     }));
   }
   if (action === 'dispatchGroup') {

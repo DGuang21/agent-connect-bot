@@ -1,3 +1,4 @@
+import { mentionContext } from './mentions.mjs';
 import { randomUUID } from 'node:crypto';
 import { agentNames } from './origin.mjs';
 import { sessionId } from './history.mjs';
@@ -95,11 +96,13 @@ export async function dispatchDraft(ctx, source, input) {
     ? await source.uploads.includeLocal(text, device, cwd, resolved)
     : text;
   const mediaId = resolved.blocks?.length ? randomUUID() : undefined;
+  const hint = mentionContext(prompt, cwd);
   const result = await source.call('dshDispatch', {
     source: draftId,
     deviceId,
     cwd,
     requestKey,
+    ...(hint && { mentionContext: hint }),
     prompt: prompt.trim() ? prompt : '请查看附件',
     ...(mediaId && { mediaId }),
     ...(input.model && { model: input.model, effort: input.effort }),

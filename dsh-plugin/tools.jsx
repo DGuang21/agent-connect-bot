@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
+import { mentionOptions, mentionRef } from './mentions.mjs';
 import { maxMembers } from './task-group.mjs';
 import { brandIcon } from './brand.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
@@ -804,16 +805,13 @@ export function registerStudio(ctx) {
     }
     const devices = await suggestions.data;
     if (signal?.aborted) return [];
-    return [
-      ...devices.filter(d => d.online && !d.local).map(d => ({
-        id: d.id, label: d.label, detail: d.projects[0] || '选择远程项目',
-        member: { deviceId: d.id, cwd: d.projects[0] || '' },
-      })),
-      { id: 'cluster', label: 'Agent 集群', detail: '并行分工，汇总回复', cluster: true },
-      { id: 'tasks', label: '任务调度', detail: '等待、异步并发与任务记录' },
-    ];
+    return mentionOptions(devices.map(d => d.agent));
   };
-  const pick = (sid, option) => openPane(ctx, sid, 'ac-tasks', option);
+  const pick = (sid, option) => {
+    const input = ctx.conversation.input.for(ctx.sessions.binding(sid).ctx);
+    // DSH consumes /agent after onSelect resolves. Insert into the cleared span.
+    setTimeout(() => { if (input.addReferences([mentionRef(option.label)])) input.focus(); }, 0);
+  };
   ctx.effect(() => ctx.commandUi.register({
     name: 'agent', label: () => '调度远程 Agent', available,
     ui: { kind: 'popupSelect', searchMode: 'fuzzy-label', options: targets,
@@ -821,18 +819,18 @@ export function registerStudio(ctx) {
   }));
   ctx.inject(['inputTriggers'], scope => {
     scope.effect(() => scope.inputTriggers.registerSource({
-      trigger: '@', name: '远程 Agent', order: 0.5,
+      trigger: '@', name: 'ac-agent', order: 0.5, showGroupTitle: false,
       async candidates(session, { query, quoted, drilled, signal }) {
         if (!available(session) || quoted || drilled || query.includes('/')) return [];
         const options = await targets(session, signal).catch(() => []);
-        return options.filter(o => ('agent ' + o.label).toLowerCase().includes(query.toLowerCase())).map(o => ({
-          name: o.label, description: o.detail, value: JSON.stringify(o),
+        return options.filter(o => o.label.toLowerCase().includes(query.toLowerCase())).map(o => ({
+          name: o.label, description: o.detail, section: '远程 Agent', value: o.label,
         }));
       },
-      onPick({ candidate, session }) {
-        pick(session.sessionId, JSON.parse(candidate.value));
-        return { text: '' };
+      onPick({ candidate }) {
+        return { insert: mentionRef(candidate.name) };
       },
+      codec: { clipboardText: ref => ref, serialize: async ref => ref },
     }));
   });
   const commands = [

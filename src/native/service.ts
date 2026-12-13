@@ -508,7 +508,8 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           dispatchJournal.update(record.id, { taskId: row.id }); await persistDispatch();
           let conversationId = row.id;
           if (firstSend) {
-            const sent = await command('send', { key: row.id, text: prompt, messageId: record.id, options: firstSend });
+            const text = internal && typeof a.mentionContext === 'string' ? a.mentionContext + prompt : prompt;
+            const sent = await command('send', { key: row.id, text, messageId: record.id, options: firstSend });
             conversationId = sent?.key || row.id;
           } else {
             const entry = await pool.ready(open(row.id));
@@ -917,8 +918,8 @@ Object.assign(globalThis, { agentDispatch: (id: string, method: string, raw: str
 // Host adapters share these protocol entry points with the native client.
 // Read only the desktop fields used by owner-only DSH routes. In particular
 // never include saved environment values, API keys or the dispatch journal in settings.
-export function dshSettings() {
-  return { textDispatch: preferences.textDispatch !== false, tasksAllowed: !!preferences.aiAccess?.allowTasks };
+export function dshSettings(key?: string) {
+  return { ...(key && { bound: !!preferences.dispatchSessions?.[key] }), textDispatch: preferences.textDispatch !== false, tasksAllowed: !!preferences.aiAccess?.allowTasks };
 }
 export function dshTasks() { return dispatchJournal.rows; }
 export function dshPending(key: string) { return textDispatch.pending(key); }

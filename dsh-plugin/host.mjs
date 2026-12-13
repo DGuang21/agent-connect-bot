@@ -1,3 +1,5 @@
+import { installMentions } from './native-mentions.mjs';
+import { mentionContext } from './mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
 import { originOf } from './origin.mjs';
@@ -5,6 +7,7 @@ import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
 import { registerPreferences } from './preferences.mjs';
 import { bindDesktop, selectModel } from './desktop.mjs';
+import { AssistantImages } from './assistant-images.mjs';
 import { MediaHistory, mediaItems } from './media-history.mjs';
 import { Uploads } from './uploads.mjs';
 import { Worker } from './worker.mjs';
@@ -146,6 +149,7 @@ export class SessionSource {
   constructor(ctx, factory = (event, exit) => new Worker(event, exit)) {
     this.ctx = ctx;
     this.uploads = new Uploads(ctx.attachments);
+    this.images = new AssistantImages(this);
     this.media = new MediaHistory(ctx, this.attachments, (id, turn, item, fileId) => {
       const row = this.rows.get(id)?.row;
       if (row?.provider === 'kimi') return this.call('kimiAttachment', {key:row.id, turn, item, fileId});
@@ -550,16 +554,16 @@ export class SessionSource {
           opened = true;
           generation = thread.history.generation;
           const summary = this.rows.get(id).summary;
-          yield thread.history.opening(request, {
+          yield this.images.project(id, thread.history.opening(request, {
             ...summary,
             projections: { ...summary.projections, values: { ...summary.projections.values, inbox: this.inbox(id) } },
-          });
+          }));
         } else if (overflow) throw Error('会话积压过多，请重新打开以同步');
         else if (opened && queue.length) {
           const batch = queue;
           queue = [];
           for (const frame of batch)
-            if (frame.type !== 'assistant-stream' || request.assistantStream) yield frame;
+            if (frame.type !== 'assistant-stream' || request.assistantStream) yield frame.type === 'event' ? this.images.project(id, frame) : frame;
         } else
           await new Promise((resolve) => {
             wake = resolve;
@@ -599,7 +603,7 @@ export class SessionSource {
           await thread.paging;
         }
       }
-      return h.page(request);
+      return await this.images.project(request.address.sessionId, h.page(request));
     } finally {
       done();
     }
@@ -661,9 +665,11 @@ export class SessionSource {
       const history = this.threads.get(id)?.history;
       undo = history?.expect(request.requestId, text, blocks);
       const selection = this.selections.get(id);
+      const hint = mentionContext(text, row.cwd);
       await this.call(steer ? 'steer' : 'send', {
         key: row.id,
         text,
+        ...(hint && { mentionContext: hint }),
         messageId: request.requestId,
         submittedAt: request.submittedAt,
         options: {
@@ -698,6 +704,7 @@ export class SessionSource {
 
 export function apply(ctx) {
   const source = new SessionSource(ctx);
+  const nativePrompt = installMentions(ctx, source);
   installWorkspace(ctx, source);
   ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {
     forgeEndpoint(forgeCtx, new RemoteForge(forgeCtx, source));
@@ -767,7 +774,8 @@ export function apply(ctx) {
     },
     follow: routed((r, s) => source.follow(r, s)),
     page: routed((r) => source.page(r)),
-    prompt: routed((r) => source.write('prompt', r)),
+    prompt: (original, request, ...args) => request.sessionId?.startsWith(prefix)
+      ? source.write('prompt', request) : nativePrompt(original, request, ...args),
     cancel: routed((r) => source.write('cancel', r)),
     async create(original, request, ...args) {
       if (!request.workspaceId?.startsWith(prefix)) return routed(unsupported)(original, request, ...args);
