@@ -5,6 +5,30 @@ export const views = [
 ];
 const supported = mode => views.some(view => view.mode === mode);
 
+// DSH stores its own layout. Only the workspace layout uses Agent Connect's
+// group headings. A tree or a flat list must keep its own checkmark.
+export function sidebarMode(layout, mode) {
+  return layout === 'workspace' && supported(mode) ? mode : null;
+}
+
+export function rowOrigin(list, id) {
+  if (!id?.startsWith('agent-connect-')) return;
+  return list.byId[id]?.projectionValues?.agentConnectOrigin;
+}
+
+// Read group identities from DSH's index even when a group is collapsed.
+// No binding, conversation history or per-row remote lookup is involved.
+export function groupMarks(items, list) {
+  const marks = [];
+  for (const { workspaceId, sessionIds } of items) {
+    if (workspaceId === 'agent-connect-view/dsh') marks.push([workspaceId, 'deepseek']);
+    if (!workspaceId.startsWith('agent-connect-view/agent/')) continue;
+    const provider = rowOrigin(list, sessionIds[0])?.provider;
+    if (provider) marks.push([workspaceId, provider]);
+  }
+  return marks;
+}
+
 export class SidebarPreferences {
   state = { mode: 'agents' };
   queue = Promise.resolve();

@@ -7,8 +7,8 @@ import type { ChatAgent } from '../src/core/agent';
 import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
 import { SessionSource, promptChange } from '../dsh-plugin/host.mjs';
-import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
-import { SidebarPreferences, views } from '../dsh-plugin/sidebar-view.mjs';
+import { deviceProjects, followProjects } from '../dsh-plugin/workspaces.mjs';
+import { groupMarks, rowOrigin, sidebarMode, SidebarPreferences, views } from '../dsh-plugin/sidebar-view.mjs';
 import { projectSidebar } from '../dsh-plugin/sidebar-projection.mjs';
 
 const row = {
@@ -463,6 +463,69 @@ test('old custom groups fall back to the native Agent view, with only built-in m
   await prefs.select('projects');
   assert.deepEqual(saved, [{ mode: 'projects' }]);
   await prefs.close();
+});
+
+test('native sidebar decorations use only imported session summaries and actual Agent headings', () => {
+  const id = sessionId(row.id);
+  const origin = { provider: 'kimi', agent: 'Kimi Code' };
+  const summary = { projectionValues: { agentConnectOrigin: origin } };
+  const list = { byId: { [id]: summary, native: summary } };
+  assert.equal(rowOrigin(list, id), origin);
+  assert.equal(rowOrigin(list, 'native'), undefined);
+  assert.equal(rowOrigin(list, 'agent-connect-missing'), undefined);
+  const items = ['native', 'agent-connect-view/project/kimi', 'agent-connect-view/agent/mac', 'agent-connect-view/dsh']
+    .map(workspaceId => ({ workspaceId, sessionIds: [id] }));
+  assert.deepEqual(groupMarks(items, list), [
+    ['agent-connect-view/agent/mac', 'kimi'],
+    ['agent-connect-view/dsh', 'deepseek'],
+  ]);
+  assert.equal(sidebarMode('workspace', 'agents'), 'agents');
+  assert.equal(sidebarMode('workspace', 'devices'), 'devices');
+  assert.equal(sidebarMode('workspace-tree', 'agents'), null);
+  assert.equal(sidebarMode('flat', 'agents'), null);
+});
+
+test('changing native views never tombstones a group and carries forward pin and archive updates', async () => {
+  const id = sessionId(row.id);
+  const controller = new AbortController();
+  const workspace = { workspaceId: 'real', path: row.cwd, sessionIds: ['local'] };
+  const source = {
+    preferences: { state: { mode: 'agents' } },
+    localIds: new Set(['local']),
+    rows: new Map([[id, { row, summary: { projections: { values: {
+      agentConnectOrigin: { agent: 'Kimi Code', provider: 'kimi', local: true, id: 'mac', deviceId: 'localhost' },
+    } } } }]]),
+    groupListeners: new Set<() => void>(),
+  };
+  async function* original(signal: AbortSignal) {
+    yield { type: 'baseline', value: { items: [workspace], archivedSessionIds: [], pinnedSessionIds: [] } };
+    yield { type: 'pinned', pinnedSessionIds: ['local'] };
+    yield { type: 'archived', archivedSessionIds: ['archived'] };
+    if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  }
+  const feed = followProjects(source, original, controller.signal);
+  const next = async () => (await feed.next()).value;
+  try {
+    const first = await next();
+    assert.equal(first.type, 'baseline');
+    assert.equal((await next()).type, 'pinned');
+    assert.equal((await next()).type, 'archived');
+    for (const mode of ['projects', 'devices', 'projects', 'agents', 'devices', 'agents']) {
+      source.preferences.state.mode = mode;
+      source.groupListeners.forEach(change => change());
+      const frame = await next();
+      assert.equal(frame.type, 'replace');
+      assert.deepEqual(frame.value.pinnedSessionIds, ['local']);
+      assert.deepEqual(frame.value.archivedSessionIds, ['archived']);
+      assert.deepEqual(frame.value.items.flatMap((w: typeof workspace) => w.sessionIds).sort(), [id, 'local'].sort());
+      if (mode === 'agents') assert.deepEqual(frame.value.items, first.value.items);
+      if (mode === 'projects') assert.equal(frame.value.items[0].workspaceId, 'real');
+    }
+  } finally {
+    controller.abort();
+    await feed.return(undefined);
+  }
+  assert.equal(source.groupListeners.size, 0);
 });
 
 test('the native workspace feed projects Agents, devices and projects without changing the catalog', () => {

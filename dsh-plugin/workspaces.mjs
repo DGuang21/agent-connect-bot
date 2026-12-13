@@ -43,7 +43,7 @@ export async function* followProjects(source, original, signal) {
   let wake,
     failure,
     ended = false,
-    initialized = false,
+    baseline,
     previous;
   const notify = () => wake?.();
   const push = (frame) => {
@@ -51,15 +51,23 @@ export async function* followProjects(source, original, signal) {
     notify();
   };
   let nativeItems = [];
-  const changed = () => {
-    if (!initialized) return;
+  const changed = (deletedId) => {
+    if (!baseline) return;
     source.nativeProjects = nativeItems;
     const items = projectFeed(source, nativeItems);
     const next = new Map(items.map((w) => [w.workspaceId, w]));
+    // DSH tombstones a removed workspace for the lifetime of the client.
+    // Hiding a group (including its last device going away) is reversible.
+    // Replace membership atomically and keep the latest pin/archive sets.
+    if ([...previous.keys()].some(id => id !== deletedId && !next.has(id))) {
+      push({ type: 'replace', value: { ...baseline, items } });
+      previous = next;
+      return;
+    }
     for (const [id, view] of next)
       if (JSON.stringify(previous.get(id)) !== JSON.stringify(view))
         push({ type: 'upsert', workspace: view });
-    for (const id of previous.keys()) if (!next.has(id)) push({ type: 'remove', workspaceId: id });
+    if (previous.has(deletedId) && !next.has(deletedId)) push({ type: 'remove', workspaceId: deletedId });
     if (JSON.stringify([...previous.keys()]) !== JSON.stringify([...next.keys()]))
       push({ type: 'order', workspaceIds: [...next.keys()] });
     previous = next;
@@ -77,11 +85,12 @@ export async function* followProjects(source, original, signal) {
       for await (const frame of original(controller.signal)) {
         if (frame.type === 'baseline' || frame.type === 'replace') {
           await source.preferences?.ready;
-          nativeItems = frame.value.items;
+          const { items: received, ...metadata } = frame.value;
+          baseline = metadata;
+          nativeItems = received;
           source.nativeProjects = nativeItems;
           const items = projectFeed(source, nativeItems);
           previous = new Map(items.map((w) => [w.workspaceId, w]));
-          initialized = true;
           push({ ...frame, value: { ...frame.value, items } });
         } else if (frame.type === 'upsert') {
           const index = nativeItems.findIndex((w) => w.workspaceId === frame.workspace.workspaceId);
@@ -91,12 +100,16 @@ export async function* followProjects(source, original, signal) {
           changed();
         } else if (frame.type === 'remove') {
           nativeItems = nativeItems.filter((w) => w.workspaceId !== frame.workspaceId);
-          changed();
+          changed(frame.workspaceId);
         } else if (frame.type === 'order') {
           const order = new Map(nativeItems.map((w) => [w.workspaceId, w]));
           nativeItems = frame.workspaceIds.map((id) => order.get(id)).filter(Boolean);
           changed();
-        } else push(frame);
+        } else {
+          if (frame.type === 'pinned') baseline.pinnedSessionIds = frame.pinnedSessionIds;
+          if (frame.type === 'archived') baseline.archivedSessionIds = frame.archivedSessionIds;
+          push(frame);
+        }
       }
     } catch (e) {
       failure = e;

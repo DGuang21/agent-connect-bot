@@ -453,6 +453,18 @@
   height: 16px;
   border-radius: 4px;
 }
+/* DSH reserves the leading cell for unread, running, approval and schedule
+   marks. Use the trailing decoration only while that cell is unavailable. */
+[data-ac-agent-mark] {
+  display: block;
+  flex: none;
+  pointer-events: none;
+  border-radius: 3px;
+}
+[data-session-schedule-mark] ~ [data-ac-agent-mark="leading"],
+[data-row-key^="session:agent-connect-"]:has([data-ac-agent-mark="leading"]):not(:has([data-session-schedule-mark])) [data-ac-agent-mark="trailing"] {
+  display: none;
+}
 .ac-seat.ac-destination {
   max-width: min(52vw, 380px);
   gap: 6px;
