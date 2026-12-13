@@ -12,6 +12,7 @@
       "bundleIdentifier": "app.slax.connector",
       "appleTeamId": "8G3A932HJG",
       "infoPlist": {
+        "CADisableMinimumFrameDurationOnPhone": true,
         "ITSAppUsesNonExemptEncryption": false
       }
     },

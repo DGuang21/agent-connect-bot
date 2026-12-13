@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, RefreshControl, SectionList, Text, View } from 'react-native';
-import { Stack, router } from 'expo-router';
-import { Host, List, Section } from '@expo/ui/swift-ui';
-import { listStyle, refreshable } from '@expo/ui/swift-ui/modifiers';
+import { Stack, router, useIsFocused } from 'expo-router';
+import { Host, List, Section, Text as NativeText } from '@expo/ui/swift-ui';
+import { font, foregroundStyle, listStyle, refreshable } from '@expo/ui/swift-ui/modifiers';
 import type { SessionAction } from '../core/agent';
 import type { HubSession } from '../core/hub';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '../relay/protocol';
-import { agentName, deviceName, sessionSections, type ListGrouping } from './presentation';
+import { agentName, deviceName, createSectionView, type SessionSection, type ListGrouping } from './presentation';
 import { useListPreferences } from './preferences';
 import { deviceActions, runSessionAction } from './session-actions';
 import { ConnectionBanner } from './ui/status';
@@ -30,11 +30,16 @@ export default function Home() {
 function Conversations({ hostId, hostName }: { hostId: string; hostName: string }) {
   const { request, select } = useRelay();
   const listReady = useRelayState(s => s.listReady);
-  const snapshot = useRelayState(s => s.snapshot), online = useRelayState(s => s.connected && s.online);
+  // Ignore list churn behind the pushed chat. The store keeps syncing, and
+  // the first focused render reads the latest snapshot.
+  const focused = useIsFocused();
+  const snapshot = useRelayState(s => s.snapshot, (a, b) => !focused || a === b), online = useRelayState(s => s.connected && s.online);
   const prefs = useListPreferences(hostId), [search, setSearch] = useState(''), [refreshing, setRefreshing] = useState(false);
   const [actions, setActions] = useState<Record<string, readonly SessionAction[]>>({});
   const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, deviceName(d.name)])), [snapshot.devices]);
-  const sections = useMemo(() => sessionSections(snapshot, { scope: prefs.scope, running: prefs.running, unread: prefs.unread, search }, prefs.grouping), [snapshot, prefs.scope, prefs.running, prefs.unread, prefs.grouping, search]);
+  const project = useMemo(() => createSectionView(), []);
+  const query = useDeferredValue(search);
+  const sections = useMemo(() => project(snapshot, { scope: prefs.scope, running: prefs.running, unread: prefs.unread, search: query }, prefs.grouping), [project, snapshot, prefs.scope, prefs.running, prefs.unread, prefs.grouping, query]);
   const ready = snapshot.devices.filter(d => d.access === 'ready' && d.status === 'online').length;
   const scopes = useMemo((): { id: string; title: string }[] => [...new Set(snapshot.devices.map(d => d.provider as string))].map(id => ({ id, title: agentName(id) })).concat(snapshot.devices.map(d => ({ id: d.id, title: deviceName(d.name) }))), [snapshot.devices]);
   // Load each device's advertised actions once, in the background.
@@ -53,7 +58,16 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   }, [select]);
   const act = useCallback((s: HubSession, action: RowAction) => runSessionAction(request, s, action, (title, e) => Alert.alert(title, errorMessage(e))), [request]);
   const refresh = useCallback(async () => { setRefreshing(true); try { await request('refresh'); await new Promise(r => setTimeout(r, 600)); } catch (e) { Alert.alert('无法刷新', errorMessage(e)); } finally { setRefreshing(false); } }, [request]);
-  const more = useCallback(() => { if (snapshot.hasMore && online) void request('more').catch(() => {}); }, [snapshot.hasMore, online, request]);
+  const loadingMore = useRef(false);
+  const more = useCallback(() => {
+    if (loadingMore.current || !snapshot.hasMore || !online) return;
+    loadingMore.current = true;
+    void request('more').catch(() => {}).finally(() => { loadingMore.current = false; });
+  }, [snapshot.hasMore, online, request]);
+  const renderSession = useCallback((item: HubSession) => (
+    <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions}
+      open={open} act={act} onAppear={item === sections.at(-1)?.data.at(-1) ? more : undefined} />
+  ), [devices, actions, open, act, sections, more]);
   const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';
   const filtered = prefs.scope !== 'all' || prefs.running || prefs.unread;
   const empty = !online ? <Empty icon="wifiSlash" title="等待 Mac 连接" detail={`${hostName} 恢复中转后，对话会自动同步。`} />
@@ -92,15 +106,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     const total = sections.reduce((n, s) => n + s.data.length, 0);
     return <>{header}
       <View style={{ flex: 1 }}>
-        <Host style={{ flex: 1 }}>
-          <List modifiers={[listStyle(prefs.grouping === 'recent' ? 'plain' : 'insetGrouped'), refreshable(refresh)]}>
-            {sections.map(section => <Section key={section.id} title={section.title}>
-              <List.ForEach data={section.data} keyExtractor={s => s.id} estimatedItemSize={78}>
-                {({ item, index }) => <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions} open={open} act={act} onAppear={section === sections.at(-1) && index === section.data.length - 1 ? more : undefined} />}
-              </List.ForEach>
-            </Section>)}
-          </List>
-        </Host>
+        <SessionList sections={sections} plain={prefs.grouping === 'recent'} refresh={refresh} renderSession={renderSession} />
         {!total && <View pointerEvents="box-none" style={{ position: 'absolute', inset: 0 }}>{empty}</View>}
         <View style={{ position: 'absolute', left: 0, right: 0, top: 0 }}><ConnectionBanner /></View>
       </View>
@@ -109,8 +115,34 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   return <>{header}
     <SectionList sections={sections} keyExtractor={s => s.id} contentInsetAdjustmentBehavior="automatic" stickySectionHeadersEnabled
       renderSectionHeader={({ section }) => <Text style={{ paddingHorizontal: 16, paddingTop: 18, paddingBottom: 6, fontSize: 13, fontWeight: '600', color: color.secondary, backgroundColor: color.background }}>{section.title}</Text>}
-      renderItem={({ item }) => <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions} open={open} act={act} />}
+      renderItem={({ item }) => renderSession(item)}
       ListHeaderComponent={<ConnectionBanner />} ListEmptyComponent={empty} onEndReached={more} onEndReachedThreshold={0.5} contentContainerStyle={{ flexGrow: 1 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />} />
   </>;
 }
+
+// Each SwiftUI ForEach owns an independent pool, even for offscreen
+// sections. Use a single pool when grouping by many projects or devices.
+type Heading = { heading: string; id: string };
+type ListItem = HubSession | Heading;
+const listKey = (item: ListItem) => ('heading' in item ? 'h/' : 's/') + item.id;
+const SessionList = memo(function SessionList({ sections, plain, refresh, renderSession }: {
+  sections: SessionSection[]; plain: boolean; refresh(): Promise<void>; renderSession(item: HubSession): React.ReactElement;
+}) {
+  const pooled = useMemo(() => sections.length > 8
+    ? sections.flatMap<ListItem>(s => [{ heading: s.title, id: s.id }, ...s.data])
+    : null, [sections]);
+  const render = useCallback(({ item }: { item: ListItem }) => 'heading' in item
+    ? <NativeText modifiers={[font({ size: 15, weight: 'semibold' }), foregroundStyle({ type: 'hierarchical', style: 'secondary' })]}>{item.heading}</NativeText>
+    : renderSession(item), [renderSession]);
+  return <Host style={{ flex: 1 }}>
+    <List modifiers={[listStyle(plain || pooled ? 'plain' : 'insetGrouped'), refreshable(refresh)]}>
+      {pooled ? <List.ForEach data={pooled} keyExtractor={listKey} estimatedItemSize={72}>{render}</List.ForEach>
+        : sections.map((section, index) => <Section key={section.id} title={section.title}>
+          <List.ForEach data={section.data} keyExtractor={listKey} overscanCount={index ? 5 : 10} estimatedItemSize={78}>
+            {render}
+          </List.ForEach>
+        </Section>)}
+    </List>
+  </Host>;
+});

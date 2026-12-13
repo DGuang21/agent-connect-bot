@@ -10,5 +10,14 @@
         "credentialsSource": "remote"
       }
     }
+  },
+  "submit": {
+    "production": {
+      "ios": {
+        "ascAppId": "6846443874",
+        "appleTeamId": "8G3A932HJG",
+        "bundleIdentifier": "app.slax.connector"
+      }
+    }
   }
 }

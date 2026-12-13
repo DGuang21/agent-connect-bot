@@ -60,13 +60,13 @@ export function useRelay() {
 // Subscribe to one slice of the relay state; components re-render only when it changes.
 // The result is cached per store state, so a selector that derives a new array or
 // object cannot make useSyncExternalStore loop; it re-runs only when the state changes.
-export function useRelayState<T>(select: (state: MobileState) => T): T {
+export function useRelayState<T>(select: (state: MobileState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
   const { store } = useRelay(), cache = useRef<{ state: MobileState; select: (state: MobileState) => T; value: T } | null>(null);
   const read = () => {
     const c = cache.current;
     if (c && c.state === store.state && c.select === select) return c.value;
     const value = select(store.state);
-    cache.current = { state: store.state, select, value: c && Object.is(c.value, value) ? c.value : value };
+    cache.current = { state: store.state, select, value: c && equal(c.value, value) ? c.value : value };
     return cache.current.value;
   };
   return useSyncExternalStore(store.subscribe, read, read);

@@ -16,11 +16,11 @@ export const SessionRow = memo(function SessionRow({ session: s, device, actions
       <RNHostView matchContents><AgentIcon provider={s.provider} size={34} /></RNHostView>
       <VStack alignment="leading" spacing={3}>
         <HStack spacing={6}>
-          <Text modifiers={[font({ size: 16, weight: s.unread ? 'semibold' : 'regular' }), lineLimit(1)]}>{s.title || '新对话'}</Text>
+          <Text modifiers={[font({ size: 16, weight: s.unread ? 'semibold' : 'regular' }), lineLimit(1)]}>{s.title?.slice(0, 256) || '新对话'}</Text>
           <Spacer />
           <Text modifiers={[font({ size: 13 }), secondary]}>{relativeTime(s.updatedAt)}</Text>
         </HStack>
-        {!!s.preview && s.preview !== s.title && <Text modifiers={[font({ size: 14 }), secondary, lineLimit(1)]}>{s.preview}</Text>}
+        {!!s.preview && s.preview !== s.title && <Text modifiers={[font({ size: 14 }), secondary, lineLimit(1)]}>{s.preview.slice(0, 256)}</Text>}
         <HStack spacing={5}>
           <Image systemName="folder" size={11} color="secondary" />
           <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>{`${projectName(s.cwd)} · ${device || agentName(s.provider)}`}</Text>
@@ -49,5 +49,5 @@ export const SessionRow = memo(function SessionRow({ session: s, device, actions
       {actions.includes('archive') ? <Button systemImage="archivebox" label="归档" onPress={() => act(s, 'archive')} modifiers={[tint('indigo')]} /> : <></>}
     </SwipeActions.Actions>
   </SwipeActions>;
-}, (a, b) => a.session === b.session && a.device === b.device && a.actions === b.actions && !!a.onAppear === !!b.onAppear);
+}, (a, b) => a.session === b.session && a.device === b.device && a.actions === b.actions && a.onAppear === b.onAppear && a.open === b.open && a.act === b.act);
 export type { SessionRowProps };

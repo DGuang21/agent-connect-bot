@@ -83,21 +83,24 @@ export function applyChatPatch(c: Conversation, patch: ChatPatch): Conversation 
       return { ...(patch.meta ?? metaOf(c)), ...(c.diffs && Object.keys(c.diffs).length ? {diffs:c.diffs} : {}), turns } as Conversation;
     }
   }
-  const byId = new Map(c.turns.map(t => [t.turn_id, t]));
-  for (const p of patch.turns || []) {
-    if (p.turn) { byId.set(p.id, p.turn); continue; }
-    const old = byId.get(p.id); if (!old) throw new SyncError('missing turn');
-    let turn: Turn = p.head ? { ...p.head, items: old.items } as Turn : old;
-    if (p.items || p.append) {
-      const items = turn.items.slice(), index = new Map(items.map((item, n) => [item.item_id, n]));
-      const at = (id: string) => { const n = index.get(id); if (n == null) throw new SyncError('missing item'); return n; };
-      for (const item of p.items || []) items[at(item.item_id)] = item;
-      for (const [id, field, text] of p.append || []) { const n = at(id); items[n] = { ...items[n], [field]: (items[n][field] || '') + text }; }
-      turn = { ...turn, items };
+  let turns = c.turns;
+  if (patch.turns?.length || patch.order) {
+    const byId = new Map(c.turns.map(t => [t.turn_id, t]));
+    for (const p of patch.turns || []) {
+      if (p.turn) { byId.set(p.id, p.turn); continue; }
+      const old = byId.get(p.id); if (!old) throw new SyncError('missing turn');
+      let turn: Turn = p.head ? { ...p.head, items: old.items } as Turn : old;
+      if (p.items || p.append) {
+        const items = turn.items.slice(), index = new Map(items.map((item, n) => [item.item_id, n]));
+        const at = (id: string) => { const n = index.get(id); if (n == null) throw new SyncError('missing item'); return n; };
+        for (const item of p.items || []) items[at(item.item_id)] = item;
+        for (const [id, field, text] of p.append || []) { const n = at(id); items[n] = { ...items[n], [field]: (items[n][field] || '') + text }; }
+        turn = { ...turn, items };
+      }
+      byId.set(p.id, turn);
     }
-    byId.set(p.id, turn);
+    turns = patch.order ? patch.order.map(id => { const t = byId.get(id); if (!t) throw new SyncError('missing turn'); return t; }) : c.turns.map(t => byId.get(t.turn_id)!);
   }
-  const turns = patch.order ? patch.order.map(id => { const t = byId.get(id); if (!t) throw new SyncError('missing turn'); return t; }) : c.turns.map(t => byId.get(t.turn_id)!);
   let diffs = c.diffs;
   if (patch.diffs) { diffs = { ...diffs }; for (const [id, diff] of Object.entries(patch.diffs)) if (diff == null) delete diffs[id]; else diffs[id] = diff; }
   return { ...(patch.meta ?? metaOf(c)), ...(diffs && Object.keys(diffs).length ? { diffs } : {}), turns } as Conversation;

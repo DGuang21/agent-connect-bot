@@ -53,11 +53,11 @@ function Reply({ item, provider, header, reuse }: { item: Item; provider: string
     {text ? <Markdown text={text} /> : <Text style={{ fontSize: 17, color: color.tertiary }}>…</Text>}
   </Pressable>;
 }
-function Step({ item }: { item: Item }) {
+const Step = memo(function Step({ item }: { item: Item }) {
   const [open, setOpen] = useState(false), [tab, setTab] = useState<'output' | 'input'>('output');
   const kind = activityKind(item), title = activityTitle(item), detail = activityDetail(item), prose = item.type === 'reasoning' || item.type === 'plan';
-  const output = prose ? item.text || '' : typeof item.output === 'string' ? item.output : item.output != null ? JSON.stringify(item.output, null, 2) : item.error ? String(item.error) : '';
-  const input = toolInput(item), content = prose ? output : tab === 'input' || !output ? input : output;
+  const output = !open ? '' : prose ? item.text || '' : typeof item.output === 'string' ? item.output : item.output != null ? JSON.stringify(item.output, null, 2) : item.error ? String(item.error) : '';
+  const input = open && !prose ? toolInput(item) : '', content = prose ? output : tab === 'input' || !output ? input : output;
   return <View>
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => { setOpen(!open); tap(); }} style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, opacity: pressed ? 0.5 : 1 })}>
       <Icon name={activityIcon(kind)} size={14} color={color.tertiary} />
@@ -71,7 +71,7 @@ function Step({ item }: { item: Item }) {
         <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled><ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false}><Text selectable style={{ fontFamily: mono, fontSize: 12, lineHeight: 18, color: color.secondary, padding: 12 }}>{content.slice(0, 40000) || (item.status === 'running' ? '等待工具返回…' : '没有文本输出')}</Text></ScrollView></ScrollView>
       </View>)}
   </View>;
-}
+});
 function Activity({ row }: { row: TranscriptRow }) {
   const steps = row.items.filter(i => i.type !== 'reasoning' || (i.text || '').trim() || i.status === 'running');
   const [choice, setChoice] = useState<boolean | null>(null), [count, setCount] = useState(12), open = choice ?? row.running;

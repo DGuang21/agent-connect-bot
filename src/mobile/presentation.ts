@@ -24,6 +24,21 @@ export const projectName = (path: string) => path.replace(/\/$/, '').split('/').
 export type ListGrouping = 'recent' | 'device' | 'project' | 'agent';
 export type ListFilter = { scope: string; running: boolean; unread: boolean; search: string };
 export type SessionSection = { id: string; title: string; data: HubSession[] };
+// Expo UI recycles an entire section when its data array changes identity.
+// Reuse unaffected sections across list patches, including status-only refreshes.
+export function createSectionView() {
+  let previous: SessionSection[] = [];
+  return (snapshot: HubSnapshot, filter: ListFilter, grouping: ListGrouping) => {
+    const old = new Map(previous.map(s => [s.id, s]));
+    const next = sessionSections(snapshot, filter, grouping).map(s => {
+      const prior = old.get(s.id);
+      return prior && prior.title === s.title && prior.data.length === s.data.length &&
+        s.data.every((row, i) => prior.data[i] === row) ? prior : s;
+    });
+    if (previous.length !== next.length || next.some((s, i) => previous[i] !== s)) previous = next;
+    return previous;
+  };
+}
 // Sections for the conversation list. Local Agents on the Mac share one device section.
 export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, grouping: ListGrouping): SessionSection[] {
   const devices = new Map(snapshot.devices.map(d => [d.id, d])), query = filter.search.trim().toLowerCase();
@@ -59,19 +74,20 @@ export function relativeTime(value: string, now = Date.now()) {
   if (new Date(now - 86400000).toDateString() === date.toDateString()) return '昨天';
   return date.getFullYear() === today.getFullYear() ? `${date.getMonth() + 1}月${date.getDate()}日` : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
-export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean; last: boolean };
+export type TranscriptRow = { id: string; kind: 'user' | 'reply' | 'activity'; items: Item[]; turn: string; running: boolean; last: boolean; header?: boolean };
 const activity = (item: Item) => !['assistant_message', 'user_message'].includes(item.type) || /^::browser-complete\{/.test(item.text || '');
+const rowKind = (item: Item) => item.type === 'user_message' ? 'user' : activity(item) ? 'activity' : 'reply';
 // Rows are memoised per turn: an unchanged Turn object yields the same row objects,
 // so a streaming reply re-renders only the rows of the running turn.
 const turnRows = new WeakMap<Turn, TranscriptRow[]>();
-export function transcriptRows(conversation: Conversation): TranscriptRow[] {
+export function transcriptRows(conversation: Pick<Conversation, 'turns'>): TranscriptRow[] {
   const result: TranscriptRow[] = [];
   for (const turn of conversation.turns) {
     let rows = turnRows.get(turn);
     if (!rows) {
       rows = []; let group: TranscriptRow | undefined;
       for (const item of turn.items) {
-        const kind = item.type === 'user_message' ? 'user' : activity(item) ? 'activity' : 'reply';
+        const kind = rowKind(item);
         if (kind === 'activity' && group?.kind === kind) group.items.push(item);
         else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, items: [item], turn: turn.turn_id, running: false, last: false }; rows.push(group); }
       }
@@ -81,6 +97,34 @@ export function transcriptRows(conversation: Conversation): TranscriptRow[] {
     result.push(...rows);
   }
   return result;
+}
+
+// Per screen. Most stream patches replace the final item in an otherwise
+// identical turn. Keep even that turn's prompt and earlier tool rows mounted.
+export function createTranscriptView() {
+  let previous: Turn[] = [], rows: TranscriptRow[] = [];
+  return (turns: Turn[] = []) => {
+    if (turns === previous) return rows;
+    const before = previous.at(-1), tail = turns.at(-1);
+    const item = tail?.items.at(-1), last = rows[0];
+    if (tail && before && last && item && tail.turn_id === before.turn_id &&
+        tail.status === before.status && item.item_id === before.items.at(-1)?.item_id &&
+        rowKind(item) === last.kind && turns.length === previous.length &&
+        tail.items.length === before.items.length &&
+        turns.every((t, i) => i === turns.length - 1 || previous[i] === t) &&
+        tail.items.every((it, i) => i === tail.items.length - 1 || before.items[i] === it)) {
+      rows = rows.slice();
+      rows[0] = { ...last, items: [...last.items.slice(0, -1), item] };
+    } else {
+      const next = transcriptRows({ turns });
+      for (let i = 1; i < next.length; i++) {
+        if (next[i].kind === 'reply' && next[i - 1].kind === 'user') next[i] = { ...next[i], header: true };
+      }
+      rows = next.reverse();
+    }
+    previous = turns;
+    return rows;
+  };
 }
 // Text is supplied by the desktop client. Do not strip wrappers, attachments or whitespace.
 export function promptText(text = '') { return text; }
