@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-connect",
-  "version": "0.4.43",
+  "version": "0.4.44",
   "description": "Connect Codex, Kimi Code and local agents to DeepSeek Harness and your phone.",
   "icon": "./icon.svg",
   "homepage": "https://github.com/DGuang21/agent-connect-bot#readme",
@@ -12,7 +12,7 @@
   "bugs": "https://github.com/DGuang21/agent-connect-bot/issues",
   "keywords": ["dsh", "deepseek-harness", "codex", "kimi-code"],
   "engines": {
-    "dsh": "^0.2.2-rc.5"
+    "dsh": "^0.2.2-rc.5 || ^0.3.0-rc.1"
   },
   "publishConfig": {
     "access": "public",

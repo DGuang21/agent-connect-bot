@@ -2,7 +2,9 @@
 
 ## 在 Mac 上安装
 
-适用于 macOS 14 及以上的 DeepSeek Harness 桌面版，已在 0.2.2-rc.5 上测试。一个插件包包含 Apple 芯片和 Intel 两种架构。使用插件不需要 Xcode、Node.js、Apple 开发者账号或手动签名。
+适用于 macOS 14 及以上的 DeepSeek Harness 桌面版，支持 DSH 0.2 系列（从 0.2.2-rc.5 起）和 0.3 系列（从 0.3.0-rc.1 起）。一个插件包包含 Apple 芯片和 Intel 两种架构。使用插件不需要 Xcode、Node.js、Apple 开发者账号或手动签名。
+
+如果 DSH 0.3 提示 0.4.43 不兼容，请改用 0.4.44 或后续兼容版本，无需放行旧版或清空数据。
 
 ### 通过 DSH 更新
 

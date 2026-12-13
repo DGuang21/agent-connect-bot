@@ -3,6 +3,18 @@ import { execFileSync } from 'node:child_process';
 import { access, constants, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import semver from 'semver';
+
+// Match the host's prerelease handling. Test the packed manifest as well as
+// the source so a release cannot drop either supported DSH line by accident.
+export function verifyDshRange(range) {
+  for (const version of ['0.2.2-rc.5', '0.3.0-rc.1', '0.3.0']) {
+    assert.ok(semver.satisfies(version, range, { includePrerelease: true }), 'Missing DSH ' + version);
+  }
+  for (const version of ['0.2.2-rc.4', '0.3.0-alpha.1', '0.4.0-rc.1']) {
+    assert.ok(!semver.satisfies(version, range, { includePrerelease: true }), 'Untested DSH ' + version);
+  }
+}
 
 // Check the packed archive, including its executable bit and sealed resources.
 // Signing or compiling on the consumer's machine is never an installation step.
@@ -15,7 +27,7 @@ export async function verifyPlugin(archive) {
     assert.equal(manifest.name, 'dsh-agent-connect');
     assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
     assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
-    assert.ok(manifest.engines.dsh);
+    verifyDshRange(manifest.engines.dsh);
     assert.equal(manifest.exports['./locale/*.json'], './locale/*.json');
     assert.equal(manifest.icon, './icon.svg');
     assert.ok((await readFile(join(root, manifest.icon))).length <= 256 * 1024);

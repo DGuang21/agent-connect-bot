@@ -3,15 +3,29 @@
 export const inject = ['agentConnect'];
 function install(ctx, namespace, { native, routes }) {
   const serviceKey = namespace + 'Controller';
-  const endpoint = Object.create(Object.getPrototypeOf(native));
+  // Inherit the Cordis service binding so each call sees its own ctx.invocation.
+  // A plain object or an arrow method loses the caller's identity on DSH 0.3.
+  const endpoint = Object.create(native);
   Object.defineProperty(endpoint, 'typertRemote', {
     value: Object.freeze({ service: endpoint, serviceKey, namespace }),
   });
   for (const method of Object.getOwnPropertyNames(Object.getPrototypeOf(native))) {
     if (method === 'constructor' || typeof native[method] !== 'function') continue;
-    const original = (...args) => native[method](...args);
+    const route = routes[method];
     Object.defineProperty(endpoint, method, {
-      value: routes[method] ? (...args) => routes[method](original, ...args) : original,
+      configurable: true,
+      value(...args) {
+        const invocation = this.ctx?.invocation;
+        const principal = invocation?.peer?.principal;
+        if (principal && principal.kind !== 'owner') {
+          // Let DSH filter the native list, search and streams for this peer.
+          // Never mix the desktop owner's Agent sessions into those results.
+          const controller = native.ctx.extend({ invocation }).get(serviceKey);
+          return controller[method](...args);
+        }
+        const original = (...params) => native[method](...params);
+        return route ? route(original, ...args) : original(...args);
+      },
     });
   }
   ctx.provide(serviceKey, endpoint);
