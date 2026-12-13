@@ -35,6 +35,7 @@ const names = {
   deepseek: 'DSH',
 };
 const modes = [
+  { value: 'agents', label: '按 Agent' },
   { value: 'groups', label: '自定义优先' },
   { value: 'projects', label: '按项目' },
   { value: 'devices', label: '按设备' },
@@ -561,10 +562,10 @@ function Groups({ store, edit, open, dialog = false }) {
     <section className="ac-panel">
       {!dialog && <PageHead title="对话分组" />}
       <Group title="侧栏" list>
-        <Line title="Agent Connect 会话列表" detail="关闭后使用 DSH 原生列表。切换列表会重新载入窗口。">
+        <Line title="扩展会话列表" detail="默认使用 DSH 原生侧栏。打开后可按 Agent 和状态筛选，窗口会重新载入。">
           <Switch
             checked={!native}
-            label="Agent Connect 会话列表"
+            label="扩展会话列表"
             onChange={() => setNativeList(!usesNativeList())}
           />
         </Line>
@@ -663,12 +664,6 @@ function Groups({ store, edit, open, dialog = false }) {
     </section>
   );
 }
-const listSwitch = () => ({
-  id: 'list',
-  label: usesNativeList() ? '改用 Agent Connect 列表' : '改用 DSH 原生列表',
-  separatorBefore: true,
-  run: () => setNativeList(!usesNativeList()),
-});
 export function registerDesktopSettings(ctx, storeFactory, extend) {
   const state = storeFactory(null),
     editor = storeFactory(null);
@@ -757,7 +752,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
               run: () => edit({ action: 'mode', mode: value }),
             })),
             { id: 'manage', label: '管理分组…', separatorBefore: true, run: manage },
-            listSwitch(),
           ],
         },
       ],
@@ -813,15 +807,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
           },
         ];
       },
-    }),
-  );
-  // DSH's flat list has no workspace rows, so every session menu carries the switch too.
-  ctx.effect(() =>
-    ctx.contextMenus.register({
-      id: 'agent-connect.list',
-      target: 'session',
-      order: 990,
-      resolve: () => [{ ...listSwitch(), icon: { key: 'agent-connect.groups' } }],
     }),
   );
   const pages = [

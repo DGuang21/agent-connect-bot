@@ -27,6 +27,23 @@ export function projectSidebar(workspaces, byId, prefs) {
           return heading(g.id, g.name, ids, g.created);
         })
       : [];
+  if (prefs.mode === 'agents') {
+    // Feed the stock workspace rows. Distinct accounts and devices must retain
+    // their own creation target, even when the hostnames are the same.
+    const agents = new Map();
+    for (const [id, session] of Object.entries(byId)) {
+      if (session.parentSessionId) continue;
+      const origin = session.projectionValues?.agentConnectOrigin;
+      const key = origin ? 'agent/' + encodeURIComponent(origin.id || origin.deviceId) : 'dsh';
+      if (!agents.has(key)) {
+        const title = !origin ? 'DSH' : origin.local ? origin.agent : origin.agent + ' · ' + origin.device;
+        agents.set(key, { rank: !origin ? 0 : origin.local ? 1 : 2, view: heading(key, title, []) });
+      }
+      agents.get(key).view.sessionIds.push(id);
+    }
+    return [...agents.values()].sort((a, b) => a.rank - b.rank || a.view.title.localeCompare(b.view.title, 'zh'))
+      .map(group => group.view);
+  }
   if (prefs.mode !== 'devices') {
     const time = (id) => byId[id]?.updatedAt || 0;
     const buckets = new Map(),

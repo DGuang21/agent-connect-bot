@@ -879,6 +879,10 @@ export class CodexClient {
         const handle = (message: any) => {
           if (stopped) return;
           const p = message.params || {}, method = message.method;
+          // Device-wide notifications can identify a user send without
+          // loading, resuming or claiming the thread.
+          if (!session && method === 'item/started' && p.threadId && p.item?.type === 'userMessage')
+            onFrame({ type: 'item.started', session_id: p.threadId, turn_id: p.turnId, item: { type: 'user_message', item_id: p.item.id } });
           if (!session && method === 'thread/status/changed' && p.threadId && p.status)
             onFrame({type:'threadStatus',session_id:p.threadId,running:p.status.type==='active',pending:!!pendingFlag(p.status)});
           if (method === 'thread/started' && p.thread && !subagent(p.thread) && (!this.subscriptions || !session || p.thread.id === session)) onFrame({ type: 'session', change: 'created', session: codexSession(p.thread) });

@@ -330,7 +330,6 @@
 .ac-question .ac-bar { justify-content:flex-end }
 .ac-question .ac-bar input:not([type=checkbox]) { border:none; background:transparent }
 .ac-toolbar { order:-50; justify-content:flex-start }
-[data-ac-home] select.ac-seat { font:inherit; font-size:12px; color:inherit; max-width:125px; cursor:pointer }
 .ac-toolbar {
   display: inline-flex;
   flex-wrap: wrap;
@@ -357,6 +356,10 @@
   font-weight: 500;
   padding: 0 6px;
   cursor: pointer;
+}
+.ac-seat.ac-access {
+  color: var(--dsw-alias-label-secondary);
+  padding: 0 4px 0 12px;
 }
 .ac-seat:hover,
 .ac-seat[aria-expanded='true'] {
@@ -523,9 +526,7 @@
   color: var(--dsw-alias-label-secondary);
   font-weight: 400;
 }
-/* DSH's model and access mode do not reach a remote Agent; the Agent keeps its own. */
-[data-ac-remote-hero] [aria-label^='选择模型'],
-[data-ac-remote-hero] [aria-label^='Select model'],
+/* Access modes are Agent-specific. Model and effort use DSH's native menu. */
 [data-ac-remote-hero] [aria-label^='访问模式'],
 [data-ac-remote-hero] [aria-label^='Access mode'] {
   display: none !important;

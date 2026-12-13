@@ -7,6 +7,7 @@ import { projectFeed } from './workspaces.mjs';
 // group (or its New Session button) also picks that Agent and project.
 export function workspaceTarget(source, workspaceId) {
   if (typeof workspaceId !== 'string' || !workspaceId.startsWith('agent-connect-')) return;
+  if (workspaceId === 'agent-connect-view/dsh') return {};
   const view = projectFeed(source, source.nativeProjects).find((w) => w.workspaceId === workspaceId);
   const online = new Set(
     source.index.devices.filter((d) => d.access === 'ready' && d.status === 'online').map((d) => d.id),
@@ -14,7 +15,7 @@ export function workspaceTarget(source, workspaceId) {
   const rows = (view?.sessionIds || [])
     .map((id) => source.rows.get(id)?.row)
     .filter((row) => row && online.has(row.deviceId))
-    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
   const row = rows.find((r) => r.cwd?.startsWith('/') && r.cwd !== '/') || rows[0];
   if (!row) return;
   return row.cwd?.startsWith('/') && row.cwd !== '/'
@@ -29,7 +30,7 @@ export function draftTargets(source, previousId) {
     .filter((d) => d.access === 'ready')
     .map((d) => {
       const rows = source.index.sessions.filter((r) => r.deviceId === d.id && located(r.cwd));
-      rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      rows.sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
       return {
         id: d.id,
         provider: d.provider,
@@ -47,7 +48,7 @@ export function draftTargets(source, previousId) {
     devices,
     recent: source.index.sessions
       .filter((r) => located(r.cwd) && source.rowIds?.has(r.id))
-      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+      .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt))
       .slice(0, 24)
       .map((r) => ({ id: source.rowIds.get(r.id), deviceId: r.deviceId, title: r.title, cwd: r.cwd })),
     previous: previous && { deviceId: previous.deviceId, cwd: previous.cwd },

@@ -6,7 +6,7 @@ import { ConversationPool } from '../src/core/conversation-pool';
 import type { ChatAgent } from '../src/core/agent';
 import assert from 'node:assert/strict';
 import { History, sessionId } from '../dsh-plugin/history.mjs';
-import { SessionSource, latestActivity } from '../dsh-plugin/host.mjs';
+import { SessionSource, promptChange } from '../dsh-plugin/host.mjs';
 import { deviceProjects } from '../dsh-plugin/workspaces.mjs';
 import { editGroups } from '../dsh-plugin/groups.mjs';
 import { agentSections, deriveNodes, matches, projectSections, sectionPage, timeSections } from '../dsh-plugin/sidebar-sections.mjs';
@@ -463,6 +463,9 @@ test('sidebar groups precede devices and never change the actual workspace catal
     [remote]: origin('Kimi Code', 'remote1'),
     [remote2]: origin('Codex', 'remote2'),
   };
+  const native = projectSidebar(projects, rows, defaultGrouping());
+  assert.deepEqual(native.map((w: any) => w.title), ['DSH', 'Codex · Mac', 'Kimi Code · Mac']);
+  assert.deepEqual(native.flatMap((w: any) => w.sessionIds).sort(), Object.keys(rows).sort());
   let prefs = editGroups(defaultGrouping(), { action: 'create', name: '交付', sessionId: local });
   prefs = editGroups(prefs, { action: 'assign', id: prefs.groups[0].id, sessionId: remote });
   const groups = projectSidebar(projects, rows, prefs);
@@ -583,7 +586,9 @@ test('the native blank keeps its DSH send path until an explicit first-message d
     accepted = 0;
   const calls: string[] = [],
     submitted: any[] = [];
+  const host = { store: { getSnapshot: () => 'local', subscribe: () => () => {} }, load: async () => {}, select: async () => ({ ok: true }) };
   const context: any = {
+    modelDirectories: { directoryFor: () => host },
     sessions: {
       list: { getSnapshot: () => state },
       create: async (req: any) => {
@@ -646,7 +651,15 @@ test('the native blank keeps its DSH send path until an explicit first-message d
     });
   await send();
   assert.deepEqual(calls, ['projects', 'targets', 'targets', 'native-send']);
+  const directory = context.modelDirectories.directoryFor('draft');
+  assert.equal(directory.store.getSnapshot(), 'local');
   draft.select({ deviceId: 'kimi', cwd: '/device/project' });
+  assert.equal(directory.store.getSnapshot().status, 'loading');
+  draft.setCatalog({ id:'kimi', agent:'Kimi', choices:{ models:[{id:'test',name:'Test',efforts:['low','high']}],defaults:{model:'test',effort:'low'} } });
+  const model = directory.store.getSnapshot().current;
+  assert.equal(model.reasoningEffort, 'low');
+  assert.equal((await directory.select({...model, reasoningEffort:'bad'})).ok, false);
+  assert.equal((await directory.select({...model, reasoningEffort:'high'})).ok, true);
   assert.equal(submitted.length, 0);
   await assert.rejects(send(), /offline/);
   assert.equal(accepted, 0);
@@ -655,6 +668,10 @@ test('the native blank keeps its DSH send path until an explicit first-message d
   assert.equal(submitted[1].requestKey, submitted[0].requestKey);
   assert.equal(submitted[1].deviceId, 'kimi');
   assert.equal(submitted[1].cwd, '/device/project');
+  assert.equal(submitted[1].model, 'test');
+  assert.equal(submitted[1].effort, 'high');
+  assert.equal(directory.store.getSnapshot(), 'local');
+  assert.equal((await directory.select(model)).ok, false);
   assert.deepEqual(submitted[1].attachments, [{ type: 'file', receiptId: 'proof' }]);
   assert.equal(accepted, 1);
   assert.deepEqual(calls.slice(-3), ['dispatch', 'release-proof', 'agent-connect-target']);
@@ -760,7 +777,7 @@ test('Sidebar sections put DSH, then local Agents, then each remote device, newe
   assert.deepEqual(timeSections(dated, now).map((s: any) => [s.key, s.nodes.map((n: any) => n.id)]), [['today', ['x']], ['yesterday', ['y']], ['older', ['z']]]);
 });
 
-test('DSH reorders existing rows on activity, including live replies and background index changes within 30 seconds', async () => {
+test('DSH only promotes new user messages across native workspace, project and time groups', async () => {
   const start = Date.now() - 8000;
   const a = sessionId(row.id), b = sessionId('kimi-2');
   const list: Record<string, any> = {};
@@ -799,27 +816,37 @@ test('DSH reorders existing rows on activity, including live replies and backgro
     const feed = (...turns: ReturnType<typeof turn>[]) => notify('dshChat', { key: row.id, ...baseline(turns) });
     feed(turn(0));
     assert.equal(first(), b);
-    source.touch(a, start + 1000);
-    assert.equal(first(), a);
-    for (let t = 1; t < 500; t++) source.touch(a, start + 1000 + t, true);
-    assert.equal(changes, 1);
+    feed(turn(0, 'hello', '流式回答', 'running'));
+    feed(turn(0, 'hello', '流式回答完成'));
+    assert.equal(first(), b);
+    notify('dshInteraction', { key: row.id });
     source.updateIndex(index(start + 2000));
-    assert.equal(first(), b);
     source.updateIndex(index(start));
-    assert.equal(first(), b);
-    assert.equal(changes, 2);
+    assert.equal(changes, 0);
     feed(turn(0), turn(1, 'new', 'answer', 'running'));
     assert.equal(first(), a);
-    assert.equal(changes, 3);
+    assert.equal(changes, 1);
+    feed(turn(0), turn(1, 'new', 'another chunk'));
     notify('dshChat', { key: row.id, status: '已连接', received: true });
-    assert.equal(changes, 3);
+    const other = index(Date.now() + 1000);
+    source.updateIndex(other);
+    assert.equal(first(), a);
+    assert.equal(changes, 1);
+    // Authoritative sends from another client can change the order.
+    const explicit = { ...other.sessions[1], userMessageAt: new Date(Date.now() + 50).toISOString() };
+    source.updateIndex({ ...other, sessions: [other.sessions[0], explicit] });
+    assert.equal(first(), b);
+    assert.equal(changes, 2);
+    feed(turn(0), turn(1, 'new', 'last reply'));
+    assert.equal(first(), b);
+    assert.equal(changes, 2);
   } finally {
     done();
     source.close();
   }
 });
 
-test('A running turn moves its session to the top before the Agent index catches up', () => {
+test('Status, updatedAt, tool output and preview changes never replace the last user timestamp', () => {
   const added: any[] = [];
   const source = new SessionSource({ emit: (kind: string, s: any) => kind === 'api-session/added' && added.push(s) }, () => ({ call: async () => null, close() {} }) as any);
   source.updateIndex(snapshot);
@@ -827,16 +854,21 @@ test('A running turn moves its session to the top before the Agent index catches
   const before = source.rows.get(id)!.summary.updatedAt;
   assert.equal(before, Date.parse(row.updatedAt));
   const t = Date.parse('2026-12-11T08:00:00Z');
-  assert.equal(latestActivity({ turns: [{ started_at: '2026-12-11T07:00:00Z', items: [{ created_at: t / 1000 }] }] }), t);
+  assert.equal(promptChange([], [{ ...turn(1), items: [{ type:'user_message', created_at: t / 1000 }] }]), t);
+  assert.equal(promptChange([turn(1)], [{ ...turn(2), items: [item('assistant_message', 'reply')] }]), undefined);
+  assert.equal(promptChange([turn(1)], [turn(0)]), undefined);
+  assert.equal(promptChange([turn(1)], [turn(1, 'hello', 'updated')]), undefined);
+  assert.ok(promptChange([turn(1)], [{ ...turn(1), items:[...turn(1).items, {type:'user_message', item_id:'steer'}] }]));
+
   source.touch(id, t);
   assert.equal(source.rows.get(id)!.summary.updatedAt, t);
   source.touch(id, t - 1000);
   assert.equal(source.rows.get(id)!.summary.updatedAt, t);
   source.updateIndex(snapshot);
   assert.equal(source.rows.get(id)!.summary.updatedAt, t);
-  const started = Date.now();
-  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: true }] });
-  assert.ok(source.rows.get(id)!.summary.updatedAt >= started);
+  source.updateIndex({ ...snapshot, sessions: [{ ...row, isRunning: true, needsAttention:true, preview:'progress', updatedAt:new Date().toISOString() }] });
+  assert.equal(source.rows.get(id)!.summary.updatedAt, t);
+  assert.equal(source.rows.get(id)!.summary.running, true);
   assert.ok(added.length >= 2);
   source.close();
 });

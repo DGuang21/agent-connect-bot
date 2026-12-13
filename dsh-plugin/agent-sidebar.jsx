@@ -25,11 +25,10 @@ import { AGENTS, PAGE_SIZE, PENDING, agentSections, deriveNodes, groupOptions, l
 // each row. Data, navigation and menus are DSH's own; only the layout differs.
 const PREFS = 'agent-connect.sidebar.v1';
 export const NATIVE_LIST = 'agent-connect.sidebar.native';
-export const usesNativeList = () => localStorage.getItem(NATIVE_LIST) === '1';
+export const usesNativeList = () => localStorage.getItem(NATIVE_LIST) !== '0';
 // The shell registers the sidebar region once, so a switch reloads the window.
 export function setNativeList(native) {
-  if (native) localStorage.setItem(NATIVE_LIST, '1');
-  else localStorage.removeItem(NATIVE_LIST);
+  localStorage.setItem(NATIVE_LIST, native ? '1' : '0');
   location.reload();
 }
 const DEFAULTS = { groupBy: 'agent', scope: 'all', status: [], archived: false, collapsed: {} };

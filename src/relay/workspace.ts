@@ -163,6 +163,7 @@ export class RelayWorkspace {
       if (r.generation !== generation) return;
       if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
       if (frame.session_id !== s.remoteId) return;
+      if (frame.type === 'item.started' || frame.type === 'turn.started') this.hub.observePrompt(key, frame);
       r.conversation = reduceFrame(r.conversation, frame);
       if (frame.type === 'turns') {
         const first = !r.ready;
@@ -266,13 +267,17 @@ export class RelayWorkspace {
         if (options.effort != null) { const efforts = caps.models.find(v => v.id === (options.model || r.conversation.model))?.efforts || caps.models.flatMap(v => v.efforts || []); if (typeof options.effort !== 'string' || !efforts.includes(options.effort)) throw new Error('当前模型不支持所选思考强度'); }
         if (options.attachments && (!Array.isArray(options.attachments) || options.attachments.length > 8)) throw new Error('附件格式无效');
         for (const a of options.attachments || []) if (typeof a.mime !== 'string' || (a.mime.startsWith('image/') ? !caps.images || typeof a.data !== 'string' : !caps.files || (typeof a.text !== 'string' && !(typeof a.data === 'string' && (r.codex || s.provider === 'kimi'))))) throw new Error('当前 Agent 不支持这个附件类型');
+        const submittedAt = Date.now();
         await client.send(d.remoteId, s.remoteId, text, messageId, options);
+        this.hub.userSent(key, submittedAt);
         for (const id of p.attachmentIds || []) r.uploads.delete(id);
       }
       if (method === 'steer') {
         if (!r.capabilities.steer || !client.steer) throw new Error('该 Agent 不支持运行中追加指令');
         const text = str('text', 100000); if (!text.trim()) throw new Error('消息不能为空');
+        const submittedAt = Date.now();
         await client.steer(d.remoteId, s.remoteId, text, str('messageId', 100));
+        this.hub.userSent(key, submittedAt);
       }
       if (method === 'stop') await client.abort(d.remoteId, s.remoteId);
       if (method === 'answer') {

@@ -1,6 +1,8 @@
 import { memo, useCallback, useImperativeHandle, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, Text, TextInput, View, type TextInputInstance } from 'react-native';
+import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { GlassView, isGlassEffectAPIAvailable } from 'expo-glass-effect';
 import * as Crypto from 'expo-crypto';
 import type { Attachment, SendOptions } from '../core/agent';
@@ -34,6 +36,7 @@ const sameOptions = (a: unknown, b: unknown) => a === b || JSON.stringify(a) ===
 function Chat({ chat }: { chat: string }) {
   const { request, select, drafts } = useRelay();
   const input = useRef<TextInputInstance>(null), scroll = useRef<Bottom>(null);
+  const headerHeight = useHeaderHeight();
   const sessions = useRelayState(s => s.snapshot.sessions);
   const session = useMemo(() => sessions.find(x => x.id === chat), [sessions, chat]);
   const focused = useIsFocused();
@@ -65,11 +68,13 @@ function Chat({ chat }: { chat: string }) {
     <Stack.Toolbar placement="right">
       <Stack.Toolbar.Button icon="info.circle" accessibilityLabel="对话信息" disabled={!session} onPress={() => router.push({ pathname: '/info/[key]', params: { key: chat } })} />
     </Stack.Toolbar>
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: color.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <SafeAreaView edges={['bottom', 'left', 'right']} style={{ flex: 1 }}>
+    <KeyboardAvoidingView keyboardVerticalOffset={headerHeight} style={{ flex: 1, backgroundColor: color.background }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <Transcript chat={chat} provider={provider} connected={connected} subtitle={subtitle} empty={empty} reuse={reuse} scroll={scroll} />
       {!!status && !syncing && !offline && <Text pointerEvents="none" style={{ position: 'absolute', alignSelf: 'center', top: 8, backgroundColor: color.surface, borderRadius: 10, overflow: 'hidden', paddingVertical: 4, paddingHorizontal: 10, fontSize: 12, color: color.secondary }}>{status}</Text>}
       <Composer chat={chat} provider={provider} connected={connected} online={online} offline={offline} syncing={syncing} input={input} scroll={scroll} />
     </KeyboardAvoidingView>
+    </SafeAreaView>
     <View style={{ position: 'absolute', left: 0, right: 0, top: 0 }} pointerEvents="box-none"><ConnectionBanner /></View>
   </>;
 }
@@ -127,17 +132,17 @@ const Composer = memo(function Composer({ chat, provider, connected, online, off
     return () => clearTimeout(timer);
   }, [syncing]);
   const composer = <View style={{ gap: 8 }}>
-    {!!(attachments.length || options.plan || options.goal || options.skill || options.mode) && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 4 }}>
+    {!!(attachments.length || options.plan || options.goal || options.skill || options.mode) && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 6, paddingHorizontal: 4, alignItems: 'center' }}>
       {attachments.map(a => <Chip key={a.id} icon={a.mime.startsWith('image/') ? 'photo' : 'doc'} label={a.name} clear={() => setAttachments(prev => prev.filter(x => x.id !== a.id))} />)}
       {options.plan && <Chip icon="plan" label="先制定计划" clear={() => change({ plan: false })} />}
       {options.goal && <Chip icon="target" label={`Goal · ${options.goal}`} clear={() => change({ goal: undefined })} />}
       {options.skill && <Chip icon="sparkles" label={options.skill.name} clear={() => change({ skill: undefined })} />}
       {options.mode && <Chip icon="mode" label={caps?.modes.find(m => m.id === options.mode)?.name || options.mode} clear={() => change({ mode: undefined })} />}
-    </View>}
+    </ScrollView>}
     <TextInput ref={input} accessibilityLabel="消息" multiline value={draft} onChangeText={setDraft} placeholder={!online ? '等待 Mac 连接' : offline ? '设备离线，可先写草稿' : syncing && slow ? '正在同步最新消息，可先写草稿' : running && caps?.steer ? '补充指令，Agent 会在合适时机采纳' : `给 ${agentName(provider)} 发消息`} placeholderTextColor={color.tertiary} editable={online && !sending}
       style={{ fontSize: 17, lineHeight: 22, color: color.label, minHeight: 36, maxHeight: 160, paddingHorizontal: 6, paddingTop: 8, paddingBottom: 6 }} />
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      <View style={{ flex: 1 }}><StableMenu caps={caps} options={options} change={change} current={current} disabled={!connected || sending} attach={attach} goal={editGoal} context={context} /></View>
+      <View style={{ flex: 1, minWidth: 0, height: 40, justifyContent: 'center' }}><StableMenu caps={caps} options={options} change={change} current={current} disabled={!connected || sending} attach={attach} goal={editGoal} context={context} /></View>
       <Pressable accessibilityRole="button" accessibilityLabel={running && !steer ? '停止' : steer ? '追加指令' : '发送'} disabled={running && !steer ? !connected : !canSend} onPress={running && !steer ? stop : () => void send()} hitSlop={8}
         style={({ pressed }) => ({ width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: running && !steer ? color.label : color.tint, opacity: (running && !steer ? !connected : !canSend) ? 0.3 : pressed ? 0.7 : 1 })}>
         {sending ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Icon name={running && !steer ? 'stop' : 'up'} size={16} color={running && !steer ? color.background : '#FFFFFF'} weight="bold" />}
@@ -145,7 +150,7 @@ const Composer = memo(function Composer({ chat, provider, connected, online, off
     </View>
   </View>;
   return (
-      <View style={{ paddingHorizontal: 12, paddingBottom: 8, paddingTop: 4 }}>
+      <View style={{ paddingHorizontal: 12, paddingBottom: 10, paddingTop: 4 }}>
         {glass ? <GlassView glassEffectStyle="regular" isInteractive style={{ borderRadius: 26, paddingHorizontal: 10, paddingVertical: 8 }}>{composer}</GlassView>
           : <View style={{ borderRadius: 24, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: color.surface, borderWidth: 0.5, borderColor: color.separator }}>{composer}</View>}
       </View>
@@ -189,6 +194,13 @@ function Transcript({ chat, provider, subtitle, empty, reuse, scroll, connected 
     {interactions.map(frame => <Interaction key={frame.interaction_id} frame={frame} answer={body => request('answer', { key: chat, interaction: frame.interaction_id, body })} />)}
     {running && connected && !interactions.length && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}><ActivityIndicator size="small" /><Text style={{ fontSize: 14, color: color.secondary }}>{agentName(provider)} 正在处理</Text></View>}
   </View>;
+  // Empty states have no list cell to undo the inverted transcript transform.
+  // Keep the footer available for a pending question even before the first item.
+  if (!rows.length) return <ScrollView style={{ flex: 1 }} keyboardShouldPersistTaps="handled"
+    contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 18, paddingBottom: 12 }}>
+    {!interactions.length && !running && empty}
+    {footer}
+  </ScrollView>;
   return <>
       <FileOpener value={files && connected ? openFile : null}><FlatList ref={list} inverted data={rows} keyExtractor={rowKey} renderItem={render} contentInsetAdjustmentBehavior="never" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingHorizontal: 18, paddingTop: 12, paddingBottom: 16, gap: 18, flexGrow: 1, maxWidth: 820, width: '100%', alignSelf: 'center' }}
@@ -202,7 +214,7 @@ function Transcript({ chat, provider, subtitle, empty, reuse, scroll, connected 
           if (dragged.current && contentOffset.y > 0 && contentSize.height - contentOffset.y - layoutMeasurement.height < 180) void older();
         }} scrollEventThrottle={48}
         ListFooterComponent={<>{!!subtitle && <Text style={{ fontSize: 13, color: color.secondary, textAlign: 'center' }} numberOfLines={1}>{subtitle}</Text>}{conversation?.hasMore && <View style={{ paddingVertical: 10, alignItems: 'center' }}>{olderBusy ? <ActivityIndicator /> : <Text onPress={() => void older()} style={{ color: color.tint, fontSize: 14 }}>加载更早的消息</Text>}</View>}</>}
-        ListHeaderComponent={footer} ListEmptyComponent={empty} /></FileOpener>
+        ListHeaderComponent={footer} /></FileOpener>
       {!atBottom && rows.length > 0 && <Pressable accessibilityRole="button" accessibilityLabel="回到最新消息" onPress={() => scrollEnd()} style={{ position: 'absolute', right: 18, bottom: 150, width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: color.surface, borderWidth: 0.5, borderColor: color.separator }}><Icon name="arrowDown" size={16} color={color.label} /></Pressable>}
   </>;
 }

@@ -46,8 +46,8 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
     && (!query || `${s.title} ${s.preview} ${s.cwd} ${agentName(s.provider)} ${deviceName(devices.get(s.deviceId)?.name || '')}`.toLowerCase().includes(query)));
   if (grouping === 'recent') {
     const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime(), day = 86400000;
-    const buckets: SessionSection[] = [{ id: 'active', title: '进行中', data: [] }, { id: 'today', title: '今天', data: [] }, { id: 'yesterday', title: '昨天', data: [] }, { id: 'week', title: '最近 7 天', data: [] }, { id: 'earlier', title: '更早', data: [] }];
-    for (const s of rows) { const at = Date.parse(s.updatedAt) || 0; buckets[s.isRunning || s.needsAttention ? 0 : at >= today ? 1 : at >= today - day ? 2 : at >= today - 7 * day ? 3 : 4].data.push(s); }
+    const buckets: SessionSection[] = [{ id: 'today', title: '今天', data: [] }, { id: 'yesterday', title: '昨天', data: [] }, { id: 'week', title: '最近 7 天', data: [] }, { id: 'earlier', title: '更早', data: [] }];
+    for (const s of rows) { const at = Date.parse(s.userMessageAt || s.updatedAt) || 0; buckets[at >= today ? 0 : at >= today - day ? 1 : at >= today - 7 * day ? 2 : 3].data.push(s); }
     return buckets.filter(b => b.data.length);
   }
   const groups = new Map<string, SessionSection>();

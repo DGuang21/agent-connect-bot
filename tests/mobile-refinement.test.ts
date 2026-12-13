@@ -92,8 +92,7 @@ test('the list groups by project per device and filters running, unread and scop
   const data = snapshot(); data.sessions[1] = { ...data.sessions[1], isRunning: true, unread: true };
   const all = { scope: 'all', running: false, unread: false, search: '' };
   assert.deepEqual(sessionSections(data, all, 'project').map(s => s.data.map(r => r.id)), [['a'], ['b']]);
-  assert.deepEqual(sessionSections(data, all, 'recent').flatMap(s => s.data.map(r => r.id)).sort(), ['a', 'b']);
-  assert.equal(sessionSections(data, all, 'recent')[0].title, '进行中');
+  assert.deepEqual(sessionSections(data, all, 'recent').flatMap(s => s.data.map(r => r.id)), ['a', 'b']);
   assert.deepEqual(sessionSections(data, { ...all, running: true }, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
   assert.deepEqual(sessionSections(data, { ...all, unread: true }, 'recent').flatMap(s => s.data.map(r => r.id)), ['b']);
   assert.deepEqual(sessionSections(data, { ...all, scope: 'a' }, 'recent').flatMap(s => s.data.map(r => r.id)), ['a']);

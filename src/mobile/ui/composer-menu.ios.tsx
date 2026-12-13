@@ -1,5 +1,5 @@
-import { Button, Gauge, Host, HStack, Image, Menu, Section, Text } from '@expo/ui/swift-ui';
-import { buttonStyle, controlSize, disabled as off, fixedSize, font, foregroundStyle, gaugeStyle, frame, lineLimit, tint } from '@expo/ui/swift-ui/modifiers';
+import { Button, Host, HStack, Image, Menu, Section, Text } from '@expo/ui/swift-ui';
+import { accessibilityLabel, buttonStyle, controlSize, disabled as off, font, layoutPriority, lineLimit } from '@expo/ui/swift-ui/modifiers';
 import { effortName, type ComposerMenuProps } from './composer-menu-types';
 
 // Native SwiftUI menus for the per-message options the Agent advertises.
@@ -10,15 +10,16 @@ export function ComposerMenu({ caps, options, change, current, disabled, attach,
   const attachments = !!(caps?.images || caps?.files);
   const groups = [...new Set(models.map(m => m.group || ''))];
   const check = (on: boolean) => on ? 'checkmark' as const : undefined;
-  const pill = (label: string, icon: 'cpu' | 'shield' | 'brain') => <HStack spacing={4}>
-    <Image systemName={icon === 'cpu' ? 'cpu' : icon === 'shield' ? 'checkmark.shield' : 'brain'} size={12} />
-    <Text modifiers={[font({ size: 13, weight: 'medium' }), lineLimit(1)]}>{label}</Text>
-    <Image systemName="chevron.up.chevron.down" size={9} />
-  </HStack>;
+  const settings = !!(models.length || permissions.length || context?.total);
+  const title = model?.name || (models.length ? '模型' : '选项');
+  const strength = efforts.length > 1 && effort ? effortName(effort) : '';
   const more = !!(caps?.skills.length || caps?.modes.length || caps?.plan || caps?.goal || attachments);
-  return <Host matchContents style={{ flexShrink: 1 }}>
+  if (!more && !settings) return null;
+  // Let the parent propose the actual space left beside Send. Asking SwiftUI
+  // for its intrinsic width would allow long model labels to cover the button.
+  return <Host alignment="leading" style={{ flex: 1 }}>
     <HStack spacing={6} modifiers={[off(disabled)]}>
-      {more && <Menu label={<Image systemName="plus" size={17} />} modifiers={[buttonStyle('glass'), controlSize('regular')]}>
+      {more && <Menu label={<Image systemName="plus" size={17} />} modifiers={[buttonStyle('glass'), controlSize('regular'), accessibilityLabel('添加附件和工具')]}>
         {attachments && <Section title="附件">
           {caps?.images && <Button systemImage="photo.on.rectangle" label="照片图库" onPress={() => attach('photos')} />}
           {caps?.images && <Button systemImage="camera" label="拍照" onPress={() => attach('camera')} />}
@@ -37,20 +38,18 @@ export function ComposerMenu({ caps, options, change, current, disabled, attach,
           {caps.skills.map(s => <Button key={s.name + (s.path || '')} systemImage={check(options.skill?.name === s.name)} label={s.name} onPress={() => change({ skill: s })} />)}
         </Menu>}
       </Menu>}
-      {!!models.length && <Menu label={pill(model?.name || '模型', 'cpu')} modifiers={[buttonStyle('glass'), controlSize('small'), fixedSize({ horizontal: false })]}>
-        {groups.map(g => <Section key={g} title={g || undefined}>
+      {settings && <Menu label={<HStack spacing={5}>
+        <Text modifiers={[font({ size: 14, weight: 'medium' }), lineLimit(1)]}>{title}</Text>
+        {!!strength && <Text modifiers={[font({ size: 13 }), layoutPriority(1), lineLimit(1)]}>{'· ' + strength}</Text>}
+        <Image systemName="chevron.down" size={10} />
+      </HStack>} modifiers={[buttonStyle('plain'), accessibilityLabel(['模型与选项', title, strength].filter(Boolean).join('，'))]}>
+        {groups.map(g => <Section key={g} title={g || '模型'}>
           {models.filter(m => (m.group || '') === g).map(m => <Button key={m.id} systemImage={check(m.id === model?.id)} label={m.name} onPress={() => change({ model: m.id === current.model ? undefined : m.id, effort: undefined })} />)}
         </Section>)}
+        {efforts.length > 1 && <Section title="思考强度">{efforts.map(e => <Button key={e} systemImage={check(e === effort)} label={effortName(e)} onPress={() => change({ effort: e === current.effort && !options.model ? undefined : e })} />)}</Section>}
+        {!!permissions.length && <Section title="权限">{permissions.map(p => <Button key={p.id} systemImage={check(p.id === permission?.id)} label={p.detail ? `${p.name} · ${p.detail}` : p.name} onPress={() => change({ permission: p.id === current.permission ? undefined : p.id })} />)}</Section>}
+        {!!context && context.total > 0 && <Section title="上下文"><Text>{`已使用 ${Math.round(context.used / context.total * 100)}%`}</Text></Section>}
       </Menu>}
-      {efforts.length > 1 && <Menu label={pill(effortName(effort || ''), 'brain')} modifiers={[buttonStyle('glass'), controlSize('small')]}>
-        <Section title="思考强度">{efforts.map(e => <Button key={e} systemImage={check(e === effort)} label={effortName(e)} onPress={() => change({ effort: e === current.effort && !options.model ? undefined : e })} />)}</Section>
-      </Menu>}
-      {!!permissions.length && <Menu label={pill(permission?.name || '权限', 'shield')} modifiers={[buttonStyle('glass'), controlSize('small')]}>
-        <Section title="权限">{permissions.map(p => <Button key={p.id} systemImage={check(p.id === permission?.id)} label={p.detail ? `${p.name} · ${p.detail}` : p.name} onPress={() => change({ permission: p.id === current.permission ? undefined : p.id })} />)}</Section>
-      </Menu>}
-      {!!context && context.total > 0 && <Gauge value={Math.min(1, context.used / context.total)} modifiers={[gaugeStyle('circularCapacity'), tint(context.used / context.total > 0.85 ? 'orange' : 'blue'), frame({ width: 28, height: 28 }), controlSize('mini')]}>
-        <Text modifiers={[font({ size: 8 }), foregroundStyle({ type: 'hierarchical', style: 'secondary' })]}>{String(Math.round(context.used / context.total * 100))}</Text>
-      </Gauge>}
     </HStack>
   </Host>;
 }

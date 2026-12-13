@@ -1,3 +1,4 @@
+import { catalogModels } from './draft-models.mjs';
 import { originOf } from './groups.mjs';
 import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
@@ -90,16 +91,7 @@ function approvalKey(id, a) {
 }
 export function describe(source, id, f) {
   const provider = 'agent-connect/' + f.provider,
-    models = f.models.map((m) => ({
-      id: m.id,
-      name: m.name || m.id,
-      ...(m.efforts?.length && {
-        reasoning: {
-          efforts: m.efforts.map((id) => ({ id, name: id })),
-          defaultEffort: m.defaultEffort || m.efforts[0],
-        },
-      }),
-    }));
+    models = catalogModels(f.models);
   const row = source.rows?.get(id)?.row;
   const device = source.index?.devices?.find((d) => d.id === row?.deviceId);
   const origin = device && row && originOf(row, device);

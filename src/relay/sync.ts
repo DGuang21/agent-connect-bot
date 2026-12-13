@@ -1,4 +1,4 @@
-import type { HubSession, HubSnapshot } from '../core/hub';
+import { byUserMessage, type HubSession, type HubSnapshot } from '../core/hub';
 import type { Conversation, Item, Turn } from '../core/kimi';
 
 // Incremental relay sync. The Mac keeps what it last sent to each phone and
@@ -130,7 +130,7 @@ export function applySnapshotPatch(s: HubSnapshot, patch: SnapshotPatch): HubSna
     const rows = new Map(s.sessions.map(r => [r.id, r]));
     for (const id of patch.remove || []) rows.delete(id);
     for (const row of patch.upsert || []) rows.set(row.id, row);
-    sessions = [...rows.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    sessions = [...rows.values()].sort(byUserMessage);
   }
   return { accounts: patch.accounts ?? s.accounts, devices: patch.devices ?? s.devices, hasMore: patch.hasMore ?? s.hasMore, refreshing: patch.refreshing ?? s.refreshing, sessions };
 }

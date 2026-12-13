@@ -47,17 +47,30 @@ const stamp = (value) => {
   const ms = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
   return Number.isFinite(ms) ? ms : 0;
 };
-// The newest moment a watched conversation shows activity. Agents refresh their
-// own index only when a turn ends, so a running turn would otherwise keep the
-// time of the previous one.
-export function latestActivity(conversation) {
-  let latest = 0;
-  for (const turn of conversation?.turns || []) {
-    for (const v of [turn.started_at, turn.created_at, turn.ended_at, turn.completed_at]) latest = Math.max(latest, stamp(v));
-    for (const item of turn.items || [])
-      for (const v of [item.started_at, item.created_at, item.ended_at, item.completed_at]) latest = Math.max(latest, stamp(v));
+// Only a prompt can advance the sidebar. A stream reset may contain the
+// entire transcript, so compare identities against the previous tail.
+function lastPrompt(turns) {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.kind === 'system') continue;
+    const item = turn.items.findLast(item => item.type === 'user_message' &&
+      (!item.origin || ['user', 'skill', 'plugin_command'].includes(item.origin.kind)));
+    if (item) return { turn, item };
   }
-  return Math.min(latest, Date.now());
+}
+export function promptChange(before, after) {
+  const next = lastPrompt(after);
+  if (!next) return;
+  const prev = lastPrompt(before);
+  const { turn, item } = next;
+  if (prev && (turn.ordinal < prev.turn.ordinal ||
+      (turn.turn_id === prev.turn.turn_id && (item.item_id === prev.item.item_id ||
+        prev.turn.items.some(i => i.item_id === item.item_id))))) return;
+  // A replacement page may shorten or rewrite a previously seen turn.
+  if (prev && turn.turn_id !== prev.turn.turn_id && turn.ordinal === prev.turn.ordinal) return;
+  const at = stamp(item.created_at) || stamp(item.started_at) ||
+    (prev?.turn.turn_id !== turn.turn_id && (stamp(turn.started_at) || stamp(turn.created_at)));
+  return at ? Math.min(at, Date.now()) : Date.now();
 }
 // DSH reads queued prompts from the inbox projection on its control stream;
 // imported sessions add their own changes to the native frames.
@@ -230,11 +243,9 @@ export class SessionSource {
     if (item.failed) this.flushQueue(id);
     return { accepted: true };
   }
-  // DSH ignores updatedAt on 'added' for an existing row. Only coalesce
-  // consecutive text deltas, never a new prompt or a committed response.
-  touch(id, at, delta = false) {
+  touch(id, at) {
     const entry = this.rows.get(id);
-    if (!entry || !(at > entry.summary.updatedAt) || (delta && at - entry.summary.updatedAt < 2000)) return;
+    if (!entry || !(at > entry.summary.updatedAt)) return;
     entry.summary = { ...entry.summary, updatedAt: at };
     this.ctx.emit('api-session/activity', id, at);
     this.invalidateGroups();
@@ -271,6 +282,7 @@ export class SessionSource {
             this.failures = 0;
             for (const [id, thread] of this.threads) {
               if (!this.rows.has(id) || thread.closed) continue;
+              thread.received = false;
               thread.watch = worker.call('watch', { key:thread.history.row.id });
               void thread.watch.catch(() => {});
             }
@@ -278,10 +290,7 @@ export class SessionSource {
         }
         if (kind === 'dshInteraction') {
           const id = this.rowIds.get(data.key);
-          if (id) {
-            this.touch(id, Date.now());
-            this.changed(id);
-          }
+          if (id) this.changed(id);
         }
         if (kind === 'dshChat') {
           const id = this.rowIds.get(data.key);
@@ -291,16 +300,18 @@ export class SessionSource {
             const publish = () => {
               if (this.threads.get(id) !== thread || this.worker !== worker) return;
               const previous = thread.history.generation, initialized = thread.history.initialized;
+              const before = thread.history.conversation.turns;
               const frames = thread.history.update(data);
-              this.retitle(id, thread.history.conversation);
               const conversation = thread.history.conversation;
-              // Opening cached history, paging or reconnecting is not activity.
-              // A live turn can lack timestamps and still needs to move now.
-              if (initialized && previous === thread.history.generation && frames.length) {
-                this.touch(id, Date.now(), frames.every(f => f.frame?.type === 'chunk'));
-              } else if (data.patch && (!initialized || data.patch.reset || previous !== thread.history.generation)) {
-                this.touch(id, latestActivity(conversation));
+              this.retitle(id, conversation);
+              // Never rank a cache read, delta, tool or approval as a send.
+              // Current workers already order live prompts at their source.
+              // Only synthesize a local clock for a legacy, untimed stream.
+              if (thread.received && !this.rows.get(id)?.row.userMessageAt && data.patch && (data.patch.reset ||
+                  data.patch.turns?.some(t => t.turn || t.items?.some(i => i.type === 'user_message')))) {
+                this.touch(id, promptChange(before, conversation.turns));
               }
+              if (data.received) thread.received = true;
               this.flushQueue(id);
               if (data.features) this.changed(id);
               if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
@@ -369,14 +380,14 @@ export class SessionSource {
       if (!old) this.rowIds.set(row.id, id);
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
       const previous = old?.summary;
-      const transition = previous && !row.cached && !old.row.cached && device.status === 'online' &&
-        (previous.running !== !!row.isRunning || (row.needsAttention && !old.row.needsAttention) ||
-          (row.updatedAt === old.row.updatedAt && row.preview && old.row.preview && row.preview !== old.row.preview));
-      const updatedAt = Math.max(stamp(row.updatedAt), previous?.updatedAt || 0,
-        transition || (!previous && row.isRunning && !row.cached) ? Date.now() : 0);
+      // Bootstrap from the provider once. Subsequent provider activity can
+      // change every second without the user having sent anything.
+      const updatedAt = Math.max(previous?.updatedAt ?? stamp(row.userMessageAt || row.updatedAt),
+        stamp(row.userMessageAt));
       const cwd = row.cwd || '/';
       const reader = this.threads.get(id);
       if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.worker) {
+        reader.received = false;
         reader.watch = this.worker.call('watch',{key:row.id});
         void reader.watch.catch(()=>{});
       }
@@ -565,12 +576,12 @@ export class SessionSource {
     if (this.receipts.has(key)) return this.receipts.get(key);
     if (this.recovering || this.rows.get(id)?.summary.agentAvailable === false) throw Error('设备离线，消息尚未发送，请在重连后重试');
     if (this.receipts.size >= 1024) this.receipts.delete(this.receipts.keys().next().value);
-    if (request.mode !== 'steer') request = { ...request, agentOptions: this.controls.get(id) };
+    request = { ...request, submittedAt: Date.now(), ...(request.mode !== 'steer' && { agentOptions: this.controls.get(id) }) };
     if (request.mode !== 'steer' && (this.remoteRunning(id) || this.queues.get(id)?.items.length)) {
       const queued = { accepted: true };
       this.receipts.set(key, queued);
       this.enqueue(id, request);
-      this.touch(id, Date.now());
+      this.touch(id, request.submittedAt);
       return queued;
     }
     const sent = this.deliver(id, request);
@@ -610,6 +621,7 @@ export class SessionSource {
         key: row.id,
         text,
         messageId: request.requestId,
+        submittedAt: request.submittedAt,
         options: {
           ...(!steer && request.agentOptions),
           attachments,
@@ -622,7 +634,7 @@ export class SessionSource {
         this.controls.set(id, { permission, mode });
       }
       reservation.commit();
-      this.touch(id, Date.now());
+      this.touch(id, request.submittedAt);
       return { accepted: true };
     } catch (error) {
       undo?.();

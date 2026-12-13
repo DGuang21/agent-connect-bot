@@ -221,3 +221,42 @@ test('DSH skips disabled local history on startup, toggles and refresh, but stil
   assert.equal(hub.snapshot().devices.find(d => d.provider === 'claude')?.status, 'offline');
   assert.equal(hub.snapshot().sessions.find(s => s.provider === 'claude')?.remoteId, 'local');
 });
+
+test('only user sends move the list, including cached snapshots and phone delta sync', async () => {
+  const { SnapshotSync, applySnapshotPatch } = await import('../src/relay/sync');
+  const a = adapter(), hub = new AgentHub({ kimi: a }, () => {});
+  await hub.restore(); await hub.refresh();
+  const device = hub.snapshot().devices[0], first = hub.snapshot().sessions[0];
+  const b = hub.upsert(device, session('second', '2026-11-28T01:00:00Z'));
+  const sync = new SnapshotSync();
+  let phone = hub.snapshot();
+  sync.next(phone);
+  const check = (id: string) => {
+    const snapshot = hub.snapshot(), patch = sync.next(snapshot);
+    if (patch) phone = applySnapshotPatch(phone, patch);
+    assert.equal(snapshot.sessions[0].id, id);
+    assert.equal(phone.sessions[0].id, id);
+  };
+  hub.activity(first.id, true, true);
+  check(b.id);
+  hub.upsert(device, { ...session(first.remoteId, '2026-12-10T01:00:00Z'), last_prompt:'preview' });
+  check(b.id);
+  hub.userSent(first.id, Date.parse('2026-12-11T01:00:00Z'));
+  check(first.id);
+  hub.upsert(device, session('second', '2026-12-12T01:00:00Z'));
+  check(first.id);
+  const restored = new AgentHub({ kimi: a }, () => {});
+  restored.seed(hub.snapshot());
+  restored.upsert(device, session('second', '2026-12-12T02:00:00Z'));
+  assert.equal(restored.snapshot().sessions[0].id, first.id);
+  const event = { type: 'item.started', turn_id: 't1', item: { type: 'user_message', item_id: 'u' } };
+  restored.observePrompt(b.id, { ...event, history_replay: true });
+  restored.observePrompt(b.id, { ...event, item: { ...event.item, origin: { kind: 'system' } } });
+  restored.observePrompt(b.id, { ...event, item: { type: 'assistant_message', item_id: 'reply' } });
+  assert.equal(restored.snapshot().sessions[0].id, first.id);
+  restored.observePrompt(b.id, event);
+  assert.equal(restored.snapshot().sessions[0].id, b.id);
+  const after = restored.session(b.id);
+  restored.observePrompt(b.id, event);
+  assert.equal(restored.session(b.id), after);
+});

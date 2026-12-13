@@ -1,4 +1,4 @@
-import type { Device, Session } from './kimi';
+import type { Device, Frame, Item, Session } from './kimi';
 import { classifyFailure } from './request-governor';
 
 export const providers = [
@@ -21,7 +21,7 @@ export type HubAdapter = {
   readonly listsOffline?: boolean;
 };
 export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; loading: boolean; error?: string; syncedAt?: string };
-export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
+export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -42,6 +42,10 @@ export function visiblePrompt(text?: string) {
   }
   return clean.trim();
 }
+// Provider timestamps also advance for tools and replies. Keep those timestamps
+// for reconciliation, and a separate, cached ordering key for the sidebar.
+export const byUserMessage = (a: HubSession, b: HubSession) =>
+  (b.userMessageAt || b.updatedAt).localeCompare(a.userMessageAt || a.updatedAt) || a.id.localeCompare(b.id);
 export class AgentHub {
   private accounts = new Map<ProviderID, HubAccount>();
   private devices = new Map<string, HubDevice>();
@@ -67,12 +71,12 @@ export class AgentHub {
     // keep the local row while the local Codex is online.
     const local = new Set(visible.filter(s => s.provider === 'codex-local' && this.devices.get(s.deviceId)?.status === 'online').map(s => s.remoteId));
     const sessions = visible.filter(s => s.provider !== 'codex' || !local.has(s.remoteId));
-    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
+    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: sessions.sort(byUserMessage), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {
     for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, offlineCache:false, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
-    for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, cached: true, isRunning: false });
+    for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, userMessageAt: session.userMessageAt || session.updatedAt, cached: true, isRunning: false });
     this.emit();
   }
   unblock(provider?: ProviderID) { if (provider) this.authBlocked.delete(provider); else this.authBlocked.clear(); }
@@ -174,14 +178,39 @@ export class AgentHub {
     const value: HubSession = { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
     value.unread = session.unread ?? this.sessions.get(id)?.unread;
     const previous = this.sessions.get(id);
+    value.userMessageAt = previous?.userMessageAt || previous?.updatedAt || value.updatedAt;
     if (previous && (Object.keys(value) as (keyof HubSession)[]).every(key => value[key] === previous[key])) return previous;
     this.sessions.set(id, value); if (emit) this.emit(); return value;
+  }
+  // A device and multiple chat readers may receive the same event. Remember
+  // identities only, never the text. History snapshots are not live sends.
+  private seenPrompts = new Set<string>();
+  observePrompt(id: string, frame: Frame) {
+    if (frame.history_replay || !this.sessions.has(id)) return;
+    const turn = frame.type === 'turn.started' ? frame.turn : undefined;
+    const item: Item | undefined = frame.type === 'item.started' ? frame.item
+      : turn?.items?.find((i: Item) => i.type === 'user_message');
+    if (item?.type !== 'user_message' || !item.item_id || turn?.kind === 'system' ||
+        (item.origin && !['user', 'skill', 'plugin_command'].includes(item.origin.kind))) return;
+    const identity = JSON.stringify([id, turn?.turn_id || frame.turn_id, item.item_id]);
+    if (this.seenPrompts.has(identity)) return;
+    if (this.seenPrompts.size >= 2048) this.seenPrompts.delete(this.seenPrompts.values().next().value!);
+    this.seenPrompts.add(identity);
+    const time = item.created_at ?? item.started_at ?? turn?.started_at;
+    const at = typeof time === 'number' ? (time < 1e12 ? time * 1000 : time) : Date.parse(time);
+    this.userSent(id, Number.isFinite(at) ? Math.min(at, Date.now()) : Date.now());
+  }
+  userSent(id: string, at = Date.now()) {
+    const row = this.sessions.get(id);
+    if (!row || !Number.isFinite(at) || at <= Date.parse(row.userMessageAt || row.updatedAt)) return;
+    this.sessions.set(id, { ...row, userMessageAt: new Date(at).toISOString() });
+    this.emit();
   }
   activity(id: string, running: boolean, attention?: boolean) {
     const value = this.sessions.get(id); if (!value) return;
     if (value.isRunning === running && (attention == null || value.needsAttention === attention)) return;
-    value.isRunning = running; if (running) value.updatedAt = new Date().toISOString();
-    if (attention != null) value.needsAttention = attention; this.emit();
+    this.sessions.set(id, { ...value, isRunning: running, needsAttention: attention ?? value.needsAttention });
+    this.emit();
   }
   remove(id: string) { this.sessions.delete(id); this.emit(); }
   // Hosts only announce new conversations, never deletions, so the first page

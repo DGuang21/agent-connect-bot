@@ -2,9 +2,10 @@ import Question from './question.jsx';
 import desktopStyles from './settings.css';
 import balanceStyles from './balance.css';
 import sidebarStyles from './sidebar.css';
+import { usesNativeList } from './agent-sidebar.jsx';
 import { registerDesktopSettings } from './settings.jsx';
 import React, { useState, useSyncExternalStore } from 'react';
-import { ModelDirectory } from '@deepseek-ai/dsh-client-ui-model-selection';
+import { ModelDirectory, inject as modelDependencies } from '@deepseek-ai/dsh-client-ui-model-selection';
 
 export const inject = [
   'sessions',
@@ -148,7 +149,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';
-    style.textContent = desktopStyles + sidebarStyles + balanceStyles;
+    style.textContent = desktopStyles + (usesNativeList() ? '' : sidebarStyles) + balanceStyles;
     document.head.appendChild(style);
     return () => style.remove();
   });
@@ -265,10 +266,13 @@ export function apply(ctx) {
         });
       return inflight;
     }
+    // DSH 0.3 moved model selection to a callback and now expects a
+    // subagent address. Imported sessions have no DSH parent address.
+    const addressed = modelDependencies?.includes('remote.subagents');
     const directory = new ModelDirectory(
-      ctx.remote.session,
+      addressed ? value => ctx.remote.session.selectModel({ sessionId: id, ...value }) : ctx.remote.session,
       id,
-      () => true,
+      addressed ? () => undefined : () => true,
       {
         store: catalog,
         load: () => inflight || (catalog.getSnapshot().status === 'ready' ? Promise.resolve() : refresh()),

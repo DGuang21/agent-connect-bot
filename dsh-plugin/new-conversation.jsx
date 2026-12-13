@@ -163,7 +163,7 @@ function useHeroRow(root, remote) {
       if (el !== root.current && el !== row && row.contains(el)) el.setAttribute('data-ac-path', '');
     row.setAttribute('data-ac-home','');
     row.toggleAttribute('data-ac-remote', remote);
-    // The composer below the row carries DSH's own model and access controls.
+    // Keep the native model trigger. Only local access presets are inapplicable.
     const stack = row.parentElement;
     stack?.toggleAttribute('data-ac-remote-hero', remote);
     return () => {
@@ -183,6 +183,7 @@ export function AgentChoice({ draft, load, open, options, remember }) {
   const [error, setError] = useState('');
   const root = useRef(null),
     projectSeat = useRef(null);
+  const refreshCatalog = menu === 'agent' || menu === 'recent';
   useEffect(() => {
     const controller = new AbortController();
     load(controller.signal).then(
@@ -196,7 +197,7 @@ export function AgentChoice({ draft, load, open, options, remember }) {
       },
     );
     return () => controller.abort();
-  }, [load, menu, revision]);
+  }, [load, refreshCatalog, revision]);
   const devices = catalog?.devices || [];
   const online = devices.filter((d) => d.online);
   const picked = devices.find((d) => d.id === selection.deviceId);
@@ -211,16 +212,17 @@ export function AgentChoice({ draft, load, open, options, remember }) {
     const cwd = queued.cwd || device?.projects[0];
     draft.select(cwd ? { deviceId: queued.deviceId, cwd } : { deviceId: queued.deviceId, cwd: '', manual: true });
   }, [queued, catalog, devices, draft, selection.sending]);
-  const [choices,setChoices] = useState();
   const deviceId = picked?.online ? picked.id : undefined;
   useEffect(() => {
-    setChoices(null);
     if (!deviceId) return;
     const c = new AbortController();
-    options(deviceId,c.signal).then(v => { if (!c.signal.aborted) setChoices(v); },e => { if (!c.signal.aborted) setError(e.message); });
+    const agent = picked.agent, local = picked.local;
+    options(deviceId, c.signal).then(
+      choices => { if (!c.signal.aborted) draft.setCatalog({ id: deviceId, agent, local, choices }); },
+      e => { if (!c.signal.aborted) draft.setCatalog({ id: deviceId, agent, error: e.message }); },
+    );
     return () => c.abort();
-  },[deviceId,revision]);
-  const efforts = choices?.models?.find(m => m.id === selection.model)?.efforts;
+  }, [deviceId, revision, draft, picked?.agent, picked?.local]);
   const remote = !!selection.deviceId;
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);
@@ -291,17 +293,6 @@ export function AgentChoice({ draft, load, open, options, remember }) {
           <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
         </button>
       )}
-      {choices && [
-        ['model','默认模型',choices.models],
-        ['effort','推理强度',efforts?.map(id => ({ id, name:id }))],
-        ['permission','默认权限',choices.permissions],
-      ].map(([key,label,rows]) => rows?.length ? <select key={key} aria-label={label} className="ac-seat" value={selection[key] || ''}
-        disabled={selection.sending} onChange={e => draft.select({ ...selection, [key]:e.target.value, ...(key === 'model' && { effort:undefined }) })}>
-        <option value="">{label}</option>{rows.map(v => <option key={v.id} value={v.id} title={v.detail}>{v.name}</option>)}
-      </select> : null)}
-      {choices?.dispatch && picked?.local && <label className="ac-seat" title="为此对话提供 Agent Connect 调度工具">
-        <input type="checkbox" checked={!!selection.dispatch} disabled={selection.sending} onChange={e=>draft.select({...selection,dispatch:e.target.checked})}/>MCP 调度
-      </label>}
       {!!catalog?.recent?.length && <Menu dense portal align="start" open={menu === 'recent'} onClose={close}
         anchor={<button type="button" disabled={selection.sending} className="ac-seat" onClick={() => setMenu(menu === 'recent' ? '' : 'recent')}>最近<IconChevronDownOutlineRegular size={12}/></button>}
         items={[...devices.filter(d => d.online && d.projects.length).slice(0,6).map(d => ({
@@ -311,7 +302,7 @@ export function AgentChoice({ draft, load, open, options, remember }) {
         onSelect={id => { close(); if (id.startsWith('project:')) {
             const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]});
           } else open(id); }}/>}
-      {error && remote && <small role="alert">{error}</small>}
+      {(error || draft.catalog?.error) && remote && <small role="alert">{error || draft.catalog.error}</small>}
       {menu === 'project' && picked && (
         <ProjectPopover anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
       )}
@@ -328,4 +319,34 @@ export function AgentChoice({ draft, load, open, options, remember }) {
       )}
     </div>
   );
+}
+
+// DSH's native permissions change its own sandbox. Supply Agent permissions
+// in the adjacent composer slot, using the host's own Menu and placement.
+export function AgentAccess({ draft }) {
+  const value = useSyncExternalStore(draft.subscribe, draft.get);
+  const [open, setOpen] = useState(false);
+  const { choices, local } = draft.catalog || {};
+  const permissions = choices?.permissions || [];
+  const dispatch = choices?.dispatch && local;
+  if (!value.deviceId || (!permissions.length && !dispatch)) return null;
+  const current = permissions.find(p => p.id === (value.permission || choices.defaults?.permission));
+  return <Menu dense portal align="start" side="top" open={open} onClose={() => setOpen(false)}
+    selectedId={value.permission || 'default'}
+    anchor={<button className="ac-seat ac-access" type="button" aria-label="Agent 权限" aria-haspopup="menu"
+      aria-expanded={open} disabled={value.sending} onClick={() => setOpen(!open)}>
+      <span>{current?.name || '默认权限'}</span>
+      <IconChevronDownOutlineRegular size={12} />
+    </button>}
+    items={[
+      { id: 'default', label: '默认权限' },
+      ...permissions.map(p => ({ id: p.id, label: p.name })),
+      ...(dispatch ? [{ id: 'sep', type: 'separator' },
+        { id: 'dispatch', label: (value.dispatch ? '✓ ' : '') + 'MCP 调度' }] : []),
+    ]}
+    onSelect={id => {
+      setOpen(false);
+      draft.select(id === 'dispatch' ? { ...value, dispatch: !value.dispatch }
+        : { ...value, permission: id === 'default' ? undefined : id });
+    }} />;
 }

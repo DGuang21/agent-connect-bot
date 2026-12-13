@@ -18,7 +18,7 @@ export const SessionRow = memo(function SessionRow({ session: s, device, actions
         <HStack spacing={6}>
           <Text modifiers={[font({ size: 16, weight: s.unread ? 'semibold' : 'regular' }), lineLimit(1)]}>{s.title?.slice(0, 256) || '新对话'}</Text>
           <Spacer />
-          <Text modifiers={[font({ size: 13 }), secondary]}>{relativeTime(s.updatedAt)}</Text>
+          <Text modifiers={[font({ size: 13 }), secondary]}>{relativeTime(s.userMessageAt || s.updatedAt)}</Text>
         </HStack>
         {!!s.preview && s.preview !== s.title && <Text modifiers={[font({ size: 14 }), secondary, lineLimit(1)]}>{s.preview.slice(0, 256)}</Text>}
         <HStack spacing={5}>

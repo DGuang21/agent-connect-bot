@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-export const defaultGrouping = () => ({ mode: 'groups', groups: [] });
+export const defaultGrouping = () => ({ mode: 'agents', groups: [] });
 export const agentNames = {
   kimi: 'Kimi Code',
   codex: 'Codex',
@@ -27,7 +27,7 @@ export function editGroups(state, input) {
   const next = structuredClone(state);
   const group = next.groups.find((g) => g.id === input.id);
   if (input.action === 'mode') {
-    if (!['groups', 'devices', 'projects'].includes(input.mode)) throw Error('未知分组方式');
+    if (!['groups', 'devices', 'projects', 'agents'].includes(input.mode)) throw Error('未知分组方式');
     next.mode = input.mode;
   } else if (input.action === 'create' || input.action === 'rename') {
     const name = typeof input.name === 'string' ? input.name.trim() : '';

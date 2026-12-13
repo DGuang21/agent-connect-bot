@@ -1,3 +1,4 @@
+import { draftDirectory } from './draft-models.mjs';
 import { nativeDraftProject } from './sidebar-projection.mjs';
 
 const imported = (id) => id?.startsWith('agent-connect-');
@@ -20,7 +21,7 @@ export const draftTarget = {
     for (const fn of queueListeners) fn();
   },
 };
-export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
+export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAccess) {
   const drafts = new Map();
   const lastKey = 'agent-connect.last-destination';
   function remember(value) {
@@ -44,7 +45,14 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
         listeners.add(fn);
         return () => listeners.delete(fn);
       },
+      setCatalog(catalog) {
+        if (value.deviceId !== catalog.id) return;
+        draft.catalog = catalog;
+        value = { ...value };
+        for (const fn of listeners) fn();
+      },
       select(next) {
+        if (next.deviceId !== value.deviceId) draft.catalog = undefined;
         value = next;
         for (const fn of listeners) fn();
       },
@@ -52,6 +60,17 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
     drafts.set(id, draft);
     return draft;
   }
+
+  if (ctx.modelDirectories) extend(ctx, ctx.modelDirectories, 'directoryFor', original => id => {
+    const local = original(id);
+    if (imported(id) || !ctx.sessions.list.getSnapshot().byId[id]?.blank) return local;
+    const draft = draftOf(id);
+    if (local !== draft.local) {
+      draft.local = local;
+      draft.directory = draftDirectory(local, draft);
+    }
+    return draft.directory;
+  });
 
   // A device or sidebar group is a projection. Only a real DSH workspace can
   // supply the native blank Session that owns the hero, editor and local draft.
@@ -107,6 +126,14 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice) {
       : undefined;
     return id;
   });
+
+  if (renderAccess) ctx.slots.inject('conversation.input.left', () =>
+    ctx.slots.register({
+      name: 'conversation.input.left',
+      id: 'agent-connect.access',
+      inject: id => ({ draft: ctx.sessions.list.getSnapshot().byId[id]?.blank ? draftOf(id) : null }),
+    }, ({ draft }) => draft ? renderAccess(draft) : null),
+  );
 
   ctx.slots.inject('conversation.hero.options', () =>
     ctx.slots.register(
