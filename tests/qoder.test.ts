@@ -387,3 +387,32 @@ test('Qoder retains each child conversation’s speakers and tool arguments when
   assert.deepEqual(JSON.parse(a.agent_steps[1].input), { path: 'file.txt' });
   assert.deepEqual(b.agent_steps.map((step: any) => [step.role, step.text]), [['assistant', 'Separate thread']]);
 });
+
+test('Qoder archived metadata is scoped to the selected environment even when the server ignores filters', async () => {
+  const { client } = mockQoder(async (_method, path) => {
+    assert.match(path, /[?&]status=archived/);
+    return raw({ data: [
+      { session_id: 'live', environment_id: 'a', status: 'active' },
+      { session_id: 'other', environment_id: 'b', status: 'archived' },
+      { session_id: 'match', environment_id: 'a', status: 'archived' },
+    ] });
+  });
+  assert.deepEqual((await client.archivePage('a')).items.map(s => s.id), ['match']);
+});
+
+test('Qoder retries an interrupted saved login without a second registration or looping on sign-out', async () => {
+  const saved = { deviceId: '22222222-2222-4222-8222-222222222222' };
+  let attempt = 0;
+  const { client, calls } = mockQoder(async () => {
+    if (!attempt++) throw Error('offline');
+    if (attempt === 2) return raw({ id: 'me' });
+    return { text: '{}', status: 401 };
+  }, saved, () => false);
+  await assert.rejects(client.restore(), /offline/);
+  assert.equal(client.retryRestore, true);
+  assert.equal(await client.restore(), true);
+  assert.equal(client.retryRestore, false);
+  assert.equal(await client.restore(), false);
+  assert.equal(client.retryRestore, false);
+  assert.ok(calls.every(c => c.path === '/api/v1/me' && c.deviceId === saved.deviceId));
+});

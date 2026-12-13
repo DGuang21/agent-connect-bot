@@ -541,6 +541,15 @@ export class CodexClient {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true });
     return (page.data || []).map((t: any) => String(t.id));
   }
+  async archivePage(device: string, cursor?: string) {
+    const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true, ...(cursor && { cursor }) });
+    return { items: page.data.filter((t: any) => !subagent(t)).map(codexSession), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+  }
+  async unarchive(device: string, session: string) {
+    const { thread } = await (await this.stream(device)).rpc('thread/unarchive', { threadId: session });
+    if (thread?.id !== session) throw Error('Codex 未确认恢复该会话');
+    return codexSession(thread);
+  }
   private readStates = new Map<string, any>();
   private dispatchConfigs = new Map<string, MCPServer[]>();
   configureDispatch(session: string, servers: MCPServer[]) { if (!this.local) throw new Error('仅支持本机主 Agent'); this.dispatchConfigs.set(session, servers); }

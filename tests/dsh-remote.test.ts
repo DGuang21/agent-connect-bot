@@ -93,3 +93,34 @@ test('DSH remote client authenticates HTTP and WebSocket using the official enve
   await assert.rejects(rpc.rpc('call', { endpoint: 'shell/execute' }), /不支持/);
   await rpc.rpc('unwatch', { id: 'one' });
 });
+
+test('DSH 0.3 adapts only the list argument and separates workspace archives from active sessions', async () => {
+  const methods: string[] = [];
+  const rpc = {
+    subscribeClose() {}, close() {},
+    async rpc(method: string, p: any) {
+      if (method === 'configure') return;
+      if (method === 'archiveIndex') return { ids: ['old'] };
+      methods.push(p.endpoint);
+      if (p.endpoint === 'workspace/unarchiveSession') {
+        assert.equal(p.args.request.sessionId, 'old');
+        return { archivedSessionIds: [] };
+      }
+      if (p.args.request) throw Error('session/list: missing "_request"; unexpected "request"');
+      assert.deepEqual(p.args._request, {});
+      return { items: [{ sessionId: 'old' }, { sessionId: 'normal' }] };
+    },
+  };
+  const client = new DSHRemoteClient({
+    load: async () => ({ url: 'https://dsh.example/', name: 'dsh' }), save: async () => {},
+    connect: async () => rpc as any, uuid: () => 'x',
+  });
+  await client.restore();
+  await client.devices();
+  await client.devices();
+  assert.deepEqual((await client.sessions('host')).items.map(r => r.id), ['normal']);
+  assert.deepEqual((await client.archivePage('host')).items.map(r => r.id), ['old']);
+  await client.unarchive('host', 'old');
+  assert.deepEqual(await client.archived(), []);
+  assert.deepEqual(methods, ['session/list', 'session/list', 'session/list', 'workspace/unarchiveSession']);
+});

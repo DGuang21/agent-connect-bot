@@ -129,6 +129,8 @@ export class QoderClient implements ChatAgent {
   private quotaTask?: Promise<AgentQuota>;
   constructor(private io: QoderIO) {}
   get authorized() { return true; }
+  private restoreInterrupted = false;
+  get retryRestore() { return this.restoreInterrupted && !!this.deviceId && this.io.canRegister?.() === false; }
   private async call(method: string, path: string, body?: unknown): Promise<any> {
     const r = await this.io.request(method, path, body, this.deviceId);
     let parsed: any = null; try { parsed = r.text ? JSON.parse(r.text) : null; } catch { parsed = null; }
@@ -142,11 +144,13 @@ export class QoderClient implements ChatAgent {
   /** Registers this Mac as a web device once; the id rides on every remote call. */
   async restore() {
     // An inaccessible keychain entry must never trigger a replacement registration.
+    this.restoreInterrupted = false;
     const saved = await this.io.load();
     this.deviceId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved?.deviceId || '') ? saved.deviceId : undefined;
     if (!this.deviceId && this.io.canRegister?.() === false) return false;
     const me = await this.call('GET', '/api/v1/me').catch(error => {
       if (error instanceof QoderRequestError && [401, 403].includes(error.status)) return null;
+      this.restoreInterrupted = !(error instanceof QoderRequestError) || error.status === 0 || error.status >= 500;
       throw error;
     });
     if (!me || typeof me !== 'object') return false;
@@ -187,18 +191,20 @@ export class QoderClient implements ChatAgent {
     return s;
   }
   private state(id: string) { const s = this.states.get(id); if (!s) throw new Error('Qoder 会话不存在，请刷新'); return s; }
-  async sessions(device: string, cursor?: string) {
+  archivePage(device: string, cursor?: string) { return this.sessions(device, cursor, true); }
+  async sessions(device: string, cursor?: string, archived = false) {
     const at = Number(cursor) || 0;
     const query = new URLSearchParams({
-      exclude_status: 'archived', pinned: 'false', sort_by: 'last_end_turn_at', offset: String(at), limit: '50',
+      ...(archived ? { status: 'archived' } : { exclude_status: 'archived', pinned: 'false' }), sort_by: 'last_end_turn_at', offset: String(at), limit: '50',
       ...(device ? { environment_id: device } : {}),
     });
     const r = await this.call('GET', `/api/v1/remote/sessions?${query}`);
     const page: any[] = Array.isArray(r) ? r : (r?.data || []);
-    const list = page.filter(x => !x.employee_id && (!device || x.environment_id === device));
-    const items = list.map(x => this.row(x)); for (const row of items) this.add(row);
+    const list = page.filter(x => !x.employee_id && (!device || x.environment_id === device) &&
+      archived === (x.status === 'archived' || x.session_status === 'archived'));
+    const items = list.map(x => this.row(x)); if (!archived) for (const row of items) this.add(row);
     const models = list.flatMap(x => modelOptions(x.external_metadata?.available_models ?? x.external_metadata?.availableModels));
-    if (models.length) this.deviceModels.set(device, [...new Map(models.map(m => [m.id, m])).values()]);
+    if (!archived && models.length) this.deviceModels.set(device, [...new Map(models.map(m => [m.id, m])).values()]);
     const hasMore = r?.has_more === true && page.length > 0;
     return { items, has_more: hasMore, next_page_token: hasMore ? String(at + page.length) : undefined };
   }

@@ -17,6 +17,7 @@ import { ChatSync } from '../src/relay/sync';
 import { emptyConversation, type KimiClient } from '../src/core/kimi';
 import { localAgentIDs } from '../src/core/local-launch';
 
+import { sessionMetadata } from '../src/core/hub';
 import { activity } from '../src/core/activity';
 import {
   asyncReply,
@@ -56,9 +57,30 @@ function features(key: string) {
 }
 // Only explicit desktop operations are accepted by the worker. All lookups
 // stay within the selected device, including multi-account Codex routing.
+const archiveUpdates = new Map<string, number>();
 async function studio(p: any): Promise<any> {
   const { action, key } = p;
-  if (action === 'tasks') return dshTasks().slice(0, 120);
+  if (action === 'tasks') return dshTasks().filter(t => p.all || !p.source || t.source === p.source || t.taskId === p.source).slice(-120).reverse();
+  if (action === 'archives' || action === 'restoreArchive') {
+    const device = hub.device(p.deviceId);
+    if (device.access !== 'ready' || device.status !== 'online') throw Error('请先连接该设备');
+    const client = clients[device.provider];
+    if (action === 'archives') {
+      if (!client.archivePage) return { rows: [] };
+      const version = archiveUpdates.get(device.id);
+      const page = await client.archivePage(device.remoteId, p.cursor);
+      if (version !== archiveUpdates.get(device.id)) throw Error('归档状态已变更');
+      if (page.has_more && !page.next_page_token) throw Error('归档分页不完整');
+      const rows = page.items.map(item => sessionMetadata(device, item));
+      hub.dropArchived(device, rows);
+      return { rows, cursor: page.has_more ? page.next_page_token : undefined };
+    }
+    if (!client.unarchive) throw Error('请在原 Agent 客户端中恢复这条对话');
+    const result = await client.unarchive(device.remoteId, p.remoteId);
+    archiveUpdates.set(device.id, (archiveUpdates.get(device.id) || 0) + 1);
+    if (hub.device(device.id).access !== 'ready') throw Error('设备连接已改变');
+    return hub.upsert(device, result || { id: p.remoteId, title: p.title, cwd: p.cwd, updated_at: p.updatedAt });
+  }
   if (action === 'access') return { ...dshSettings(), ai: await native('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {

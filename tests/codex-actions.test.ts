@@ -252,3 +252,18 @@ test('DSH scopes immediate unloading to every writer and preserves local dispatc
   assert.equal(f.client.holdsThread('existing'), false);
   assert.equal(f.calls.filter(c => c.method === 'thread/unsubscribe' && c.params.threadId === 'existing').length, 1);
 });
+
+test('archived Codex pages and restore use only metadata RPCs and exclude children', async () => {
+  const { client, calls } = local({
+    'thread/list': p => {
+      assert.equal(p.archived, true);
+      return { data: [{ id: 'child', parentThreadId: 'a' }, { id: p.cursor ? 'b' : 'a', name: 'old' }], nextCursor: p.cursor ? undefined : 'next' };
+    },
+    'thread/unarchive': p => ({ thread: { id: p.threadId, name: 'restored' } }),
+  });
+  const page = await client.archivePage('localhost');
+  assert.deepEqual(page.items.map((t: { id: string }) => t.id), ['a']);
+  assert.equal((await client.archivePage('localhost', page.next_page_token)).items[0].id, 'b');
+  assert.equal((await client.unarchive('localhost', 'a')).title, 'restored');
+  assert.deepEqual(calls.map(c => c.method), ['thread/list', 'thread/list', 'thread/unarchive']);
+});

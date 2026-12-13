@@ -9,6 +9,7 @@ import { MediaHistory, mediaItems } from './media-history.mjs';
 import { Uploads } from './uploads.mjs';
 import { Worker } from './worker.mjs';
 import { History, sessionId } from './history.mjs';
+import { RemoteArchives } from './archives.mjs';
 import { deviceProjects, followProjects } from './workspaces.mjs';
 import { registerCommands } from './commands.mjs';
 
@@ -115,6 +116,11 @@ export class SessionSource {
   attachments = new Map();
   get groups() {
     return deviceProjects(this.rows, new Map(this.index.devices.map((d) => [d.id, d])));
+  }
+  archives = new RemoteArchives(this);
+  *listed() {
+    yield* this.rows;
+    yield* this.archives.rows;
   }
   groupListeners = new Set();
   index = empty();
@@ -436,7 +442,7 @@ export class SessionSource {
         changed = true;
         this.rowIds.delete(this.rows.get(id).row.id);
         this.inboxSeqs.delete(id);
-        this.ctx.emit('api-session/removed', id);
+        if (!this.archives.pending.has(id) && !this.archives.rows.has(id)) this.ctx.emit('api-session/removed', id);
         this.release(id);
         this.insightCache.delete(id);
         this.controls.delete(id);
@@ -447,6 +453,7 @@ export class SessionSource {
         this.attachments.delete(id);
       }
     this.rows = next;
+    if (this.archives.reconcile(devices)) changed = true;
     for (const id of this.queues.keys()) {
       if (!next.has(id)) this.queues.delete(id);
       else this.flushQueue(id);
@@ -736,7 +743,7 @@ export function apply(ctx) {
       source.localUpdated = new Map(local.items.map((s) => [s.sessionId, s.updatedAt]));
       source.invalidateGroups();
       return {
-        items: [...local.items, ...Array.from(source.rows.values(), (v) => v.summary)].sort(
+        items: [...local.items, ...Array.from(source.listed(), ([, v]) => v.summary)].sort(
           (a, b) => b.updatedAt - a.updatedAt,
         ),
       };
@@ -744,7 +751,7 @@ export function apply(ctx) {
     async search(original, request, signal) {
       const local = await original(request, signal),
         query = request.query.trim().toLowerCase();
-      const extra = Array.from(source.rows.values()).filter(
+      const extra = Array.from(source.listed(), ([, v]) => v).filter(
         ({ row }) => query && [row.title, row.cwd, row.preview].some((v) => v?.toLowerCase().includes(query)),
       );
       return {
@@ -791,18 +798,26 @@ export function apply(ctx) {
     [request.workspaceId, request.beforeWorkspaceId, request.sessionId].some((id) => id?.startsWith(prefix))
       ? unsupported()
       : original(request, ...args);
+  const archiveRoute = restore => async (original, request, ...args) => {
+    if (!request.sessionId.startsWith(prefix)) {
+      const result = await original(request, ...args);
+      return { ...result, archivedSessionIds: source.archives.merge(result.archivedSessionIds) };
+    }
+    await source.archives.change(request.sessionId, restore);
+    return { archivedSessionIds: source.archives.merge(ctx.workspaceRegistry.archivedSessionIds) };
+  };
   const workspaceRoutes = {
     follow: (original, signal) => followProjects(source, original, signal),
     rename: groupMutation,
     delete: groupMutation,
     insertBefore: groupMutation,
     insertSessionBefore: groupMutation,
-    archiveSession: routed(async (r) => {
-      const row = source.rows.get(r.sessionId)?.row;
-      if (!row) return unsupported();
-      await source.call('sessionAction', { key: row.id, action: 'archive' });
-      return { archivedSessionIds: [...ctx.workspaceRegistry.archivedSessionIds, r.sessionId] };
-    }),
+    async archiveAllSessions(original, request, ...args) {
+      const result = await groupMutation(original, request, ...args);
+      return { ...result, archivedSessionIds: source.archives.merge(result.archivedSessionIds) };
+    },
+    archiveSession: archiveRoute(false),
+    unarchiveSession: archiveRoute(true),
   };
   ctx.provide('agentConnect', {
     terminalOwner: id => terminalOwner(ctx,source,id),

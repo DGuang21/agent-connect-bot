@@ -91,7 +91,10 @@ func jsonObject(_ text: String) throws -> Any { try JSONSerialization.jsonObject
                 }, failed: { [weak self] message in self?.event?("login", ["provider": "qoder-web", "error": message]) })
                 engine.complete(id)
             case "qoderLoginClose": QoderWeb.shared.closeLogin(); engine.complete(id)
-            case "qoderLogout": Task { await QoderWeb.shared.logout(); engine.complete(id) }
+            case "qoderLogout": Task {
+                do { try await QoderWeb.shared.logout(); engine.complete(id) }
+                catch { engine.complete(id, NSNull(), error) }
+            }
             default: throw appError("未知原生操作")
             }
         } catch { engine.complete(id, NSNull(), error) }

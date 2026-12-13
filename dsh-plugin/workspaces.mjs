@@ -28,7 +28,7 @@ export function projectFeed(source, nativeItems) {
   const rows = Object.fromEntries(
     [...source.localIds].map((id) => [id, { updatedAt: source.localUpdated?.get(id) || 0 }]),
   );
-  for (const [id, entry] of source.rows)
+  for (const [id, entry] of source.listed?.() ?? source.rows)
     rows[id] = {
       projectionValues: entry.summary.projections.values,
       cwd: entry.row.cwd,
@@ -50,7 +50,9 @@ export async function* followProjects(source, original, signal) {
     queue.push(frame);
     notify();
   };
-  let nativeItems = [];
+  let nativeItems = [], lastArchived;
+  const archived = () => source.archives?.merge(baseline.archivedSessionIds) ?? baseline.archivedSessionIds;
+  const withArchives = meta => ({ ...meta, archivedSessionIds: lastArchived = archived() });
   const changed = (deletedId) => {
     if (!baseline) return;
     source.nativeProjects = nativeItems;
@@ -60,10 +62,13 @@ export async function* followProjects(source, original, signal) {
     // Hiding a group (including its last device going away) is reversible.
     // Replace membership atomically and keep the latest pin/archive sets.
     if ([...previous.keys()].some(id => id !== deletedId && !next.has(id))) {
-      push({ type: 'replace', value: { ...baseline, items } });
+      push({ type: 'replace', value: withArchives({ ...baseline, items }) });
       previous = next;
       return;
     }
+    const ids = archived();
+    if (JSON.stringify(lastArchived) !== JSON.stringify(ids))
+      push({ type: 'archived', archivedSessionIds: lastArchived = ids });
     for (const [id, view] of next)
       if (JSON.stringify(previous.get(id)) !== JSON.stringify(view))
         push({ type: 'upsert', workspace: view });
@@ -91,7 +96,7 @@ export async function* followProjects(source, original, signal) {
           source.nativeProjects = nativeItems;
           const items = projectFeed(source, nativeItems);
           previous = new Map(items.map((w) => [w.workspaceId, w]));
-          push({ ...frame, value: { ...frame.value, items } });
+          push({ ...frame, value: withArchives({ ...frame.value, items }) });
         } else if (frame.type === 'upsert') {
           const index = nativeItems.findIndex((w) => w.workspaceId === frame.workspace.workspaceId);
           nativeItems = [...nativeItems];
@@ -108,7 +113,7 @@ export async function* followProjects(source, original, signal) {
         } else {
           if (frame.type === 'pinned') baseline.pinnedSessionIds = frame.pinnedSessionIds;
           if (frame.type === 'archived') baseline.archivedSessionIds = frame.archivedSessionIds;
-          push(frame);
+          push(frame.type === 'archived' ? withArchives(frame) : frame);
         }
       }
     } catch (e) {

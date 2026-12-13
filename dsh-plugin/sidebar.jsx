@@ -46,11 +46,21 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     const view = nativeView();
     const list = ctx.workspaces.list;
     const visible = storeFactory(false);
+    let filter;
+    const refreshArchives = () => {
+      if (filter === 'show' || filter === 'only') void rpc('tools', { action: 'archives' }).catch(() => {});
+    };
     function update() {
+      const current = view?.getSnapshot().archivedFilter;
+      if (filter !== current) {
+        filter = current;
+        refreshArchives();
+      }
       const next = showRowMarks(view?.getSnapshot().groupBy, list.getSnapshot().items);
       if (visible.getSnapshot() !== next) visible.set(next);
     }
     update();
+    yield ctx.on('connection/reset', refreshArchives);
     if (view) yield view.subscribe(update);
     yield list.subscribe(update);
     yield ctx.slots.register({

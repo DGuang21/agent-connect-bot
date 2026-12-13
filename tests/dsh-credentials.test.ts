@@ -14,7 +14,7 @@ test('DSH retains encrypted credentials and hardware identity across differently
   const dir = await mkdtemp(join(tmpdir(), 'dsh-keys-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const binary = join(dir, 'dsh-keys');
-  await run('swiftc', ['-parse-as-library', '-D', 'DSH_PLUGIN', 'native/macos/AccountStore.swift',
+  await run('swiftc', ['-parse-as-library', '-D', 'DSH_PLUGIN', 'native/macos/AccountStore.swift', 'native/macos/QoderCookies.swift',
     'dsh-plugin/native/DeviceKeys.swift', 'dsh-plugin/native/PluginCredential.swift', 'tests/dsh-credentials.swift', '-o', binary]);
   await run('codesign', ['--force', '--sign', '-', '--options', 'runtime', binary]);
   const upgraded = join(dir, 'upgraded');

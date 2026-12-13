@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
+import { maxMembers } from './task-group.mjs';
 import { brandIcon } from './brand.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
 
@@ -368,32 +369,55 @@ function Destination({ devices, value, choose }) {
     </select>
   );
 }
+const activeTask = t => ['accepted', 'running', 'submitting', 'needs_attention'].includes(t.status);
+const emptyMember = () => ({ deviceId: '', cwd: '', role: '' });
+
 function Tasks({ sid, run, open, quote }) {
-  const [peek, setPeek] = useState('');
-  const devices = useRequest('targets', {}),
-    query = useTool(sid, 'tasks', {}, (v) =>
-      v.some((t) => ['accepted', 'running', 'submitting'].includes(t.status)) ? 5000 : 0,
-    );
-  const [deviceId, setDevice] = useState(''),
-    [cwd, setCwd] = useState(''),
-    [prompt, setPrompt] = useState(''),
-    [all, setAll] = useState(false);
+  const [peek, setPeek] = useState(''), [all, setAll] = useState(false);
+  const [mode, setMode] = useState('wait'), [members, setMembers] = useState([emptyMember()]);
+  const [prompt, setPrompt] = useState(''), [batch, setBatch] = useState();
   const intent = useRef({});
-  const projects = devices.data?.devices.find((d) => d.id === deviceId)?.projects || [];
+  const devices = useRequest('targets', {});
+  const query = useTool(sid, 'tasks', { all }, rows =>
+    rows.some(activeTask) || batch?.wait && batch.results.some(r => !r.error && !rows.some(t => t.source === sid && t.requestKey === r.requestKey))
+      ? batch?.wait ? 1500 : 5000 : 0);
+  const targets = devices.data?.devices || [];
+  const change = (index, value) => setMembers(ms => ms.map((m, i) => i === index ? { ...m, ...value } : m));
+  const selectMode = next => {
+    setMode(next);
+    if (next === 'cluster' && members.length < 2) setMembers(ms => [...ms, emptyMember()]);
+  };
+  usePane(sid, 'ac-tasks', ({ member, cluster }) => {
+    if (cluster) selectMode('cluster');
+    if (member) { setMode('wait'); change(0, member); }
+    if (member || cluster) setBatch(undefined);
+  });
+  const selected = mode === 'wait' ? members.slice(0, 1) : members;
+  const valid = prompt.trim() && selected.every(m => m.cwd.startsWith('/') &&
+    targets.some(d => d.id === m.deviceId && d.online));
   const dispatch = async () => {
-    const key = JSON.stringify([deviceId, cwd, prompt]);
-    if (intent.current.key !== key) intent.current = { key, id: crypto.randomUUID() };
-    const res = await run('dispatchTask', { deviceId, cwd, text: prompt, requestKey: intent.current.id });
-    if (res) {
+    const plan = { mode, members: mode === 'wait' ? selected.map(m => ({ ...m, role: '' })) : selected, prompt };
+    const key = JSON.stringify(plan);
+    if (intent.current.key !== key) intent.current = { key, id: mode + '-' + crypto.randomUUID() };
+    const results = await run('dispatchGroup', { ...plan, requestKey: intent.current.id });
+    if (!results) return;
+    setBatch({ results, wait: mode !== 'background', cluster: mode === 'cluster' });
+    if (!results.some(r => r.error)) {
       setPrompt('');
       intent.current = {};
     }
     await query.load();
   };
-  const rows = query.data?.filter((t) => all || t.source === sid || t.target === sid);
+  const rows = query.data || [];
+  const jobs = batch?.results.map(r => rows.find(t => t.source === sid && t.requestKey === r.requestKey) || r) || [];
+  const remaining = jobs.filter(t => activeTask(t) || (!t.status && !t.error)).length;
+  const waiting = batch?.wait && remaining > 0;
+  const summaries = jobs.flatMap((t, i) => t.summary ? [
+    (batch.cluster ? '成员 ' + (i + 1) + ' · ' : '') + t.deviceName + ' · ' + t.cwd + '\n' + t.summary,
+  ] : []);
   return (
     <>
-      <Title name="任务调度" query={query} />
+      <Status {...query} />
       {peek && (
         <>
           <div className="ac-bar">
@@ -403,42 +427,50 @@ function Tasks({ sid, run, open, quote }) {
           <Transcript key={peek} sid={peek} task {...{ run, quote }} />
         </>
       )}
-      <Status {...devices} />
-      <Destination
-        devices={devices.data?.devices}
-        value={deviceId}
-        choose={(id) => {
-          setDevice(id);
-          setCwd(devices.data?.devices.find((d) => d.id === id)?.projects[0] || '');
-        }}
-      />
-      <input
-        aria-label="目标项目"
-        placeholder="目标设备的项目绝对路径"
-        list="ac-projects"
-        value={cwd}
-        onChange={(e) => setCwd(e.target.value)}
-      />
-      <datalist id="ac-projects">
-        {projects.map((p) => (
-          <option key={p} value={p} />
-        ))}
-      </datalist>
-      <textarea
-        rows={4}
-        placeholder="要派发的任务"
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-      />
-      <button
-        className="ac-primary"
-        disabled={!deviceId || !cwd.startsWith('/') || !prompt.trim()}
-        onClick={dispatch}
-      >
-        派发到所选设备
-      </button>
+      {batch && <div role="status" className="ac-task-progress">
+        <div className="ac-bar">
+          <strong>{remaining ? (waiting ? '等待结果' : '后台执行') :
+            jobs.every(t => t.status === 'completed') ? '任务完成' : '请检查任务状态'} · {jobs.length - remaining}/{jobs.length}</strong>
+          {waiting && <button onClick={() => setBatch({ ...batch, wait: false })}>转到后台</button>}
+          {!waiting && <button onClick={() => setBatch(undefined)}>收起</button>}
+        </div>
+        {jobs.map(t => <small key={t.requestKey}>{t.deviceName || targets.find(d => d.id === t.deviceId)?.label} · {t.error || text(t.status) || '已接收'}</small>)}
+        {!remaining && summaries.length > 0 && <button onClick={() => quote(summaries.join('\n\n'))}>
+          {batch.cluster ? '将集群结果引用到当前对话' : '引用到当前对话'}
+        </button>}
+      </div>}
+      {!waiting && <>
+        <Status {...devices} />
+        <SegmentedControl id="ac-dispatch-mode" label="执行方式" value={mode} onChange={selectMode}
+          options={[{ value: 'wait', label: '等待' }, { value: 'background', label: '异步并发' }, { value: 'cluster', label: 'Agent 集群' }]} />
+        <small>{mode === 'wait' ? '等待远程回复，完成后可引用到当前对话。' :
+          mode === 'background' ? '任务在后台并行运行，可继续派发。' : '给成员分配不同工作，完成后汇总回复。'}</small>
+        <textarea rows={3} maxLength={180000} aria-label="任务内容" placeholder="要派发的任务" value={prompt} onChange={e => setPrompt(e.target.value)} />
+        {selected.map((member, i) => {
+          const target = targets.find(d => d.id === member.deviceId);
+          return <div key={i} className="ac-member">
+            <div className="ac-bar">
+              <Destination devices={targets} value={member.deviceId}
+                choose={id => change(i, { deviceId: id, cwd: targets.find(d => d.id === id)?.projects[0] || '' })} />
+              {selected.length > (mode === 'cluster' ? 2 : 1) &&
+                <button onClick={() => setMembers(ms => ms.filter((_, j) => j !== i))}>移除</button>}
+            </div>
+            <input aria-label="目标项目" placeholder="目标设备的项目绝对路径" list={'ac-projects-' + i}
+              value={member.cwd} onChange={e => change(i, { cwd: e.target.value })} />
+            <datalist id={'ac-projects-' + i}>{target?.projects.map(p => <option key={p} value={p} />)}</datalist>
+            {mode !== 'wait' && <input aria-label={'成员 ' + (i + 1) + ' 分工'} maxLength={8000}
+              placeholder="该成员的分工（可选）" value={member.role} onChange={e => change(i, { role: e.target.value })} />}
+          </div>;
+        })}
+        {mode !== 'wait' && members.length < maxMembers &&
+          <button onClick={() => setMembers(ms => [...ms, emptyMember()])}>＋ 添加成员</button>}
+        <button className="ac-primary" disabled={!valid} onClick={dispatch}>
+          {mode === 'wait' ? '派发并等待' : mode === 'background' ? '在后台派发' : '启动集群'}{selected.length > 1 ? ' · ' + selected.length : ''}
+        </button>
+      </>}
       <div className="ac-bar">
         <strong>{all ? '全部任务' : '本对话任务'}</strong>
+        <button disabled={query.busy} onClick={() => { void query.load(); void devices.load(); }}>刷新</button>
         <button onClick={() => setAll(!all)}>{all ? '仅本对话' : '查看全部'}</button>
       </div>
       {!rows?.length && <small>暂无任务</small>}
@@ -761,6 +793,48 @@ const tabs = [
 ];
 export function registerStudio(ctx) {
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
+  const available = s => !!s.sessionId;
+  let suggestions;
+  const targets = async (_session, signal) => {
+    // The @ picker requests candidates for every character. Reuse a short
+    // metadata read, then validate every selected target again on submission.
+    if (!suggestions || suggestions.until < Date.now()) {
+      const data = rpc('tools', { action: 'agentTargets' });
+      suggestions = { until: Date.now() + 2000, data };
+    }
+    const devices = await suggestions.data;
+    if (signal?.aborted) return [];
+    return [
+      ...devices.filter(d => d.online && !d.local).map(d => ({
+        id: d.id, label: d.label, detail: d.projects[0] || '选择远程项目',
+        member: { deviceId: d.id, cwd: d.projects[0] || '' },
+      })),
+      { id: 'cluster', label: 'Agent 集群', detail: '并行分工，汇总回复', cluster: true },
+      { id: 'tasks', label: '任务调度', detail: '等待、异步并发与任务记录' },
+    ];
+  };
+  const pick = (sid, option) => openPane(ctx, sid, 'ac-tasks', option);
+  ctx.effect(() => ctx.commandUi.register({
+    name: 'agent', label: () => '调度远程 Agent', available,
+    ui: { kind: 'popupSelect', searchMode: 'fuzzy-label', options: targets,
+      onSelect: (option, session) => pick(session.sessionId, option) },
+  }));
+  ctx.inject(['inputTriggers'], scope => {
+    scope.effect(() => scope.inputTriggers.registerSource({
+      trigger: '@', name: '远程 Agent', order: 0.5,
+      async candidates(session, { query, quoted, drilled, signal }) {
+        if (!available(session) || quoted || drilled || query.includes('/')) return [];
+        const options = await targets(session, signal).catch(() => []);
+        return options.filter(o => ('agent ' + o.label).toLowerCase().includes(query.toLowerCase())).map(o => ({
+          name: o.label, description: o.detail, value: JSON.stringify(o),
+        }));
+      },
+      onPick({ candidate, session }) {
+        pick(session.sessionId, JSON.parse(candidate.value));
+        return { text: '' };
+      },
+    }));
+  });
   const commands = [
     ['history', '我的提问', 'ac-history', { mine: true }],
     ['handoff', '交给其他 Agent 接手', 'ac-handoff'],
@@ -780,7 +854,7 @@ export function registerStudio(ctx) {
       ctx.commandUi.register({
         name: 'ac-' + name,
         label: () => label,
-        available: imported,
+        available: name === 'tasks' ? available : imported,
         ui: { kind: 'action', run: (s) => openPane(ctx, s.sessionId, kind, params) },
       }),
     );

@@ -314,3 +314,21 @@ test('a transient empty Codex page waits for confirmation and still honors expli
   await hub.refresh();
   assert.deepEqual(hub.snapshot().sessions, []);
 });
+
+test('Qoder network recovery is independent from Codex discovery and does not run after a rejected login', async () => {
+  let attempts = 0, unblock!: () => void;
+  const waiting = new Promise<void>(resolve => { unblock = resolve; });
+  const hub = new AgentHub({ codex: adapter(), 'qoder-web': adapter({
+    retryRestore: true,
+    restore: async () => {
+      if (!attempts++) throw Error('offline');
+      await waiting; return false;
+    },
+  }) }, () => {});
+  await hub.restore();
+  const reading = hub.refresh();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(hub.snapshot().sessions.some(s => s.provider === 'codex'));
+  unblock(); await reading; await hub.refresh();
+  assert.equal(attempts, 2);
+});

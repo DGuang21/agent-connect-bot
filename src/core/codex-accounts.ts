@@ -179,6 +179,8 @@ export class CodexAccounts {
   }
   sessions = this.route(c => c.sessions);
   archived = this.route(c => c.archived);
+  archivePage = this.route(c => c.archivePage);
+  unarchive = this.route(c => c.unarchive);
   watch = this.route(c => c.watch);
   terminals = this.route(c => c.terminals);
   terminateTerminal = this.route(c => c.terminateTerminal);

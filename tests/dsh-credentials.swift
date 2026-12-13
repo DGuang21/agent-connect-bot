@@ -15,7 +15,24 @@ enum ClientPreferences {
     }
 
     static func main() throws {
+        let qoder = PluginCredential(service: "qoder-web", account: "web-session-v1")
+        let url = URL(string: "https://qoder.com/api/v1/me")!
+        func response(_ value: String) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Set-Cookie": value])!
+        }
+        func restore() throws -> QoderCookies {
+            guard let data = try qoder.read() else { throw appError("Missing saved web session") }
+            return try JSONDecoder().decode(QoderCookies.self, from: data)
+        }
         if CommandLine.arguments.count == 3 {
+            var jar = try restore()
+            try check(jar.header(for: url, deviceId: nil) == "session=rotated")
+            try check(jar.header(for: URL(string: "https://qoder.com/api/v10")!, deviceId: nil).isEmpty)
+            try check(jar.header(for: URL(string: "https://example.com/api/v1/me")!, deviceId: nil).isEmpty)
+            try check(jar.header(for: url, deviceId: nil, now: Date().addingTimeInterval(8 * 86400)).isEmpty)
+            jar.receive(response("session=deleted; Max-Age=0; Path=/api/v1; Secure"))
+            try check(jar.header(for: url, deviceId: nil).isEmpty)
+            try qoder.delete()
             let account = CommandLine.arguments[1], id = CommandLine.arguments[2]
             let saved = try AccountStore.load(account) as? [String: String]
             try check(saved == ["fixture": "updated"])
@@ -44,12 +61,23 @@ enum ClientPreferences {
         try AccountStore.save(account, ["fixture": "updated"])
         let id = SecureEnclave.isAvailable ? try DeviceKeys.create()["keyId"]! : ""
         defer { if !id.isEmpty { try? DeviceKeys.delete(id) } }
+        var jar = QoderCookies()
+        jar.receive(response("session=initial; Path=/api/v1; Secure; HttpOnly"))
+        try check(jar.header(for: url, deviceId: nil) == "session=initial")
+        let initial = jar
+        jar.receive(response("session=rotated; Path=/api/v1; Secure; HttpOnly"), sent: initial)
+        jar.receive(response("session=stale; Path=/api/v1; Secure; HttpOnly"), sent: initial)
+        try check(jar.cookies().first?.isHTTPOnly == true)
+        jar.receive(response("qoder_mobile_device_id=old; Path=/"))
+        jar.receive(response("foreign=ignored; Domain=x.qoder.com; Path=/"))
+        try qoder.save(JSONEncoder().encode(jar))
         let child = Process()
         child.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
         child.arguments = [account, id]
         try child.run()
         child.waitUntilExit()
         try check(child.terminationStatus == 0)
+        try check(try qoder.read() == nil)
         if !id.isEmpty {
             try DeviceKeys.delete(id)
             try check((try? DeviceKeys.get(id)) == nil)

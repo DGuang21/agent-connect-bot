@@ -14,6 +14,8 @@ export class DSHRemoteClient implements ChatAgent {
   private connection?: Promise<StdioRPC>;
   private states = new Map<string, State>();
   private rows: any[] = [];
+  private listArgument: 'request' | '_request' = 'request';
+  private archiveIds = new Set<string>();
   private stops = new Set<() => void>();
   private generation = 0;
   onUsage?: (records: UsageRecord[]) => void;
@@ -28,7 +30,7 @@ export class DSHRemoteClient implements ChatAgent {
       if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) throw new Error('远程地址请使用 HTTPS；本机可使用 localhost HTTP');
       value = { url: url.href, name: value.name.trim() || 'DSH' };
     }
-    await this.io.save(value); this.suspend(); this.config = value; this.rows = []; this.states.clear();
+    await this.io.save(value); this.suspend(); this.config = value; this.rows = []; this.archiveIds.clear(); this.states.clear();
   }
   private connect(): Promise<StdioRPC> {
     if (!this.config) return Promise.reject(new Error('请先接入已运行的 DSH 远程服务'));
@@ -44,17 +46,45 @@ export class DSHRemoteClient implements ChatAgent {
     return this.connection;
   }
   private async call(endpoint: string, request?: any) { return (await this.connect()).rpc('call', { endpoint: 'session/' + endpoint, args: request === undefined ? {} : { request } }, 35000); }
+  // DSH 0.3 names its unused list argument "_request". Only retry this
+  // metadata read on a descriptor mismatch, never an arbitrary RPC.
+  private async sessionList(rpc: StdioRPC) {
+    const read = () => rpc.rpc('call', { endpoint: 'session/list', args: { [this.listArgument]: {} } }, 35000);
+    try { return await read(); } catch (error) {
+      const other = this.listArgument === 'request' ? '_request' : 'request';
+      if (!String(error).includes('missing "' + other + '"')) throw error;
+      this.listArgument = other;
+      return read();
+    }
+  }
   async devices(): Promise<{ devices: Device[] }> {
     if (!this.config) return { devices: [] };
     try {
-      this.rows = (await this.call('list', {})).items || [];
+      const rpc = await this.connect();
+      const [list, index] = await Promise.all([this.sessionList(rpc), rpc.rpc('archiveIndex', {}).catch(() => null)]);
+      if (index?.ids) this.archiveIds = new Set(index.ids);
+      this.rows = list.items || [];
       return { devices: [{ device_id: this.deviceID, alias: this.config.name, status: 'online' }] };
     } catch { return { devices: [] }; }
   }
   private session(row: any): Session {
     return { id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
   }
-  async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.map(row => this.session(row)), has_more: false }; }
+  async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.filter(r => !this.archiveIds.has(r.sessionId)).map(row => this.session(row)), has_more: false }; }
+  async archivePage(_device: string) {
+    const index = await (await this.connect()).rpc('archiveIndex', {});
+    if (!Array.isArray(index.ids)) throw Error('远程 DSH 暂不支持归档列表');
+    this.archiveIds = new Set(index.ids);
+    return { items: this.rows.filter(r => this.archiveIds.has(r.sessionId)).map(row => this.session(row)), has_more: false };
+  }
+  async archived() { return [...this.archiveIds]; }
+  private async setArchived(session: string, archived: boolean) {
+    const endpoint = archived ? 'workspace/archiveSession' : 'workspace/unarchiveSession';
+    const result = await (await this.connect()).rpc('call', { endpoint, args: { request: { sessionId: session } } });
+    if (!Array.isArray(result.archivedSessionIds) || result.archivedSessionIds.includes(session) !== archived) throw Error('DSH 未确认归档状态');
+    this.archiveIds = new Set(result.archivedSessionIds);
+  }
+  async unarchive(_device: string, session: string) { await this.setArchived(session, false); }
   async usageSummary() {
     const devices = (await this.devices()).devices;
     if (!devices.length) return { sources: [] };
@@ -78,7 +108,7 @@ export class DSHRemoteClient implements ChatAgent {
     const catalog = await this.call('modelCatalog');
     return (catalog.groups || []).flatMap((group: any) => (group.models || []).map((m: any) => ({ id: JSON.stringify([group.id, m.id]), name: m.name || m.id })));
   }
-  async deviceOptions(): Promise<DeviceOptions> { return { actions: ['rename', 'fork'], models: await this.models().catch(() => []), workspace: false, dispatch: false }; }
+  async deviceOptions(): Promise<DeviceOptions> { return { actions: ['rename', 'fork', 'archive'], models: await this.models().catch(() => []), workspace: false, dispatch: false }; }
   async capabilities() { return { ...noCapabilities(), files: true, models: await this.models().catch(() => []), note: '连接已运行的 DSH。工具审批请在 DSH 原客户端处理。' }; }
   private async selectModel(session: string, model?: string) {
     if (!model) return;
@@ -93,6 +123,7 @@ export class DSHRemoteClient implements ChatAgent {
     return this.session({ ...row, cwd, updatedAt: Date.now() });
   }
   async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
+    if (action === 'archive') { await this.setArchived(session, true); return; }
     if (action !== 'rename' && action !== 'fork') throw new Error('当前 DSH 远程协议不提供此操作');
     const row = await this.call(action, { sessionId: session, ...(action === 'rename' ? { title: value } : {}) });
     const original = this.rows.find(r => r.sessionId === session) || { sessionId: session };

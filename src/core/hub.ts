@@ -13,12 +13,16 @@ export const providers = [
 export type ProviderID = typeof providers[number]['id'];
 export type HubAdapter = {
   restore(): Promise<boolean>; readonly authorized?: boolean;
+  /** Retry a saved identity after a transport error, never start a login. */
+  readonly retryRestore?: boolean;
   /** Only the restored login can vouch for a cached remote device. */
   canReadOffline?(device: string): boolean;
   devices(): Promise<{ devices: Device[]; unavailable?: Device[] }>;
   sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
   /** Ids the host lists as archived; cached rows with these ids are dropped even when they are past the first page. */
   archived?(device: string): Promise<string[]>;
+  archivePage?(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
+  unarchive?(device: string, session: string): Promise<Session | void>;
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
@@ -48,6 +52,13 @@ export function visiblePrompt(text?: string) {
 // for reconciliation, and a separate, cached ordering key for the sidebar.
 export const byUserMessage = (a: HubSession, b: HubSession) =>
   (b.userMessageAt || b.updatedAt).localeCompare(a.userMessageAt || a.updatedAt) || a.id.localeCompare(b.id);
+// Archived metadata must use the same identity without joining the live/mobile pool.
+export function sessionMetadata(device: HubDevice, session: Session): HubSession {
+  const id = identity(device.provider, device.remoteId, session.id);
+  const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
+  return { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
+}
+
 export class AgentHub {
   private accounts = new Map<ProviderID, HubAccount>();
   private devices = new Map<string, HubDevice>();
@@ -112,8 +123,16 @@ export class AgentHub {
       // Each account publishes discovery independently. A slow/offline host
       // never holds back the other account's conversations.
       if (force) this.authBlocked.clear();
-      await Promise.all([...this.accounts.values()].filter(a => this.enabled(a.id) && (a.connected || this.adapters[a.id]?.listsOffline) && !this.authBlocked.has(a.id)).map(async account => {
+      await Promise.all([...this.accounts.values()].filter(a => this.enabled(a.id) && !this.authBlocked.has(a.id)).map(async account => {
         const generation = this.generations.get(account.id);
+        const adapter = this.adapters[account.id];
+        if (!account.connected && account.error && adapter?.retryRestore) {
+          await this.restore([account.id]);
+          const restored = this.accounts.get(account.id);
+          if (!restored || generation !== this.generations.get(account.id)) return;
+          account = restored;
+        }
+        if (!account.connected && !adapter?.listsOffline) return;
         try {
           const { devices, unavailable } = await this.adapters[account.id]!.devices();
           if (generation !== this.generations.get(account.id)) return;
@@ -212,9 +231,8 @@ export class AgentHub {
   device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
   session(id: string) { const value = this.sessions.get(id); if (!value) throw new Error('会话不存在，请刷新'); return value; }
   upsert(device: HubDevice, session: Session, emit = true) {
-    const id = identity(device.provider, device.remoteId, session.id);
-    const title = visiblePrompt(session.title), prompt = visiblePrompt(session.last_prompt);
-    const value: HubSession = { id, remoteId: session.id, deviceId: device.id, provider: device.provider, title: title || prompt.slice(0, 80) || '新对话', preview: prompt, cwd: session.cwd || session.metadata?.cwd || '', updatedAt: session.updated_at, isRunning: session.activity === 'turn', needsAttention: !!session.pending_interaction && session.pending_interaction !== 'none', cached: false };
+    const value = sessionMetadata(device, session);
+    const id = value.id;
     value.unread = session.unread ?? this.sessions.get(id)?.unread;
     const previous = this.sessions.get(id);
     value.userMessageAt = previous?.userMessageAt || previous?.updatedAt || value.updatedAt;
@@ -250,6 +268,19 @@ export class AgentHub {
     if (value.isRunning === running && (attention == null || value.needsAttention === attention)) return;
     this.sessions.set(id, { ...value, isRunning: running, needsAttention: attention ?? value.needsAttention });
     this.emit();
+  }
+  dropArchived(device: HubDevice, rows: HubSession[]) {
+    if (this.devices.get(device.id) !== device || device.access !== 'ready') return;
+    let changed = false;
+    for (const row of rows) {
+      const active = this.sessions.get(row.id);
+      if (active?.deviceId === device.id && !active.isRunning &&
+          (active.cached || active.updatedAt <= row.updatedAt)) {
+        this.sessions.delete(row.id);
+        changed = true;
+      }
+    }
+    if (changed) this.emit();
   }
   remove(id: string) { this.sessions.delete(id); this.emit(); }
   // Hosts only announce new conversations, never deletions, so the first page

@@ -47,3 +47,23 @@ test('Kimi does not publish or cache an old account metadata response after logo
   const result = client.sessionModel('host', 's'); await entered;
   await client.logout(); release(); await assert.rejects(result, /登录状态已改变/);
 });
+
+test('Kimi lists archived sessions only on supporting hosts and uses their restore operation', async () => {
+  const client = new KimiClient({} as Runtime);
+  const calls: string[] = [];
+  client.request = async (path: string, body?: unknown) => {
+    calls.push(path);
+    if (path.endsWith('/openapi.json')) return { paths: {
+      '/api/v1/sessions': { get: { parameters: [{ name: 'archived' }] } },
+      '/api/v1/sessions/{session_id}:restore': { post: {} },
+    } } as any;
+    if (body) { assert.ok(path.endsWith('/sessions/old:restore')); return {} as any; }
+    assert.match(path, /archived=true&page_size=100&page_token=next%20page/);
+    return { items: [{ id: 'old' }], has_more: false } as any;
+  };
+  assert.equal((await client.archivePage('host', 'next page')).items[0].id, 'old');
+  await client.unarchive('host', 'old');
+  assert.equal(calls.length, 3);
+  const old = fixture(); await old.client.restore();
+  await assert.rejects(old.client.archivePage('host'), /没有提供归档/);
+});

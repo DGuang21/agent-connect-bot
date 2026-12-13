@@ -664,3 +664,5 @@
   .ac-tools.ac-launch { padding-left:0 }
   .ac-local-list .ac-line { gap:6px }
 }
+.ac-member, .ac-task-progress { display:grid; grid-template-columns:minmax(0,1fr); gap:6px }
+.ac-member + .ac-member { padding-top:10px; border-top:1px solid var(--dsw-alias-settings-card-stroke) }

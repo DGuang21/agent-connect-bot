@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 let connection, launchURL = '';
 const sockets = new Map();
-const allowed = new Set(['session/list', 'session/page', 'session/create', 'session/prompt', 'session/cancel', 'session/rename', 'session/fork', 'session/modelCatalog', 'session/selectModel']);
+const allowed = new Set(['workspace/unarchiveSession', 'workspace/archiveSession', 'session/list', 'session/page', 'session/create', 'session/prompt', 'session/cancel', 'session/rename', 'session/fork', 'session/modelCatalog', 'session/selectModel']);
 const output = value => process.stdout.write(JSON.stringify(value) + '\n');
 function stop() { for (const socket of sockets.values()) socket.terminate(); process.exit(0); }
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
@@ -29,22 +29,71 @@ async function connect() {
   })().catch(e => { connection = undefined; throw e; });
   return connection;
 }
+// The session list contains every session. Its archive bit belongs to a
+// separate workspace feed. Share one metadata-only stream per connection.
+function workspaceIndex(link) {
+  if (link.index) return link.index;
+  const url = new URL('api/remote.mux', link.base);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(url, { headers: { Cookie: link.cookie, Origin: link.origin }, handshakeTimeout: 5000, maxPayload: 24 * 1024 * 1024 });
+  const streamId = randomUUID();
+  sockets.set(streamId, socket);
+  link.archiveSocket = socket;
+  link.index = new Promise((resolve, reject) => {
+    const timeout = setTimeout(close, 6000);
+    function close() {
+      clearTimeout(timeout);
+      sockets.delete(streamId);
+      if (link.archiveSocket === socket) { link.index = undefined; link.archiveSocket = undefined; }
+      socket.terminate();
+      reject(Error('远程 DSH 归档列表暂不可用'));
+    }
+    socket.on('open', () => socket.send(JSON.stringify({ type: 'open', streamId, endpoint: 'workspace/follow', payload: { args: {} } })));
+    socket.on('error', close);
+    socket.on('close', close);
+    socket.on('message', raw => {
+      try {
+        const frame = JSON.parse(String(raw));
+        if (['error', 'end', 'closed'].includes(frame.type)) return close();
+        if (frame.type !== 'item') return;
+        const change = frame.value;
+        const ids = change.type === 'archived' ? change.archivedSessionIds : change.value?.archivedSessionIds;
+        if (Array.isArray(ids)) {
+          clearTimeout(timeout);
+          link.archived = ids;
+          resolve();
+        }
+      } catch { close(); }
+    });
+  });
+  return link.index;
+}
 async function dispatch(method, p) {
   if (method === 'configure') {
     validate(p.url); launchURL = p.url; connection = undefined;
     for (const socket of sockets.values()) socket.close(); sockets.clear(); return {};
   }
   if (method === 'unwatch') { const socket = sockets.get(p.id); sockets.delete(p.id); socket?.close(); return {}; }
-  const { base, origin, cookie } = await connect();
+  const link = await connect();
+  const { base, origin, cookie } = link;
+  const disconnect = () => {
+    link.archiveSocket?.terminate();
+    connection = undefined;
+  };
+  if (method === 'archiveIndex') {
+    await workspaceIndex(link);
+    return { ids: link.archived };
+  }
   if (method === 'call') {
     if (!allowed.has(p.endpoint)) throw new Error('不支持的 DSH 操作');
     const rpcId = randomUUID();
     let response;
     try { response = await fetch(new URL('api/' + p.endpoint, base), { method: 'POST', redirect: 'error', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId, method: p.endpoint, payload: { args: p.args || {} } }), signal: AbortSignal.timeout(25000) }); }
-    catch { connection = undefined; throw new Error('DSH 连接中断，请确认原客户端已打开'); }
-    if (!response.ok) { if (response.status === 401) connection = undefined; throw new Error('DSH 请求失败：' + response.status); }
+    catch { disconnect(); throw new Error('DSH 连接中断，请确认原客户端已打开'); }
+    if (!response.ok) { if (response.status === 401) disconnect(); throw new Error('DSH 请求失败：' + response.status); }
     const full = await response.json();
     if (full.rpcId !== rpcId || !full.result?.ok) throw new Error(full.result?.error?.message || 'DSH 响应无效');
+    if (Array.isArray(full.result.value?.archivedSessionIds)) link.archived = full.result.value.archivedSessionIds;
     return full.result.value;
   }
   if (method === 'watch') {
@@ -55,7 +104,7 @@ async function dispatch(method, p) {
     socket.on('open', () => socket.send(JSON.stringify({ type: 'open', streamId: p.id, endpoint: p.endpoint, payload: { args: p.args || {} } })));
     socket.on('message', raw => { try { const frame = JSON.parse(String(raw)); if (sockets.get(p.id) === socket) output({ method: 'stream', params: { id: p.id, frame } }); } catch {} });
     socket.on('error', () => {});
-    socket.on('close', () => { if (sockets.get(p.id) === socket) { sockets.delete(p.id); connection = undefined; output({ method: 'stream', params: { id: p.id, frame: { type: 'error', error: { message: 'DSH 已关闭或连接中断' } } } }); } });
+    socket.on('close', () => { if (sockets.get(p.id) === socket) { sockets.delete(p.id); disconnect(); output({ method: 'stream', params: { id: p.id, frame: { type: 'error', error: { message: 'DSH 已关闭或连接中断' } } } }); } });
     return {};
   }
   throw new Error('不支持的远程客户端操作');

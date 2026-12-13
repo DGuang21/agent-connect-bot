@@ -350,6 +350,19 @@ export class KimiClient {
     const paths = Object.fromEntries(Object.entries(api.paths || {}).filter(([path]) => /sessions|workspace|fs|models/.test(path)));
     return { info: api.info, paths, schemas: api.components?.schemas };
   }
+  async archivePage(device: string, cursor?: string) {
+    const params = (await this.schema(device)).paths?.['/api/v1/sessions']?.get?.parameters || [];
+    const supports = (name: string) => params.some((p: any) => p.name === name);
+    const filter = supports('archived') ? 'archived=true' : supports('archived_only') ? 'archived_only=true' : '';
+    if (!filter) throw Error('该 Kimi 主机没有提供归档列表');
+    return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string }>(this.path(device,
+      '/api/v1/sessions?' + filter + '&page_size=100' + (cursor ? '&page_token=' + encodeURIComponent(cursor) : '')));
+  }
+  async unarchive(device: string, session: string) {
+    const paths = (await this.schema(device)).paths;
+    if (!paths?.['/api/v1/sessions/{session_id}:restore']?.post) throw Error('该 Kimi 主机没有提供恢复操作');
+    await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
+  }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
   createSession(device: string, cwd: string) { return this.request<Session>(this.path(device, '/api/v1/sessions'), { metadata: { cwd } }); }
   private async promptContent(device: string, text: string, options?: SendOptions) {

@@ -1,4 +1,5 @@
 import { sessionId, visibleUserText } from './history.mjs';
+import { taskPlan, dispatchGroup } from './task-group.mjs';
 import { draftTargets } from './draft-routing.mjs';
 import { overview, readFleet, readInsights } from './insights.mjs';
 
@@ -52,11 +53,15 @@ export async function runTool(source, input) {
   const { action, sessionId: id } = input;
   const row = source.rows.get(id)?.row;
   const call = (p) => source.call('studio', p);
+  if (action === 'archives') {
+    void source.archives.refresh();
+    return {};
+  }
   if (action === 'contextOverview') return overview(source);
   if (action === 'contextFleet') return readFleet(source, id);
   if (action === 'contextInsight') return readInsights(source, input);
   if (action === 'tasks') {
-    const rows = await call({ action });
+    const rows = await call({ action, source: row?.id || id, all: input.all === true });
     return rows.map(({ source: origin, taskId, ...r }) => ({
       ...r,
       target: visible(taskId),
@@ -73,6 +78,19 @@ export async function runTool(source, input) {
     )
       throw Error('请检查启动配置');
     return call(input);
+  }
+  if (action === 'agentTargets') {
+    return draftTargets(source).devices.filter(d => d.online && !d.local).map(d => ({
+      id: d.id, label: d.label, online: true, projects: d.projects.slice(0, 1),
+    }));
+  }
+  if (action === 'dispatchGroup') {
+    if (!row && !source.localIds.has(id)) throw Error('请先打开来源对话');
+    const plan = taskPlan(input, draftTargets(source).devices);
+    const results = await dispatchGroup(plan, member => source.call('dshDispatch', { source: row?.id || id, ...member }));
+    // An index refresh failure cannot turn an accepted submission into a retry.
+    void source.call('index').then(index => source.updateIndex(index)).catch(() => {});
+    return results.map(r => ({ ...r, target: visible(r.target) }));
   }
   if (action === 'dispatchTask') {
     const { deviceId, cwd, text, requestKey } = input;
@@ -150,6 +168,10 @@ export async function runTool(source, input) {
   if (!sessionActions.has(action)) throw Error('不支持的操作');
   if (['delete', 'rollback', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
     throw Error('请先停止任务并确认操作');
+  if (action === 'archive') {
+    await source.archives.change(id, false);
+    return {};
+  }
   if (action === 'fork') {
     if (input.turn !== undefined && !valid(input.turn)) throw Error('无效的分叉位置');
     const child = await source.fork(id, { turn: input.turn });
