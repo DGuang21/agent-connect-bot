@@ -8,9 +8,9 @@ enum DeviceKeys {
     private typealias Key = SecureEnclave.P256.Signing.PrivateKey
     private static let algorithm = "ecdsa_p256_sha256"
 
-    private static func item(_ id: String) throws -> KeychainItem {
+    private static func item(_ id: String) throws -> PluginCredential {
         guard UUID(uuidString: id) != nil else { throw appError("设备密钥编号无效") }
-        return KeychainItem(service: "device-keys", account: id)
+        return PluginCredential(service: "device-keys", account: id)
     }
 
     private static func load(_ id: String) throws -> Key {
@@ -30,7 +30,7 @@ enum DeviceKeys {
         else { throw error?.takeRetainedValue() ?? appError("无法配置设备密钥") }
         let key = try Key(accessControl: access)
         let id = UUID().uuidString
-        try item(id).insert(key.dataRepresentation)
+        try item(id).save(key.dataRepresentation, insertOnly: true)
         return info(id, key)
     }
 

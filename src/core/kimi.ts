@@ -116,7 +116,9 @@ export function interrupted(turn: Turn) {
 // read can end just before the last text we displayed. Only fill that gap
 // within the same turn. Never manufacture a turn, tool, question or thought.
 function keepReply(next: Turn, previous?: Turn): Turn {
-  if (!previous || !(interrupted(next) || next.status === 'running' && previous.status === 'running')) return next;
+  if (!previous || next === previous) return next;
+  const stopped = interrupted(next) || (interrupted(previous) && next.status === 'ended');
+  if (!stopped && !(next.status === 'running' && previous.status === 'running')) return next;
   const reply = (i: Item) => i.type === 'assistant_message' && !i.questions?.length && i.delivery !== 'async';
   const previousAnswers = previous.items.filter(reply), last = previousAnswers.at(-1);
   if (!last?.text?.trim()) return next;
@@ -128,6 +130,10 @@ function keepReply(next: Turn, previous?: Turn): Turn {
   // Replaying a rollout can regenerate item IDs. An equivalent or newer
   // assistant message already occupying this position takes precedence.
   const answers = next.items.filter(reply);
+  const replacement = answers[previousAnswers.length - 1];
+  if (answers.length === previousAnswers.length && replacement && last.text !== replacement.text &&
+      last.text.startsWith(replacement.text || '') && !previousAnswers.some(i => i.item_id === replacement.item_id))
+    return { ...next, items: next.items.map(i => i === replacement ? { ...i, text: last.text } : i) };
   if (answers.length >= previousAnswers.length || answers.some(i => i.text === last.text)) return next;
   return { ...next, items: [...next.items, last] };
 }

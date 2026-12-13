@@ -5,9 +5,13 @@ func appError(_ message: String) -> NSError {
     NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
 }
 
-@main struct KeychainProbe {
+enum ClientPreferences {
+    static let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["STORE_TEST_ROOT"]!)
+}
+
+@main struct CredentialProbe {
     static func check(_ ok: Bool) throws {
-        guard ok else { throw appError("DSH keychain check failed") }
+        guard ok else { throw appError("DSH credentials check failed") }
     }
 
     static func main() throws {
@@ -41,7 +45,7 @@ func appError(_ message: String) -> NSError {
         let id = SecureEnclave.isAvailable ? try DeviceKeys.create()["keyId"]! : ""
         defer { if !id.isEmpty { try? DeviceKeys.delete(id) } }
         let child = Process()
-        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
         child.arguments = [account, id]
         try child.run()
         child.waitUntilExit()
@@ -52,6 +56,26 @@ func appError(_ message: String) -> NSError {
         }
         try AccountStore.save(account, NSNull())
         try check(try AccountStore.load(account) is NSNull)
-        print("Keychain verified")
+        let root = ClientPreferences.directory.appendingPathComponent("credentials-v1")
+        let manager = FileManager.default
+        func mode(_ url: URL) throws -> Int? {
+            try manager.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        try check(try mode(root) == 0o700)
+        try AccountStore.save("kimi", ["token": "only-in-memory"])
+        let files = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        try check(files.count == 2)
+        for url in files { try check(try mode(url) == 0o600) }
+        let record = files.first { $0.pathExtension == "sealed" }!
+        let ciphertext = try Data(contentsOf: record)
+        try check(ciphertext.range(of: Data("only-in-memory".utf8)) == nil)
+        try Data(ciphertext.dropLast()).write(to: record)
+        try check((try? AccountStore.load("kimi")) == nil)
+        try check((try? AccountStore.save("kimi", ["token": "overwrite"])) == nil)
+        try ciphertext.write(to: record)
+        try manager.removeItem(at: root.appendingPathComponent("master.key"))
+        try check((try? AccountStore.load("kimi")) == nil)
+        try check((try? AccountStore.save("relay", ["token": "overwrite"])) == nil)
+        print("Credentials verified")
     }
 }

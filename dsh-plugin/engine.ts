@@ -202,14 +202,6 @@ async function studio(p: any): Promise<any> {
       goalValue: entry.conversation.goal,
     };
   }
-  if (action === 'sideSend') {
-    const side = p.existing
-      ? hub.session(p.existing)
-      : await command('createSide', { parent: key, deviceId: p.deviceId, mode: p.mode });
-    if (side.id === key || side.deviceId !== p.deviceId) throw Error('侧边对话目标无效');
-    const result = await command('send', { key: side.id, text: p.text, messageId: p.requestKey });
-    return { key: result?.key || side.id };
-  }
   if (action === 'goal') {
     const e = await pool.ready(open(key));
     if (!e.client.goal || !e.capabilities.goal) throw Error('当前 Agent 不支持持续目标');

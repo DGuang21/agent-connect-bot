@@ -3,6 +3,7 @@ import { splitMedia } from '../src/core/media.ts';
 import { answeredQuestions, visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
+import { retainReplies } from '../src/core/kimi.ts';
 import { applyChatPatch } from '../src/relay/sync.ts';
 
 // DSH Session format the journal is written in (dsh-session SESSION_FORMAT_VERSION).
@@ -87,7 +88,8 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   const records = [];
   const add = (key, type, data, time, surface = false) =>
     records.push({ key: prefix + key, type, time, data, ...(surface ? { surfaceOp: 'append' } : {}) });
-  const step = { turn: number, step: 1 };
+  let step = { turn: number, step: 1 };
+  let answered = false;
   const running = source.status === 'running';
   add('turn', 'turn/start', { turn: number }, start);
   add('step', 'step/start', step, start);
@@ -122,6 +124,15 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         value = [item.text?.replace(/^::browser-complete\{title="([^"]+)"\}$/gm, '$1'), ...(item.questions || []).filter(q=>!item.text?.includes(q.title)).map(q =>
           [q.title, ...(q.options || []).map((v,i) => (i+1) + '. ' + v)].join('\n'))].filter(Boolean).join('\n\n');
       if (!value) continue;
+      // DSH settles one assistant message per (turn, step). Reusing a step
+      // makes the client replace a prior answer or reject the next stream.
+      if (answered) {
+        const at = itemTime(item);
+        add('step-end:' + step.step, 'step/end', step, at);
+        step = { turn: number, step: step.step + 1 };
+        add('step:' + step.step, 'step/start', step, at);
+      }
+      answered = true;
       if (running && index === items.length - 1) {
         active = { id, text: value, reasoning, ...step };
         continue;
@@ -131,6 +142,8 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
         'assistant/message',
         {
           ...step,
+          ...(index === items.length - 1 && (cancelled.has(source.outcome) || cancelled.has(source.status))
+            ? { interrupted: true } : {}),
           message: {
             id,
             role: 'assistant',
@@ -206,7 +219,7 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   }
   if (!running) {
     if (turnFiles(source, diff).length) add('changes', 'workspace/changes', { turn: number }, end, false);
-    add('step-end', 'step/end', step, end);
+    add('step-end:' + step.step, 'step/end', step, end);
     add('turn-end', 'turn/end', { turn: number, reason: endReason(source, failure) }, end);
   }
   return { records, active, start, end };
@@ -238,7 +251,14 @@ export class History {
   }
   update(data) {
     this.status = data.status;
-    if (data.patch) this.conversation = applyChatPatch(this.conversation, data.patch);
+    if (data.patch) {
+      const previous = this.conversation;
+      this.conversation = applyChatPatch(previous, data.patch);
+      // A new worker can replace the feed with a snapshot lacking the last
+      // partial answer. Respect removals and rollbacks outside that same turn.
+      if (data.patch.reset && previous.turns.length)
+        this.conversation = { ...this.conversation, turns: retainReplies(this.conversation.turns, previous.turns) };
+    }
     this.initialized ||= data.received || this.conversation.turns.length > 0;
     const patch = data.patch, tail = this.conversation.turns.at(-1);
     if (!patch) return [];
@@ -312,14 +332,14 @@ export class History {
     for (const [n, retry] of seen)
       if (!retry.started && turn.status === 'running' && !(live && attempt === n)) retry.started = now;
   }
-  events(turn) {
+  events(turn, superseded = false) {
     let value = this.cache.get(turn);
     const diff = this.conversation.diffs?.[turn.turn_id];
-    if (!value || value.diff !== diff) {
+    if (!value || value.diff !== diff || value.superseded !== superseded) {
       this.matchReceipts(turn);
       this.noteRetry(turn);
       value = turnEvents(
-        turn,
+        superseded ? { ...turn, status: 'ended', outcome: 'interrupted' } : turn,
         this.row,
         this.receipts,
         this.number(turn),
@@ -327,6 +347,7 @@ export class History {
         diff,
         this.retries.get(turn.turn_id),
       );
+      value.superseded = superseded;
       value.diff = diff;
       value.fresh = true;
       this.cache.set(turn, value);
@@ -386,7 +407,7 @@ export class History {
       present.add(turn.turn_id);
       const sent = this.sent.get(turn.turn_id);
       if (!sent || !value.fresh) continue;
-      if (this.closed.has(turn.turn_id) && turn.status === 'running') return true;
+      if (this.closed.has(turn.turn_id) && turn.status === 'running' && !value.superseded) return true;
       const wanted = new Set(value.records.map((r) => r.key));
       // A late final reply may arrive after turn/end, including during a reconnect.
       if (this.closed.has(turn.turn_id) && wanted.size !== sent.size) return true;
@@ -398,9 +419,30 @@ export class History {
     return false;
   }
   project(tail) {
+    // Codex numbers its newest page from zero on every fresh connection.
+    // Mixing those ordinals with the previous page can assign two responses
+    // the same DSH turn. Older page cursors also belong to the old window.
+    if (!tail && this.ordinals.size && this.conversation.turns.length &&
+        (this.conversation.turns.some(t => this.ordinals.has(t.turn_id) && this.ordinals.get(t.turn_id) !== t.ordinal) ||
+         (this.conversation.hasMore && !this.conversation.turns.some(t => this.ordinals.has(t.turn_id))))) {
+      this.reset();
+      this.active = null;
+      this.older.clear();
+      this.olderHasMore = undefined;
+      this.numbers.clear();
+      this.ordinals.clear();
+      this.origin = this.turnOffset = undefined;
+      this.cache = new WeakMap();
+      if (this.conversation.hasMore) this.base = Math.max(this.base, 2 ** 40);
+    }
     const turns = tail ? [tail] : this.turns();
     if (turns.length) this.origin ??= turns[0].ordinal;
-    const groups = turns.map((turn) => ({ turn, value: this.events(turn) }));
+    // A new prompt sometimes beats the stop notification. Only the newest
+    // turn can own the active stream. Commit its predecessor before switching.
+    const groups = turns.map((turn, index) => ({
+      turn,
+      value: this.events(turn, index < turns.length - 1 && turn.status === 'running'),
+    }));
     const frames = [];
     if (!tail && this.diverged(groups)) {
       this.reset();
@@ -430,6 +472,7 @@ export class History {
         if (p.event.type === 'turn/end') this.closed.add(p.turnId);
       }
     }
+    const frame = (f) => frames.push({ type: 'assistant-stream', frame: { ...f, revision: ++this.revision } });
     let nextActive;
     const live = groups.filter((g) => fresh || g.turn.ordinal >= firstEmitted);
     for (const [i, g] of live.entries()) {
@@ -441,21 +484,22 @@ export class History {
           if (this.known.has(record.key)) continue;
           const seq = this.append(record.key, this.resolve(record, g.value, next, !fresh), id);
           if (!fresh) frames.push(this.record(seq - this.base));
+          // The client stages the durable record until it receives this end
+          // frame. Release it before step/end or any later event advances seq.
+          if (record.key === this.active?.key) {
+            frame({ type: 'end', attemptId: this.active.id, index: this.active.nextIndex,
+              outcome: { kind: 'committed', eventType: 'assistant/message', seq } });
+            this.active = null;
+          }
           if (this.closed.has(id)) break;
         }
       if (g.value.active) nextActive = g.value.active;
     }
-    const frame = (f) => frames.push({ type: 'assistant-stream', frame: { ...f, revision: ++this.revision } });
     if (
       this.active &&
       (!nextActive || this.active.id !== nextActive.id || !nextActive.text.startsWith(this.active.text))
     ) {
-      const seq = this.known.get(this.active.key);
-      const outcome =
-        seq !== undefined
-          ? { kind: 'committed', eventType: 'assistant/message', seq }
-          : { kind: 'abandoned' };
-      frame({ type: 'end', attemptId: this.active.id, index: this.active.nextIndex, outcome });
+      frame({ type: 'end', attemptId: this.active.id, index: this.active.nextIndex, outcome: { kind: 'abandoned' } });
       this.active = null;
     }
     if (nextActive) {

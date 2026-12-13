@@ -66,16 +66,10 @@ function Confirm({ label, onConfirm, warning }) {
 }
 // The Session is the identity for both the native input and the side pane.
 // Keep no global selection or clipboard listener.
-const sideDrafts = new Map();
 const paneEvents = new EventTarget();
 const paneIntents = new Map();
 function openPane(ctx, sid, kind, payload = {}) {
   const key = sid + '/' + kind;
-  if (payload.quote) {
-    sideDrafts.delete(sid);
-    sideDrafts.set(sid, payload.quote);
-    if (sideDrafts.size > 16) sideDrafts.delete(sideDrafts.keys().next().value);
-  }
   paneIntents.set(key, payload);
   if (paneIntents.size > 24) paneIntents.delete(paneIntents.keys().next().value);
   ctx.sidebarRight.openTab(kind);
@@ -125,10 +119,10 @@ async function locateMessage(ctx, sid, item) {
   });
 }
 
-function Transcript({ sid, run, quote, child, side, provider, ctx, mine = false, task = false }) {
+function Transcript({ sid, run, quote, child, provider, ctx, mine = false, task = false }) {
   const [onlyMe, setOnlyMe] = useState(mine),
     [notice, setNotice] = useState('');
-  const main = !child && !side;
+  const main = !child && !task;
   usePane(sid, 'ac-history', (payload) => {
     setOnlyMe(!!payload.mine);
     setParent(false);
@@ -140,7 +134,7 @@ function Transcript({ sid, run, quote, child, side, provider, ctx, mine = false,
   const [prior, setPrior] = useState([]),
     [cursor, setCursor] = useState();
   const query = useTool(sid, action, { child }, (v) =>
-    ((side || child) && (v.status === 'active' || v.running)) || v.ready === false ? 2500 : 0,
+    ((task || child) && (v.status === 'active' || v.running)) || v.ready === false ? 2500 : 0,
   );
   const items = [...prior, ...(query.data?.items || [])];
   const hits = items.filter(
@@ -170,13 +164,11 @@ function Transcript({ sid, run, quote, child, side, provider, ctx, mine = false,
               ? query.data?.name || '子 Agent 记录'
               : task
                 ? '任务对话'
-                : side
-                  ? '侧聊'
-                  : '对话记录'
+                : '对话记录'
         }
         query={query}
       />
-      {!child && !side && provider?.startsWith('codex') && (
+      {!child && !task && provider?.startsWith('codex') && (
         <button
           onClick={() => {
             setPrior([]);
@@ -246,12 +238,11 @@ function Transcript({ sid, run, quote, child, side, provider, ctx, mine = false,
                     再次编辑
                   </button>
                 )}
-                <button onClick={() => openPane(ctx, sid, 'ac-side', { quote: i.text })}>带到侧聊</button>
               </>
             )}
             {!child &&
               !parent &&
-              !side &&
+              !task &&
               i.done &&
               provider?.startsWith('codex') &&
               arr[index + 1]?.turn !== i.turn && (
@@ -409,7 +400,7 @@ function Tasks({ sid, run, open, quote }) {
             <button onClick={() => setPeek('')}>收起任务对话</button>
             <button onClick={() => open(peek)}>打开完整对话</button>
           </div>
-          <Transcript key={peek} sid={peek} side task {...{ run, quote }} />
+          <Transcript key={peek} sid={peek} task {...{ run, quote }} />
         </>
       )}
       <Status {...devices} />
@@ -479,100 +470,30 @@ function Tasks({ sid, run, open, quote }) {
     </>
   );
 }
-function Assistant({ sid, run, quote, open, cap }) {
-  const [side, setSide] = useState(''),
-    [deviceId, setDevice] = useState(cap.deviceId),
-    [mode, setMode] = useState('summary');
-  const [value, setValue] = useState(''),
-    [preview, setPreview] = useState(),
-    [citation, setCitation] = useState(() => sideDrafts.get(sid) || '');
-  usePane(sid, 'ac-side', (payload) => {
-    if (payload.quote) setCitation(payload.quote);
-  });
-  const discard = () => {
-    sideDrafts.delete(sid);
-    setCitation('');
-  };
-  const cross = deviceId && deviceId !== cap.deviceId;
-  const send = async (handoff) => {
-    const result = await run(
-      handoff ? 'handoff' : 'sideSend',
-      {
-        deviceId,
-        mode,
-        text: citation
-          ? citation
-              .split('\n')
-              .map((l) => '> ' + l)
-              .join('\n') +
-            '\n\n' +
-            value
-          : value,
-        side: side || undefined,
-        requestKey: crypto.randomUUID(),
-      },
-      handoff,
-    );
-    if (result?.id) discard();
-    if (result?.id && !handoff) {
-      setSide(result.id);
-      setValue('');
-    }
-  };
+function Handoff({ run, cap }) {
+  const [deviceId, setDevice] = useState(''),
+    [mode, setMode] = useState('summary'),
+    [value, setValue] = useState(''),
+    [preview, setPreview] = useState();
+  const targets = cap.targets.filter((d) => d.online && d.id !== cap.deviceId);
+  if (!targets.length) return <small>没有其他在线 Agent 可接手</small>;
   return (
     <>
-      <strong>侧聊与接手</strong>
-      <small>{cap.cwd} · 目标设备需要能访问该目录</small>
-      {!side && (
+      <strong>交给其他 Agent 接手</strong>
+      <small>目标设备需要能访问 {cap.cwd}</small>
+      <Destination devices={targets} value={deviceId} choose={setDevice} />
+      {targets.some((d) => d.id === deviceId) && (
         <>
-          <Destination devices={cap.targets} value={deviceId} choose={setDevice} />
-          {cross && (
-            <>
-              <select aria-label="传递上下文" value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="summary">传递摘要</option>
-                <option value="full">传递完整上下文</option>
-              </select>
-              <button onClick={async () => setPreview(await run('handoffPreview'))}>查看传递范围</button>
-              {preview && (
-                <small>
-                  {preview.turns} 轮 · 约 {preview[mode]} 字符
-                </small>
-              )}
-            </>
-          )}
+          <select aria-label="传递上下文" value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="summary">传递摘要</option>
+            <option value="full">传递完整上下文</option>
+          </select>
+          <button onClick={async () => setPreview(await run('handoffPreview'))}>查看传递范围</button>
+          {preview && <small>{preview.turns} 轮 · 约 {preview[mode]} 字符</small>}
+          <textarea placeholder="给接手 Agent 的补充说明（选填）" rows={3} value={value} onChange={(e) => setValue(e.target.value)} />
+          <Confirm label="交给该 Agent 接手" onConfirm={() => run('handoff', { deviceId, mode, text: value }, true)} />
         </>
       )}
-      {citation && (
-        <article>
-          <div className="ac-bar">
-            <strong>引用主对话</strong>
-            <button onClick={discard}>移除</button>
-          </div>
-          <div className="ac-prose">
-            {citation.slice(0, 600)}
-            {citation.length > 600 ? '…' : ''}
-          </div>
-        </article>
-      )}
-      <textarea
-        placeholder="给所选 Agent 的消息"
-        rows={3}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-      />
-      <div className="ac-bar">
-        <button className="ac-primary" disabled={!deviceId || !value.trim()} onClick={() => send(false)}>
-          {side ? '继续侧聊' : '发送到侧聊'}
-        </button>
-        {!side && cross && <Confirm label="交给该 Agent 接手" onConfirm={() => send(true)} />}
-        {side && (
-          <>
-            <button onClick={() => open(side)}>打开</button>
-            <button onClick={() => setSide('')}>另开侧聊</button>
-          </>
-        )}
-      </div>
-      {side && <Transcript key={side} sid={side} side {...{ run, quote }} />}
     </>
   );
 }
@@ -767,7 +688,7 @@ function Controls({ cap, run, ctx, sid }) {
 }
 function Details(props) {
   const query = useTool(props.sid, 'capabilities');
-  const Body = props.kind === 'ac-side' ? Assistant : Controls;
+  const Body = props.kind === 'ac-handoff' ? Handoff : Controls;
   return (
     <>
       <Status {...query} />
@@ -835,14 +756,14 @@ const tabs = [
   ['ac-tasks', '任务调度'],
   ['ac-activity', '子 Agent 与后台任务'],
   ['ac-history', '记录与引用'],
-  ['ac-side', '侧聊与接手'],
+  ['ac-handoff', 'Agent 接手'],
   ['ac-controls', '对话工具'],
 ];
 export function registerStudio(ctx) {
   const imported = (session) => session.sessionId?.startsWith('agent-connect-');
   const commands = [
     ['history', '我的提问', 'ac-history', { mine: true }],
-    ['side', '引用与侧聊', 'ac-side'],
+    ['handoff', '交给其他 Agent 接手', 'ac-handoff'],
     ['tasks', '任务调度', 'ac-tasks'],
     ['agents', '子 Agent 与后台任务', 'ac-activity'],
     ...[
@@ -881,44 +802,7 @@ export function registerStudio(ctx) {
       },
     }),
   );
-  ctx.slots.inject('conversation.chat.assistant-actions', () =>
-    ctx.slots.register(
-      {
-        name: 'conversation.chat.assistant-actions',
-        id: 'agent-connect.side',
-        order: 25,
-        inject: (sessionId) => ({ sessionId }),
-      },
-      function SideLink({ sessionId, messageId }) {
-        const [error, setError] = useState('');
-        if (!sessionId?.startsWith('agent-connect-')) return null;
-        return (
-          <button
-            type="button"
-            className="ac-seat ac-side-link"
-            aria-label="引用到侧聊"
-            title={error || '将这条回答引用到侧聊'}
-            onClick={async () => {
-              try {
-                const result = await rpc('tools', { action: 'transcript', sessionId });
-                const quote = result.items.find((i) => i.messageId === messageId)?.text;
-                if (!quote) throw Error('记录已更新，请在记录与引用中选择');
-                openPane(ctx, sessionId, 'ac-side', { quote });
-              } catch (e) {
-                setError(e.message);
-              }
-            }}
-          >
-            {error || '侧聊'}
-          </button>
-        );
-      },
-    ),
-  );
-  ctx.effect(() => () => {
-    sideDrafts.clear();
-    paneIntents.clear();
-  });
+  ctx.effect(() => () => paneIntents.clear());
   for (const [kind, label] of tabs) {
     const id = 'agent-connect.' + kind;
     ctx.effect(() =>

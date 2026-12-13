@@ -1,23 +1,19 @@
 import Foundation
+#if DSH_PLUGIN
+private typealias CredentialItem = PluginCredential
+#else
 import Security
 
-/// Only the standalone app has a team and a shared data-protection access group.
-/// The DSH plugin has its own namespace in the user's macOS login keychain.
-struct KeychainItem {
+/// The separately signed standalone app keeps its data-protection keychain.
+private struct CredentialItem {
     private let query: [String: Any]
 
     init(service: String, account: String) {
-        #if DSH_PLUGIN
-        let prefix = "com.daguang.agentconnect.dsh."
-        let dataProtection = false
-        #else
         let prefix = "com.daguang.agentconnect."
-        let dataProtection = true
-        #endif
         query = [kSecClass as String: kSecClassGenericPassword,
                  kSecAttrService as String: prefix + service,
                  kSecAttrAccount as String: account,
-                 kSecUseDataProtectionKeychain as String: dataProtection]
+                 kSecUseDataProtectionKeychain as String: true]
     }
 
     func read() throws -> Data? {
@@ -33,9 +29,7 @@ struct KeychainItem {
     func insert(_ data: Data) throws {
         var add = query
         add[kSecValueData as String] = data
-        #if !DSH_PLUGIN
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        #endif
         let status = SecItemAdd(add as CFDictionary, nil)
         guard status == errSecSuccess else { throw appError("无法写入钥匙串（\(status)）") }
     }
@@ -53,11 +47,13 @@ struct KeychainItem {
     }
 }
 
+#endif
+
 enum AccountStore {
-    private static func item(_ provider: String) throws -> KeychainItem {
+    private static func item(_ provider: String) throws -> CredentialItem {
         let codexProfile = provider.hasPrefix("codex-dsh-") && UUID(uuidString: String(provider.dropFirst("codex-dsh-".count))) != nil
         guard codexProfile || ["kimi", "codex", "codex-dsh-index", "ai-access", "ai-models", "relay", "dsh-remote", "qoder-web"].contains(provider) else { throw appError("未知 Agent") }
-        return KeychainItem(service: "accounts", account: provider)
+        return CredentialItem(service: "accounts", account: provider)
     }
 
     static func load(_ provider: String) throws -> Any {

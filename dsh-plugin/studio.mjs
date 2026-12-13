@@ -10,7 +10,6 @@ const sessionActions = new Set([
   'parent',
   'handoffPreview',
   'handoff',
-  'sideSend',
   'mcpStatus',
   'artifact',
   'review',
@@ -147,14 +146,7 @@ export async function runTool(source, input) {
   if (!sessionActions.has(action)) throw Error('不支持的操作');
   if (['delete', 'rollback', 'archive'].includes(action) && (input.confirm !== id || row.isRunning))
     throw Error('请先停止任务并确认操作');
-  if (
-    action === 'sideSend' &&
-    (!valid(input.text, 200000) || !input.text.trim() || !valid(input.requestKey, 100))
-  )
-    throw Error('请输入侧边消息');
-  const existing = input.side && source.rows.get(input.side)?.row?.id;
-  if (input.side && !existing) throw Error('侧边对话已移除');
-  const result = await call({ ...input, key: row.id, existing });
+  const result = await call({ ...input, key: row.id });
   if (action === 'parent' || action === 'child')
     return (
       result && {
@@ -170,7 +162,7 @@ export async function runTool(source, input) {
       controls: source.controls.get(id),
       targets: draftTargets(source).devices.filter((d) => d.online),
     };
-  if (['handoff', 'sideSend', 'delete', 'archive', 'fork'].includes(action)) {
+  if (['handoff', 'delete', 'archive', 'fork'].includes(action)) {
     source.updateIndex(await source.call('index'));
     return { id: visible(result?.key || result?.id) };
   }

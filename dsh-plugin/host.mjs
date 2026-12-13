@@ -113,7 +113,6 @@ export class SessionSource {
   rows = new Map();
   rowIds = new Map();
   titles = new Map();
-  activity = new Map();
   // Prompts sent while the remote turn runs wait here, shown through DSH's
   // inbox projection, and go out one per turn once the Agent is idle.
   queues = new Map();
@@ -231,14 +230,13 @@ export class SessionSource {
     if (item.failed) this.flushQueue(id);
     return { accepted: true };
   }
-  // A running turn reports activity on every frame; the list moves at most twice a minute.
-  touch(id, at) {
-    if (!(at > (this.activity.get(id) || 0))) return;
-    this.activity.set(id, at);
+  // DSH ignores updatedAt on 'added' for an existing row. Only coalesce
+  // consecutive text deltas, never a new prompt or a committed response.
+  touch(id, at, delta = false) {
     const entry = this.rows.get(id);
-    if (!entry || at - entry.summary.updatedAt < 30000) return;
+    if (!entry || !(at > entry.summary.updatedAt) || (delta && at - entry.summary.updatedAt < 2000)) return;
     entry.summary = { ...entry.summary, updatedAt: at };
-    this.ctx.emit('api-session/added', entry.summary);
+    this.ctx.emit('api-session/activity', id, at);
     this.invalidateGroups();
   }
   retitle(id, conversation) {
@@ -280,7 +278,10 @@ export class SessionSource {
         }
         if (kind === 'dshInteraction') {
           const id = this.rowIds.get(data.key);
-          if (id) this.changed(id);
+          if (id) {
+            this.touch(id, Date.now());
+            this.changed(id);
+          }
         }
         if (kind === 'dshChat') {
           const id = this.rowIds.get(data.key);
@@ -293,10 +294,13 @@ export class SessionSource {
               const frames = thread.history.update(data);
               this.retitle(id, thread.history.conversation);
               const conversation = thread.history.conversation;
-              this.touch(
-                id,
-                conversation.turns.at(-1)?.status === 'running' ? Date.now() : latestActivity(conversation),
-              );
+              // Opening cached history, paging or reconnecting is not activity.
+              // A live turn can lack timestamps and still needs to move now.
+              if (initialized && previous === thread.history.generation && frames.length) {
+                this.touch(id, Date.now(), frames.every(f => f.frame?.type === 'chunk'));
+              } else if (data.patch && (!initialized || data.patch.reset || previous !== thread.history.generation)) {
+                this.touch(id, latestActivity(conversation));
+              }
               this.flushQueue(id);
               if (data.features) this.changed(id);
               if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
@@ -364,11 +368,13 @@ export class SessionSource {
         old = this.rows.get(id);
       if (!old) this.rowIds.set(row.id, id);
       const title = (row.title !== PLACEHOLDER && row.title) || this.titles.get(id) || PLACEHOLDER;
-      // A turn seen starting counts as activity now; the index catches up when it ends.
-      if (row.isRunning && !old?.summary.running) this.activity.set(id, Math.max(this.activity.get(id) || 0, Date.now()));
-      const updatedAt = Math.max(Date.parse(row.updatedAt) || 0, this.activity.get(id) || 0),
-        cwd = row.cwd || '/';
       const previous = old?.summary;
+      const transition = previous && !row.cached && !old.row.cached && device.status === 'online' &&
+        (previous.running !== !!row.isRunning || (row.needsAttention && !old.row.needsAttention) ||
+          (row.updatedAt === old.row.updatedAt && row.preview && old.row.preview && row.preview !== old.row.preview));
+      const updatedAt = Math.max(stamp(row.updatedAt), previous?.updatedAt || 0,
+        transition || (!previous && row.isRunning && !row.cached) ? Date.now() : 0);
+      const cwd = row.cwd || '/';
       const reader = this.threads.get(id);
       if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.worker) {
         reader.watch = this.worker.call('watch',{key:row.id});
@@ -376,9 +382,14 @@ export class SessionSource {
       }
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
-          previous.cwd === cwd && previous.updatedAt === updatedAt &&
+          previous.cwd === cwd &&
           previous.running === !!row.isRunning && previous.agentAvailable === (device.status === 'online')) {
         old.row = row;
+        if (updatedAt > previous.updatedAt) {
+          changed = true;
+          old.summary = { ...previous, updatedAt };
+          this.ctx.emit('api-session/activity', id, updatedAt);
+        }
         next.set(id, old);
         continue;
       }
@@ -402,6 +413,8 @@ export class SessionSource {
       };
       next.set(id, { row, summary });
       this.ctx.emit('api-session/added', summary);
+      if (previous && updatedAt > previous.updatedAt)
+        this.ctx.emit('api-session/activity', id, updatedAt);
       if (previous && previous.running !== summary.running)
         this.ctx.emit('api-session/status', id, summary.running);
     }
@@ -416,7 +429,6 @@ export class SessionSource {
         this.selections.delete(id);
         this.revisions.delete(id);
         this.titles.delete(id);
-        this.activity.delete(id);
         this.uploads.revoke(id);
         this.attachments.delete(id);
       }
@@ -513,6 +525,7 @@ export class SessionSource {
       if (request.beforeSeq != null && request.beforeSeq <= h.base && h.hasMore && h.conversation.agentId) {
         const first = [...h.older.values(), ...h.conversation.turns].sort((a, b) => a.ordinal - b.ordinal)[0];
         if (first) {
+          const generation = h.generation;
           thread.paging ??= this.call('history', {
             key: h.row.id,
             agent: h.conversation.agentId,
@@ -520,6 +533,7 @@ export class SessionSource {
           })
             .then(async (page) => {
               await this.media.restore(request.address.sessionId, mediaItems(page.turns));
+              if (h.generation !== generation) return;
               for (const t of page.turns) h.older.set(t.turn_id, t);
               h.olderHasMore = page.has_more && page.turns.some((t) => t.ordinal < first.ordinal);
               h.project();
@@ -556,6 +570,7 @@ export class SessionSource {
       const queued = { accepted: true };
       this.receipts.set(key, queued);
       this.enqueue(id, request);
+      this.touch(id, Date.now());
       return queued;
     }
     const sent = this.deliver(id, request);
@@ -607,6 +622,7 @@ export class SessionSource {
         this.controls.set(id, { permission, mode });
       }
       reservation.commit();
+      this.touch(id, Date.now());
       return { accepted: true };
     } catch (error) {
       undo?.();
@@ -644,6 +660,11 @@ export function apply(ctx) {
   ctx.on('api-session/removed', (id) => {
     source.localUpdated.delete(id);
     if (source.localIds.delete(id)) source.invalidateGroups();
+  });
+  ctx.on('api-session/activity', (id, at) => {
+    if (!source.localIds.has(id) || !(at > (source.localUpdated.get(id) || 0))) return;
+    source.localUpdated.set(id, at);
+    source.invalidateGroups();
   });
   registerCommands(ctx, source);
   bindDesktop(ctx, source);

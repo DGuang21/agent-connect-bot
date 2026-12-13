@@ -13,7 +13,7 @@ const primary = 'primary';
 const prefix = 'codex-account/';
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
-// The original account keeps its Keychain entry and all existing DSH session
+// The original account keeps its credential entry and all existing DSH session
 // IDs. Additional accounts get independent device keys, pairings and streams.
 // Only the original environment ID is ever sent upstream.
 export class CodexAccounts {
@@ -38,7 +38,7 @@ export class CodexAccounts {
   private async initialize() {
     const ids = await this.store.load(indexKey) ?? [];
     if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && uuid.test(id))) {
-      throw Error('无法读取 Codex 账号列表，请检查钥匙串');
+      throw Error('无法读取 Codex 账号列表，请检查本机的账号数据');
     }
     const entries = await Promise.all([primary, ...new Set<string>(ids)].map(async id => {
       const entry = this.create(id);

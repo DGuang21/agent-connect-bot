@@ -52,6 +52,8 @@ export async function verifyPlugin(archive) {
     assert.deepEqual(archs.sort(), ['arm64', 'x86_64']);
     execFileSync('codesign', ['--verify', '--strict', '--all-architectures', app]);
     for (const arch of archs) {
+      const symbols = execFileSync('nm', ['-arch', arch, '-u', binary], { encoding: 'utf8' });
+      assert.doesNotMatch(symbols, /_SecItem(?:Add|Update|Delete|CopyMatching)|_SecKeychain/, 'DSHWorker must not access Keychain');
       const entitlements = execFileSync('codesign', ['-d', '--arch', arch, '--entitlements', '-', app], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });

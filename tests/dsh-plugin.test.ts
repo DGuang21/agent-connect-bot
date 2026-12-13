@@ -74,7 +74,9 @@ test('DSH native journals keep older pages contiguous and finish a live reply on
   assert.equal(user.event.data.source.rpcId, 'request-1');
   const final = h.update(baseline([turn(1), turn(2, 'next', 'yes!')], true));
   assert.equal(final.filter((r: any) => r.event?.type === 'assistant/message').length, 1);
-  assert.equal((final.at(-1) as any).frame.outcome.kind, 'committed');
+  const settled = final.findIndex((f: any) => f.event?.type === 'assistant/message');
+  assert.equal((final[settled + 1] as any).frame.outcome.kind, 'committed');
+  assert.equal((final[settled + 2] as any).event.type, 'step/end');
 });
 
 test('DSH shows and confirms only the typed prompt when Agent Connect prepended routing rules', () => {
@@ -112,6 +114,31 @@ test('DSH journals only grow: a tool result inside a running turn never moves se
     end = h.records.find((r: any) => r.type === 'turn/end') as any;
   assert.equal(end.time - start.time, 42000);
   assert.equal(h.opening({}, { sessionId: 's', cwd: '/w', projections: { values: {} } }).header.version, 4);
+});
+
+test('a sliding Codex page on reconnect never assigns two answers the same DSH turn', () => {
+  const h = new History({ ...row, provider: 'codex' });
+  const page = (start: number) => baseline(Array.from({ length: 6 }, (_, i) => ({
+    ...turn(start + i, 'question-' + (start + i), 'answer-' + (start + i)), ordinal: i,
+  })), true);
+  h.update(page(1));
+  h.older.set('0', { ...turn(0), ordinal: -1 });
+  h.olderHasMore = false;
+  h.project();
+  for (const start of [2, 3, 20]) {
+    const cursor = h.cursor;
+    h.update(page(start));
+    assert.ok(h.base > cursor);
+    assert.equal(h.hasMore, true);
+    const answers = h.records.filter((r: any) => r.type === 'assistant/message');
+    assert.deepEqual(answers.map((r: any) => r.data.message.content[0].text),
+      Array.from({ length: 6 }, (_, i) => 'answer-' + (start + i)));
+    const numbers = answers.map((r: any) => r.data.turn);
+    assert.equal(new Set(numbers).size, 6);
+    assert.equal(h.turnFor(numbers[5])?.turn_id, String(start + 5));
+    h.update(page(start));
+    assert.equal(h.records.filter((r: any) => r.type === 'assistant/message').length, 6);
+  }
 });
 
 test('a rolled-back Agent turn rebuilds the journal past the old cursor and ends the follow generation', () => {
@@ -731,6 +758,65 @@ test('Sidebar sections put DSH, then local Agents, then each remote device, newe
   const day = 86400000, now = Date.parse('2026-12-11T12:00:00');
   const dated = deriveNodes({ ids: ['x', 'y', 'z'], byId: { x: { id: 'x', updatedAt: now - 3600000 }, y: { id: 'y', updatedAt: now - day }, z: { id: 'z', updatedAt: now - 40 * day } } }, new Map(), [], [], undefined);
   assert.deepEqual(timeSections(dated, now).map((s: any) => [s.key, s.nodes.map((n: any) => n.id)]), [['today', ['x']], ['yesterday', ['y']], ['older', ['z']]]);
+});
+
+test('DSH reorders existing rows on activity, including live replies and background index changes within 30 seconds', async () => {
+  const start = Date.now() - 8000;
+  const a = sessionId(row.id), b = sessionId('kimi-2');
+  const list: Record<string, any> = {};
+  const recent = () => deriveNodes({ ids: [a, b], byId: list }, new Map(), [], [], a);
+  const first = () => {
+    const nodes = recent();
+    const top = agentSections(nodes)[0].nodes[0].id;
+    assert.equal((timeSections(nodes, Date.now())[0].nodes as typeof nodes)[0].id, top);
+    assert.equal(projectSections(nodes, [{ workspaceId: 'w', path: '/work', sessionIds: [a, b] }], false)[0].nodes[0].id, top);
+    return top;
+  };
+  let changes = 0;
+  const ctx = {
+    emit(event: string, value: any, at: number) {
+      // Existing DSH summaries only accept a newer time via the activity event.
+      if (event === 'api-session/added') list[value.sessionId] ??= { ...value, projectionValues: value.projections.values };
+      if (event === 'api-session/activity') {
+        assert.ok(at > list[value].updatedAt);
+        list[value].updatedAt = at;
+        changes++;
+      }
+    },
+  };
+  const index = (time: number) => ({ ...snapshot, sessions: [
+    { ...row, updatedAt: new Date(start).toISOString() },
+    { ...row, id: 'kimi-2', updatedAt: new Date(time).toISOString() },
+  ] });
+  let notify!: (event: string, body: any) => void;
+  const source = new SessionSource(ctx, (event: typeof notify) => {
+    notify = event;
+    return { call: async (m: string) => m === 'index' ? index(start + 500) : null, close() {} } as any;
+  });
+  await source.start();
+  const { done } = source.acquire(a);
+  try {
+    const feed = (...turns: ReturnType<typeof turn>[]) => notify('dshChat', { key: row.id, ...baseline(turns) });
+    feed(turn(0));
+    assert.equal(first(), b);
+    source.touch(a, start + 1000);
+    assert.equal(first(), a);
+    for (let t = 1; t < 500; t++) source.touch(a, start + 1000 + t, true);
+    assert.equal(changes, 1);
+    source.updateIndex(index(start + 2000));
+    assert.equal(first(), b);
+    source.updateIndex(index(start));
+    assert.equal(first(), b);
+    assert.equal(changes, 2);
+    feed(turn(0), turn(1, 'new', 'answer', 'running'));
+    assert.equal(first(), a);
+    assert.equal(changes, 3);
+    notify('dshChat', { key: row.id, status: '已连接', received: true });
+    assert.equal(changes, 3);
+  } finally {
+    done();
+    source.close();
+  }
 });
 
 test('A running turn moves its session to the top before the Agent index catches up', () => {
