@@ -133,6 +133,7 @@ export class SessionSource {
   inboxSeqs = new Map();
   projectionListeners = new Set();
   threads = new Map();
+  insightCache = new Map();
   controls = new Map();
   receipts = new Map();
   disposed = false;
@@ -437,6 +438,7 @@ export class SessionSource {
         this.inboxSeqs.delete(id);
         this.ctx.emit('api-session/removed', id);
         this.release(id);
+        this.insightCache.delete(id);
         this.controls.delete(id);
         this.selections.delete(id);
         this.revisions.delete(id);
@@ -479,6 +481,14 @@ export class SessionSource {
     const thread = this.threads.get(id);
     if (!thread) return;
     this.threads.delete(id);
+    // The overview may retain a bounded set of observations, never transcripts
+    // or a live reader. Session removal and host shutdown discard them.
+    const { conversation, contextSamples } = thread.history;
+    if (!this.disposed && (conversation.model || contextSamples.size)) {
+      this.insightCache.delete(id);
+      this.insightCache.set(id, { model: conversation.model, context: conversation.context, contextSamples });
+      if (this.insightCache.size > 64) this.insightCache.delete(this.insightCache.keys().next().value);
+    }
     clearTimeout(thread.timer);
     thread.closed = true;
     for (const notify of thread.listeners) notify([]);
@@ -490,6 +500,8 @@ export class SessionSource {
     let thread = this.threads.get(id);
     if (!thread) {
       thread = { history: new History(row), listeners: new Set(), users: 0, closed: false };
+      const cached = this.insightCache.get(id);
+      if (cached) thread.history.contextSamples = cached.contextSamples;
       this.threads.set(id, thread);
       thread.watch = this.call('watch', { key: row.id });
     }
@@ -672,6 +684,7 @@ export class SessionSource {
     this.disposed = true;
     clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);
+    this.insightCache.clear();
     this.worker?.close();
   }
 }

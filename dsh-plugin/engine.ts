@@ -120,6 +120,19 @@ async function studio(p: any): Promise<any> {
   }
   const row = hub.session(key),
     device = hub.device(row.deviceId);
+  if (action === 'contextFleet') {
+    if (device.access !== 'ready' && !device.offlineCache) throw Error('设备未配对');
+    const tasks = dshTasks().filter(t => t.source === key || t.taskId === key).slice(-120);
+    const client = clients[row.provider] as any;
+    if (device.access !== 'ready' || device.status !== 'online' || !client.terminals) return { tasks };
+    try {
+      // Listing terminals is read-only. Don't open/resume a session to get them.
+      const page = await client.terminals(device.remoteId, row.remoteId);
+      return { tasks, terminals: page.data, more: !!page.nextCursor };
+    } catch {
+      return { tasks, note: '暂时无法读取这台设备的后台终端。' };
+    }
+  }
   if (device.access !== 'ready') throw Error('设备未配对');
   if (action === 'directory') {
     const client = clients[row.provider] as any;

@@ -243,6 +243,7 @@ export class History {
   pending = [];
   cache = new WeakMap();
   older = new Map();
+  contextSamples = new Map();
   status = '';
   initialized = false;
   constructor(row) {
@@ -254,6 +255,15 @@ export class History {
     if (data.patch) {
       const previous = this.conversation;
       this.conversation = applyChatPatch(previous, data.patch);
+      // Record observed window sizes only. A turn's billed tokens can include
+      // many calls and cannot be used as its context size.
+      const window = this.conversation.context;
+      const last = this.conversation.turns.at(-1);
+      if (last && window && (data.patch.reset || window.used !== previous.context?.used ||
+          window.total !== previous.context?.total)) {
+        this.contextSamples.set(last.turn_id, { used: window.used, total: window.total, estimated: window.estimated });
+        if (this.contextSamples.size > 120) this.contextSamples.delete(this.contextSamples.keys().next().value);
+      }
       // A new worker can replace the feed with a snapshot lacking the last
       // partial answer. Respect removals and rollbacks outside that same turn.
       if (data.patch.reset && previous.turns.length)

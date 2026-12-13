@@ -1,5 +1,6 @@
 import { sessionId, visibleUserText } from './history.mjs';
 import { draftTargets } from './draft-routing.mjs';
+import { overview, readFleet, readInsights } from './insights.mjs';
 
 const sessionActions = new Set([
   'activity',
@@ -51,6 +52,9 @@ export async function runTool(source, input) {
   const { action, sessionId: id } = input;
   const row = source.rows.get(id)?.row;
   const call = (p) => source.call('studio', p);
+  if (action === 'contextOverview') return overview(source);
+  if (action === 'contextFleet') return readFleet(source, id);
+  if (action === 'contextInsight') return readInsights(source, input);
   if (action === 'tasks') {
     const rows = await call({ action });
     return rows.map(({ source: origin, taskId, ...r }) => ({
