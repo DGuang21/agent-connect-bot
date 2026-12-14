@@ -1,3 +1,4 @@
+import { projectPath, projectFolders } from './project-folders';
 import { replayCodexEvents } from './codex-history';
 import { remoteTool } from './remote-tools';
 import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
@@ -621,10 +622,48 @@ export class CodexClient {
     if (this.subscriptions) return { config: { ...dispatch, thread_unload_delay_secs: 0 } };
     return dispatch ? { config: dispatch } : {};
   }
-  async deviceOptions(device: string): Promise<DeviceOptions> {
-    const result = await (await this.stream(device)).rpc('model/list', {});
-    const fallback = (result.data || []).find((m: any) => m.isDefault && !m.hidden);
-    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), ...(fallback ? { defaults: { model: fallback.model, ...(fallback.defaultReasoningEffort ? { effort: fallback.defaultReasoningEffort } : {}) } } : {}), workspace: true, dispatch: true };
+  private async listModels(stream: AppStream, refresh = false) {
+    const known = this.modelLists.get(stream);
+    if (!refresh && known && known.until > Date.now()) return known.value;
+    const value = (async () => {
+      const items = new Map<string, ModelOption>(), seen = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await stream.rpc('model/list', cursor ? { cursor } : {});
+        for (const model of codexModels(page.data)) items.set(model.id, model);
+        cursor = page.nextCursor;
+        if (!cursor || seen.has(cursor)) break;
+        seen.add(cursor);
+      } while (seen.size < 32);
+      return [...items.values()];
+    })();
+    this.modelLists.set(stream, { value, until: Date.now() + 60000 });
+    const discard = () => { if (this.modelLists.get(stream)?.value === value) this.modelLists.delete(stream); };
+    void value.then(rows => { if (!rows.length) discard(); }, discard);
+    return value;
+  }
+  async deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
+    const stream = await this.stream(device);
+    // Management does not depend on model discovery. A failed catalog
+    // request is evicted by listModels so a retry can recover immediately.
+    const models = await this.listModels(stream, refresh).catch(() => []);
+    const fallback = models.find(m => m.isDefault);
+    return { actions: ['archive', 'delete', 'fork', 'rename'], models,
+      ...(!models.length && { note: '暂时未获取到 Codex 模型' }), ...(fallback && { defaults: { model: fallback.id, effort: fallback.defaultEffort } }), workspace: true, dispatch: true };
+  }
+  async projectFolders(device: string, requested?: string) {
+    const stream = await this.stream(device);
+    const home = stream.codexHome?.replace(/\/+$/, '').match(/^(\/.*)\/\.codex\/?$/)?.[1];
+    const path = projectPath(requested ?? home ?? '/');
+    // readDirectory can report a directory link as an ordinary folder. Check
+    // only the directory being opened, never one round trip per child.
+    if (requested && path !== '/') {
+      const meta = await stream.rpc('fs/getMetadata', { path });
+      if (meta.isSymlink) throw Error('该目录是符号链接，请输入实际项目路径');
+      if (!meta.isDirectory) throw Error('请选择文件夹');
+    }
+    const result = await stream.rpc('fs/readDirectory', { path });
+    return projectFolders(path, result.entries.filter((e: any) => e.isDirectory && !e.isSymlink).map((e: any) => e.fileName));
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
   async lastCompletedTurn(device: string, session: string): Promise<string> {
@@ -838,18 +877,12 @@ export class CodexClient {
     if (this.subscriptions) {
       // The DSH composer needs only the model catalog. Skills, collaboration
       // modes and goals belong to the standalone client's controls.
-      let catalog = this.modelLists.get(stream);
-      if (!catalog || catalog.until < Date.now()) {
-        const value = stream.rpc('model/list', {}).then(result => codexModels(result.data));
-        this.modelLists.set(stream, catalog = { until: Date.now() + 60000, value });
-        void value.catch(() => this.modelLists.delete(stream));
-      }
-      return { files: true, binaryFiles: true, images: true, skills: [], modes: [], models: await catalog.value.catch(() => []),
+      return { files: true, binaryFiles: true, images: true, skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
         plan: false, goal: false, workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
-    const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), stream.rpc('model/list', {}), stream.rpc('thread/goal/get', { threadId: session })]);
+    const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), this.listModels(stream), stream.rpc('thread/goal/get', { threadId: session })]);
     return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], images: true, binaryFiles: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
-      modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? codexModels(models.value.data) : [],
+      modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? models.value : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
       review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
   }

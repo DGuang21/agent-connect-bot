@@ -18,7 +18,10 @@ export function workspaceTarget(source, workspaceId) {
     .filter((row) => row && online.has(row.deviceId))
     .sort((a, b) => Date.parse(b.userMessageAt || b.updatedAt) - Date.parse(a.userMessageAt || a.updatedAt));
   const row = rows.find((r) => r.cwd?.startsWith('/') && r.cwd !== '/') || rows[0];
-  if (!row) return;
+  if (!row) {
+    const deviceId = [...online].find(id => workspaceId === 'agent-connect-view/agent/' + encodeURIComponent(id));
+    return deviceId ? { deviceId, cwd: '', manual: true } : undefined;
+  }
   return row.cwd?.startsWith('/') && row.cwd !== '/'
     ? { deviceId: row.deviceId, cwd: row.cwd }
     : { deviceId: row.deviceId, cwd: '', manual: true };
@@ -110,8 +113,15 @@ export async function dispatchDraft(ctx, source, input) {
     ...(input.permission && { permission: input.permission }),
     attachments: resolved.attachments,
   });
+  if (!result?.conversationId || (result.deviceId && result.deviceId !== deviceId))
+    throw Error('返回的会话与所选 Agent 不匹配，请检查远程会话列表');
   const id = sessionId(result.conversationId);
   if (mediaId) await source.media.remember(id, resolved.blocks, mediaId);
   if (!source.rows.has(id)) source.updateIndex(await source.call('index'));
+  if (source.rows.get(id)?.row.deviceId !== deviceId)
+    throw Error('尚未找到所选 Agent 创建的会话，请刷新远程会话列表');
+  if (input.model) source.selections.set(id, {
+    model: input.model, ...(input.effort && { reasoningEffort: input.effort }),
+  });
   return { sessionId: id };
 }

@@ -21,6 +21,7 @@ export interface ChatAgent {
   lastCompletedTurn?(device: string, session: string): Promise<string>;
   sessionAction?(device: string, session: string, action: SessionAction, value?: string): Promise<Session | void>;
   setRead?(device: string, session: string, read: boolean): Promise<boolean>;
+  projectFolders?(device: string, path?: string): Promise<import('./project-folders').ProjectFolders>;
   createWorkspace?(device: string, path: string): Promise<void>;
   mcpStatus?(device: string, session: string): Promise<{ name: string; status: string; tools: number }[]>;
   configureDispatch?(session: string, servers: MCPServer[]): void;

@@ -111,3 +111,30 @@ export function nativeDraftProject(projects, current) {
   const local = projects.filter((p) => !p.workspaceId.startsWith('agent-connect-'));
   return local.find((p) => p.sessionIds.includes(current)) || local[0];
 }
+
+// The blank session belongs to DSH for editor/attachment lifetime, but the
+// current window's choice determines its position until the first send.
+export function placeDrafts(snapshot, destinations) {
+  const local = snapshot.items.find(w => w.workspaceId === 'agent-connect-view/dsh');
+  if (!local) return snapshot;
+  const moves = new Map();
+  for (const id of local.sessionIds) {
+    const device = destinations.get(id);
+    if (!device) continue;
+    const key = 'agent-connect-view/agent/' + encodeURIComponent(device.id);
+    if (!moves.has(key)) moves.set(key, { device, ids: [] });
+    moves.get(key).ids.push(id);
+  }
+  if (!moves.size) return snapshot;
+  const items = snapshot.items.map(item => {
+    if (item === local) return { ...local, sessionIds: local.sessionIds.filter(id => !destinations.has(id)) };
+    const move = moves.get(item.workspaceId);
+    if (!move) return item;
+    moves.delete(item.workspaceId);
+    return { ...item, sessionIds: [...item.sessionIds, ...move.ids] };
+  });
+  for (const [workspaceId, { device, ids }] of moves)
+    items.push({ ...local, workspaceId, title: device.local ? device.agent : device.label,
+      path: '/' + encodeURIComponent(workspaceId.slice('agent-connect-view/'.length)), sessionIds: ids });
+  return { ...snapshot, items };
+}

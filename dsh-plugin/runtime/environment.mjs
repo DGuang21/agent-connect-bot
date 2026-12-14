@@ -131,6 +131,8 @@ export class Environment {
       case 'conversationCacheTouch':
       case 'conversationCacheRemove':
         return store.cache(kind, p);
+      case 'kimiModels':
+        return this.local.kimiModels();
       case 'localCatalog':
         return structuredClone(this.local.catalog());
       case 'localArtifact':

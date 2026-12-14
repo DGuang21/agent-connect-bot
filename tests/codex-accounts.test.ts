@@ -118,6 +118,11 @@ test('DSH adds a second workspace, restores isolated host IDs, and routes by acc
   });
   for (const device of devices) await restarted.sessions(device.device_id);
   assert.deepEqual(routed, [['client-a', 'host'], ['client-a', 'other'], ['client-b', 'host']]);
+  t.mock.method(CodexClient.prototype, 'projectFolders', async function (this: CodexClient, env: string, path = '/') {
+    return { path, folders: [(this as any).credentials.clientId, env], truncated: false };
+  });
+  assert.deepEqual((await restarted.projectFolders(scoped, '/work')).folders, ['client-b', 'host']);
+  assert.deepEqual((await restarted.projectFolders('host', '/work')).folders, ['client-a', 'host']);
   await assert.rejects(restarted.pair('ABCD1234', scoped, 'primary'), /不属于/);
   await restarted.pair('ABCD1234', undefined, id);
   assert.deepEqual(pairs, [['b', 'client-b']]);

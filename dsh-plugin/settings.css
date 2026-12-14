@@ -581,6 +581,16 @@
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
 }
+.ac-popover .ac-opt-quiet {
+  position: sticky;
+  bottom: 0;
+  gap: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 -1px var(--dsw-alias-border-l2);
+}
+.ac-popover .ac-opt-quiet[data-active] {
+  background: color-mix(in srgb, currentColor 6%, var(--dsw-alias-bg-layer-1));
+}
 .ac-opt-quiet .ac-opt-title {
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
@@ -717,3 +727,49 @@
 .ac-fork-spin { width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:ac-fork-spin .8s linear infinite }
 @keyframes ac-fork-spin { to { transform:rotate(360deg) } }
 @media (prefers-reduced-motion:reduce) { .ac-fork-spin { animation:none } }
+
+.ac-folders {
+  width: min(560px, calc(100vw - 32px));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 16px 50px #0003;
+  font-size: 13px;
+}
+.ac-folders::backdrop { background: #0004 }
+.ac-folders > div { display: grid; gap: 12px; padding: 16px; grid-template-columns: minmax(0,1fr) }
+.ac-folders :is(header, footer, form, button, label) { display:flex; align-items:center; gap:8px }
+.ac-folders header { justify-content:space-between }
+.ac-folders strong { font-size:15px; flex:none }
+.ac-folders header span, .ac-folders label, .ac-folder-list p { color:var(--dsw-alias-label-secondary); font-size:12px }
+.ac-folders :is(button, label) { flex:none; white-space:nowrap }
+.ac-folders span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.ac-folders button, .ac-folders input:not([type=checkbox]) { font:inherit; padding:7px 9px; border:0; color:inherit; border-radius:8px }
+.ac-folders button { cursor:pointer; background:transparent }
+.ac-folders button:disabled { cursor:default; opacity:.4 }
+.ac-folders button:hover:not(:disabled), .ac-folders input:not([type=checkbox]) { background:color-mix(in srgb,currentColor 6%,transparent) }
+.ac-folders input:not([type=checkbox]) { min-width:0;flex:1 }
+.ac-folder-list { height:clamp(120px,36vh,350px); overflow:auto; overscroll-behavior:contain; border-block:1px solid var(--dsw-alias-border-l2); padding-block:5px }
+.ac-folder-list p { text-align:center; padding:24px; overflow-wrap:anywhere }
+.ac-folder-list p button { display:inline-flex; text-decoration:underline }
+.ac-folder-list > button { width:100%; text-align:left }
+.ac-folder-list > button span:first-of-type { flex:1 }
+.ac-folder-list > button span:last-of-type { opacity:.55; font-size:16px }
+.ac-folders footer { justify-content:flex-end }
+.ac-folders button.ac-folder-confirm, .ac-folders button.ac-folder-confirm:hover:not(:disabled) {
+  color:var(--dsw-alias-bg-layer-1); background:var(--dsw-alias-label-primary); padding-inline:14px;
+}
+.ac-folders header span { display:flex; align-items:center; gap:6px; min-width:0 }
+.ac-folders header img { flex:none }
+.ac-folders footer label { margin-right:auto; cursor:pointer; gap:6px }
+.ac-folders form input { font-family:ui-monospace,monospace; font-size:12px }
+.ac-folders button:focus-visible { outline:2px solid currentColor; outline-offset:-2px }
+.ac-folders .ac-folder-list > button span:first-of-type { min-width:0 }
+@media (max-width: 480px) {
+  .ac-folders form { flex-wrap:wrap }
+  .ac-folders form input { order:-1; min-width:100% }
+  .ac-folders footer { flex-wrap:wrap }
+}

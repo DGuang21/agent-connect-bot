@@ -303,7 +303,10 @@ export function apply(ctx) {
       addressed ? () => undefined : () => true,
       {
         store: catalog,
-        load: () => inflight || (catalog.getSnapshot().status === 'ready' ? Promise.resolve() : refresh()),
+        load: () => {
+          const snapshot = catalog.getSnapshot();
+          return inflight || (snapshot.status === 'ready' && snapshot.value?.groups.length ? Promise.resolve() : refresh());
+        },
         reasoningFor: (s) =>
           catalog
             .getSnapshot()

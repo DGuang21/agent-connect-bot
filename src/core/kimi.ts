@@ -1,3 +1,4 @@
+import { projectPath, projectFolders } from './project-folders';
 import { codexWindow, retainCodexText, superseded } from './codex-history';
 import { fileBytes, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
@@ -293,7 +294,7 @@ export class KimiClient {
   resetConnections(device?: string) { this.gates.reset(device); }
   nudgeConnections() { this.gates.nudge(); }
   async restore() { this.tokens = await this.io.load(); return !!this.tokens; }
-  async logout() { this.authGeneration++; this.tokens = null; this.modelMetadata.clear(); this.modelMetadataPending.clear(); this.schemas.clear(); this.management.clear(); await this.io.save(null); }
+  async logout() { this.authGeneration++; this.tokens = null; this.modelMetadata.clear(); this.modelMetadataPending.clear(); this.schemas.clear(); this.management.clear(); this.catalogs.clear(); await this.io.save(null); }
   private deviceHeaders(deviceId: string) { return { 'X-Msh-Platform': 'kimi_code_cli', 'X-Msh-Version': '0.0.0', 'X-Msh-Device-Id': deviceId }; }
   private async oauth(path: string, values: Record<string, string>, deviceId: string) {
     const res = await this.io.request(AUTH + path, { method: 'POST', headers: { ...this.deviceHeaders(deviceId), 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams({ client_id: CLIENT, ...values }).toString() });
@@ -383,7 +384,11 @@ export class KimiClient {
     await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + ':restore'), {});
   }
   sessions(device: string, pageToken?: string) { return this.request<{ items: Session[]; has_more: boolean; next_page_token?: string; total?: number }>(this.path(device, '/api/v1/sessions?page_size=50' + (pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''))); }
-  createSession(device: string, cwd: string) { return this.request<Session>(this.path(device, '/api/v1/sessions'), { metadata: { cwd } }); }
+  createSession(device: string, cwd: string, options?: { model?: string }) {
+    return this.request<Session>(this.path(device, '/api/v1/sessions'), {
+      metadata: { cwd }, ...(options?.model && { agent_config: { model: options.model } }),
+    });
+  }
   private async promptContent(device: string, text: string, options?: SendOptions) {
     const files = options?.attachments || [];
     // Hosts which advertise file inputs own and retain the bytes. Attach the
@@ -475,10 +480,10 @@ export class KimiClient {
     return checkedArtifact(response);
   }
   async capabilities(device: string, session: string): Promise<AgentCapabilities> {
-    const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
+    const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.listModels(device), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? kimiModels(models.value.items) : [] };
+    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? models.value : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -489,22 +494,41 @@ export class KimiClient {
       return { ...(typeof config?.default_model === 'string' ? { model: config.default_model } : {}), ...(effort ? { effort } : {}), ...(typeof config?.default_permission_mode === 'string' ? { permission: config.default_permission_mode } : {}) };
     } catch { return {}; }
   }
+  // Device-wide. A draft, a background warmup and an open conversation can
+  // share this request without waiting for skills, permissions or OpenAPI.
+  private catalogs = new Map<string, { value: Promise<ModelOption[]>; until: number; models?: ModelOption[] }>();
+  cachedModels(device: string) { return this.catalogs.get(device)?.models; }
+  listModels(device: string) {
+    const known = this.catalogs.get(device);
+    if (known && known.until > Date.now()) return known.value;
+    const value = this.request(this.path(device, '/api/v1/models')).then(page => kimiModels(page?.items));
+    this.catalogs.set(device, { value, until: Date.now() + 60000 });
+    const discard = () => { if (this.catalogs.get(device)?.value === value) this.catalogs.delete(device); };
+    void value.then(rows => {
+      const current = this.catalogs.get(device);
+      if (!rows.length) discard();
+      else if (current?.value === value) current.models = rows;
+    }, discard);
+    return value;
+  }
   private management = new Map<string, Promise<DeviceOptions>>();
   deviceOptions(device: string, refresh = false): Promise<DeviceOptions> {
-    if (refresh) { this.schemas.delete(device); this.management.delete(device); }
-    if (!this.management.has(device)) this.management.set(device, (async () => {
-      const [modelResult, schemaResult] = await Promise.allSettled([this.request(this.path(device, '/api/v1/models')), this.schema(device)]);
-      if (schemaResult.status === 'rejected') throw schemaResult.reason;
-      const schema = schemaResult.value, models = modelResult.status === 'fulfilled' ? modelResult.value : {};
+    if (refresh) { this.schemas.delete(device); this.management.delete(device); this.catalogs.delete(device); }
+    const pending = this.management.get(device);
+    if (pending) return pending;
+    const schemaTask = this.schema(device);
+    const task = (async (): Promise<DeviceOptions> => {
+      const [models, schema, defaults] = await Promise.all([
+        this.listModels(device).catch(() => []), schemaTask, schemaTask.then(api => this.hostDefaults(device, api)),
+      ]);
       const paths = schema.paths || {}, actions: SessionAction[] = [];
       const supported = kimiSessionActions(schema);
       for (const action of ['archive', 'delete', 'fork'] as const) if (supported.has(action)) actions.push(action);
       if (paths['/api/v1/sessions/{session_id}/profile']?.post) actions.push('rename');
-      if (modelResult.status === 'rejected') this.management.delete(device);
-      const defaults = await this.hostDefaults(device, schema);
-      return { actions, permissions:kimiPermissions(schema), models: kimiModels(models.items), defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(modelResult.status === 'rejected' ? { note: '模型列表暂时不可用，会话管理仍可使用' } : {}) };
-    })().catch(error => { this.management.delete(device); throw error; }));
-    return this.management.get(device)!;
+      return { actions, permissions:kimiPermissions(schema), models, defaults, workspace: !!paths['/api/v1/fs:mkdir']?.post, dispatch: false, ...(!models.length && { note: '模型列表暂时不可用，会话管理仍可使用' }) };
+    })().finally(() => { if (this.management.get(device) === task) this.management.delete(device); });
+    this.management.set(device, task);
+    return task;
   }
   async lastCompletedTurn(device: string, session: string): Promise<string> {
     const page = await this.request<{ turns: Turn[] }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/main/turns?page_size=12`));
@@ -531,6 +555,11 @@ export class KimiClient {
     const path = '/api/v1/sessions/' + encodeURIComponent(session) + (action === 'rename' ? '/profile' : ':' + action);
     const result = await this.request(this.path(device, path), body);
     if (action === 'fork') return result.session || result;
+  }
+  async projectFolders(device: string, path?: string) {
+    const query = path === undefined ? '' : '?path=' + encodeURIComponent(projectPath(path));
+    const list = await this.request(this.path(device, '/api/v1/fs:browse' + query));
+    return projectFolders(list.path, list.entries.filter((e: any) => e.is_dir === true && !e.is_symlink).map((e: any) => e.name));
   }
   async createWorkspace(device: string, path: string) {
     await this.request(this.path(device, '/api/v1/fs:mkdir'), { path });

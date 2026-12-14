@@ -1,4 +1,4 @@
-import { catalogModels } from './draft-models.mjs';
+import { catalogGroups, modelProvider } from './draft-models.mjs';
 import { originOf } from './origin.mjs';
 import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
@@ -91,7 +91,7 @@ function approvalKey(id, a) {
 }
 export function describe(source, id, f) {
   const provider = 'agent-connect/' + f.provider,
-    models = catalogModels(f.models);
+    models = f.models;
   const row = source.rows?.get(id)?.row;
   const device = source.index?.devices?.find((d) => d.id === row?.deviceId);
   const origin = device && row && originOf(row, device);
@@ -100,7 +100,8 @@ export function describe(source, id, f) {
     ? pref.model
     : f.model || models[0]?.id || f.provider;
   const effort = pref?.model === model ? pref.reasoningEffort : f.effort;
-  const selected = { provider, model, ...(effort && { reasoningEffort: effort }) };
+  const selected = { provider: modelProvider(provider, models.find(m => m.id === model)), model, ...(effort && { reasoningEffort: effort }) };
+  const groups = catalogGroups(provider, f.provider, models);
   return {
     selected,
     ...(origin && { origin }),
@@ -109,9 +110,9 @@ export function describe(source, id, f) {
     selectable: f.online && !f.readOnly && models.length > 0,
     catalog: {
       default: selected,
-      groups: models.length ? [{ id: provider, name: f.provider, models }] : [],
+      groups,
       failures: [],
-      routableProviders: models.length ? [provider] : [],
+      routableProviders: groups.map(g => g.id),
     },
     approvals: f.online && !f.readOnly ? f.approvals.map((a) => ({ ...a, key: approvalKey(id, a) })) : [],
   };
@@ -120,7 +121,7 @@ export async function selectModel(source, r) {
   const row = source.rows.get(r.sessionId)?.row;
   if (!row) throw Error('找不到会话');
   const f = await source.call('features', { key: row.id });
-  if (!f.online || f.readOnly || r.provider !== 'agent-connect/' + f.provider)
+  if (!f.online || f.readOnly || r.provider !== modelProvider('agent-connect/' + f.provider, f.models.find(m => m.id === r.model)))
     throw Error('模型不属于当前可写会话');
   validateModel(f.models, r.model, r.reasoningEffort);
   const selected = {

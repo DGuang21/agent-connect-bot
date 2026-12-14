@@ -64,7 +64,7 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   } }),
   deepseek: dsh,
   'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid,
-    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? true),
+    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? true, () => platformCall('kimiModels')),
   opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
     () => preferences.localAgents?.opencode?.fullAccess ?? true),
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => platformCall('claudeSessions'), history: id => platformCall('claudeHistory', { session: id }), manage: (session, action) => platformCall('claudeManage', { session, action }), uuid: base.uuid }),
@@ -209,13 +209,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
   // Prime only device-wide metadata on the persistent socket. Opening a
   // conversation, even momentarily, would be the wrong lifecycle here.
   if (!warmingEnabled) return;
-  const client = clients[device.provider];
-  void client.deviceOptions?.(device.remoteId).then(options => {
-    if (hub.findDevice(device.id)?.access === 'ready' && options.models.length) {
-      deviceOptionCache.set(device.id,options);
-      optionsAt.set(device.id,Date.now());
-    }
-  }).catch(() => {});
+  void deviceOptions(device.id).catch(() => {});
 }, () => { if (warmingEnabled) void hub.refresh(); });
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
@@ -246,6 +240,7 @@ async function saveSettings(p: any) {
     preferences.localAgents = localAgents;
     // Configuring a disabled agent must not start it or disturb other providers.
     if (next.enabled || p.localAgent.enabled === false) {
+      clearDeviceOptions(restart);
       hub.forget(restart);
       client.suspend?.();
       await hub.restore([restart]);
@@ -394,26 +389,52 @@ async function usageSummaries(kimiTargets: { device: string; session: string }[]
   })().finally(() => { usageSummaryTask = undefined; });
   return usageSummaryTask;
 }
+const optionsLoading = new Map<string, Promise<DeviceOptions>>();
+export function cachedOptions(id: string) { return deviceOptionCache.get(id); }
+function clearDeviceOptions(provider: ProviderID) {
+  for (const d of hub.snapshot().devices) if (d.provider === provider) {
+    deviceOptionCache.delete(d.id); optionsAt.delete(d.id); optionsLoading.delete(d.id);
+  }
+}
+
 async function deviceOptions(id: string, refresh = false) {
   const d = hub.device(id), client = clients[d.provider];
   if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
-  if (!refresh && Date.now() - (optionsAt.get(id) || 0) < 60000 && deviceOptionCache.has(id)) return deviceOptionCache.get(id)!;
-  const options = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
-  if (options.models.length) optionsAt.set(id, Date.now());
-  deviceOptionCache.set(id, options); emit('deviceOptions', { id, ...options });
-  if (!options.models.length) {
-    const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
-    if (recent && client.capabilities) {
-      try {
-        const caps = await client.capabilities(d.remoteId, recent.remoteId, recent.cwd);
-        const updated = { ...options, models: caps.models }; deviceOptionCache.set(id, updated); emit('deviceOptions', { id, ...updated }); return updated;
-      } catch (error) {
-        const updated = { ...options, note: error instanceof Error ? error.message : '读取模型失败' };
-        deviceOptionCache.set(id, updated); emit('deviceOptions', { id, ...updated }); return updated;
+  const cached = deviceOptionCache.get(id);
+  if (!refresh && cached?.models.length && Date.now() - (optionsAt.get(id) || 0) < 60000) return cached;
+  const pending = optionsLoading.get(id);
+  if (pending && !refresh) return pending;
+  const request: Promise<DeviceOptions> = Promise.resolve().then(async () => {
+    let options: DeviceOptions = await client.deviceOptions?.(d.remoteId, refresh) || { actions: [], models: [], workspace: d.remoteId === 'localhost', dispatch: false };
+    // Kimi and Codex expose device-wide catalogs. Never open someone else's
+    // conversation to fill in a temporary empty result from these endpoints.
+    if (!options.models.length && !['kimi','kimi-local','codex','codex-local'].includes(d.provider) && client.capabilities) {
+      const recent = hub.snapshot().sessions.find(s => s.deviceId === id && !s.cached && !s.isRunning);
+      if (recent) {
+        try {
+          const caps = await client.capabilities(d.remoteId, recent.remoteId, recent.cwd);
+          options = { ...options, models: caps.models };
+        } catch (error) {
+          options = { ...options, note: error instanceof Error ? error.message : '读取模型失败' };
+        }
       }
     }
-  }
-  return options;
+    if (optionsLoading.get(id) === request && hub.findDevice(id)?.access === 'ready') {
+      if (options.models.length) optionsAt.set(id, Date.now());
+      deviceOptionCache.set(id, options);
+      emit('deviceOptions', { id, ...options });
+    }
+    return options;
+  }).finally(() => { if (optionsLoading.get(id) === request) optionsLoading.delete(id); });
+  optionsLoading.set(id, request);
+  return request;
+}
+
+export async function deviceModels(id: string) {
+  const device = hub.device(id);
+  if (device.access !== 'ready' || device.status !== 'online') throw new Error('设备尚未连接');
+  if (device.provider === 'kimi') return remote.kimi.listModels(device.remoteId);
+  return (await deviceOptions(id)).models;
 }
 async function dispatchServers(source = ''): Promise<MCPServer[]> { return [await platformCall<MCPServer>('dispatchConfig', { source })]; }
 async function restoreDispatch() {
@@ -494,7 +515,7 @@ async function aiTool(name: string, a: any, internal = false, source = "", first
           return { taskId: previous.taskId, conversationId: previous.taskId, deviceId, accepted: true, status: previous.status };
         }
         const d = hub.device(deviceId); if (d.access !== 'ready' || d.status !== 'online') throw new Error('Device is not ready');
-        if (model) validateModel((await deviceOptions(deviceId)).models, model, effort);
+        if (model) validateModel(await deviceModels(deviceId), model, effort);
         const record = { id: base.uuid(), requestKey, source, model, effort, deviceId, deviceName: d.name, provider: d.provider, cwd, prompt, reason: typeof a.reason === 'string' ? a.reason.slice(0, 1000) : '', status: 'submitting' as const, createdAt: Date.now(), updatedAt: Date.now() };
         dispatchJournal.add(record); await persistDispatch();
         try {
@@ -834,6 +855,7 @@ async function command(method: string, p: any) {
       const provider = p.provider === 'kimi' ? 'kimi' : p.provider === 'qoder-web' ? 'qoder-web' : 'codex';
       loginGeneration++; const keys = hub.snapshot().sessions.filter(s => s.provider === provider).map(s => s.id);
       if (provider === 'qoder-web') await (clients[provider] as QoderClient).logout(); else await remote[provider].logout();
+      clearDeviceOptions(provider);
       hub.forget(provider);
       await platformCall('conversationCacheRemove', { keys }).catch(() => {});
       emit('usageSources', { provider, replace: true, sources: [] }); return null;

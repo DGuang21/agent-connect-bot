@@ -44,7 +44,8 @@ export class ACPClient implements ChatAgent, HubAdapter {
   private models: ModelOption[] = [];
   constructor(private name: string, private available: () => Promise<boolean>,
     private spawn: () => Promise<StdioRPC>, private uuid: () => string,
-    private fullAccess: () => boolean = () => false) {}
+    private fullAccess: () => boolean = () => false,
+    private readModels?: () => Promise<ModelOption[]>) {}
 
   async restore() { return this.available(); }
   busy(id: string) { return !!this.states.get(id)?.busy; }
@@ -107,7 +108,13 @@ export class ACPClient implements ChatAgent, HubAdapter {
     return { items, has_more: !!page.nextCursor, next_page_token: page.nextCursor || undefined };
   }
   async deviceOptions(): Promise<DeviceOptions> {
-    await this.connect();
+    const generation = this.generation;
+    const [, configured] = await Promise.all([this.connect(), this.readModels?.().catch(() => [])]);
+    if (this.generation !== generation) throw Error('本机 Agent 已停用');
+    if (configured?.length) {
+      const known = new Map(this.models.map(m => [m.id, m]));
+      this.models = configured.map(m => ({ ...known.get(m.id), ...m }));
+    }
     return { models: this.models, actions: this.caps.sessionCapabilities?.fork ? ['fork'] : [],
       workspace: true, dispatch: !!this.caps.mcpCapabilities?.http };
   }
@@ -147,7 +154,11 @@ export class ACPClient implements ChatAgent, HubAdapter {
     const model = selected(s.config, 'model'), mode = selected(s.config, 'mode');
     const thinking = selected(s.config, 'thought_level') || selected(s.config, 'thinking') || selected(s.config, 'reasoning_effort');
     const efforts = choices(thinking).map(o => o.id);
-    const models = choices(model).map(m => efforts.length ? { ...m, efforts, defaultEffort: thinking?.currentValue } : m);
+    const providers = new Map(this.models.map(m => [m.id, m.group]));
+    const models = choices(model).map(m => {
+      const group = m.group || providers.get(m.id) || (this.readModels && m.id.includes('/') && m.id.split('/')[0]);
+      return { ...m, ...(group && { group }), ...(efforts.length && { efforts, defaultEffort: thinking?.currentValue }) };
+    });
     if (models.length) this.models = models;
     s.capabilities = { ...noCapabilities(), models, modes: choices(mode),
       images: !!this.caps?.promptCapabilities?.image, files: true };

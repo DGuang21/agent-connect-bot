@@ -4,14 +4,25 @@
 const names = { none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
 const defaultId = '__agent_default__';
 
-export function catalogModels(models) {
-  return models.map(m => ({
-    id: m.id, name: m.name || m.id,
-    ...(m.efforts?.length && { reasoning: {
-      efforts: m.efforts.map(id => ({ id, name: names[id] || id })),
-      defaultEffort: m.defaultEffort || m.efforts[0],
-    } }),
-  }));
+export function modelProvider(base, model) {
+  return model?.group ? base + '/group/' + encodeURIComponent(model.group) : base;
+}
+
+// Model ids are opaque (the prefix need not match the provider, e.g. slax-cc).
+export function catalogGroups(base, name, models) {
+  const groups = new Map();
+  for (const m of models) {
+    const id = modelProvider(base, m);
+    if (!groups.has(id)) groups.set(id, { id, name: m.group || name, models: [] });
+    groups.get(id).models.push({
+      id: m.id, name: m.name || m.id,
+      ...(m.efforts?.length && { reasoning: {
+        efforts: m.efforts.map(id => ({ id, name: names[id] || id })),
+        defaultEffort: m.defaultEffort || m.efforts[0],
+      } }),
+    });
+  }
+  return [...groups.values()];
 }
 
 export function draftDirectory(local, draft) {
@@ -25,16 +36,26 @@ export function draftDirectory(local, draft) {
     previousCatalog = catalog;
     const { choices, agent, error } = catalog?.id === value.deviceId ? catalog : {};
     const provider = 'agent-connect/' + value.deviceId;
-    const models = catalogModels(choices?.models || []);
-    const fallback = choices?.defaults;
-    const known = models.some(m => m.id === fallback?.model);
-    if (choices && !known) models.unshift({ id: defaultId, name: '默认模型' });
-    const model = value.model || (known ? fallback.model : defaultId);
-    const picked = models.find(m => m.id === model);
-    const effort = value.effort || (model === fallback?.model && fallback?.effort) || picked?.reasoning?.defaultEffort;
+    const models = choices?.models || [];
+    const groups = catalogGroups(provider, agent, models);
+    const fallback = models.find(m => m.id === choices?.defaults?.model) || models.find(m => m.isDefault);
+    if (choices && !fallback) {
+      let general = groups.find(g => g.id === provider);
+      if (!general) {
+        general = { id: provider, name: agent, models: [] };
+        groups.unshift(general);
+      }
+      general.models.unshift({ id: defaultId, name: '默认模型' });
+    }
+    const model = value.model || fallback?.id || defaultId;
+    const group = groups.find(g => g.models.some(m => m.id === model));
+    const picked = group?.models.find(m => m.id === model);
+    const requested = value.effort || (model === choices?.defaults?.model && choices.defaults.effort);
+    const effort = picked?.reasoning?.efforts.some(e => e.id === requested)
+      ? requested : picked?.reasoning?.defaultEffort;
     return cached = {
-      current: choices ? { provider, model, ...(effort && { reasoningEffort: effort }) } : null,
-      groups: choices ? [{ id: provider, name: agent, models }] : [],
+      current: choices ? { provider: group?.id || provider, model, ...(effort && { reasoningEffort: effort }) } : null,
+      groups,
       routable: choices ? !!picked : null, failures: [], pending: null,
       status: error ? 'error' : choices ? 'ready' : 'loading', error: error || null,
     };
@@ -48,7 +69,11 @@ export function draftDirectory(local, draft) {
         return () => { stopDraft(); stopLocal(); };
       },
     },
-    load: () => draft.get().deviceId ? Promise.resolve() : local.load(),
+    async load() {
+      if (!draft.get().deviceId) return local.load();
+      await draft.loadCatalog();
+      return read();
+    },
     async select(selection) {
       const value = draft.get();
       const remote = selection.provider?.startsWith('agent-connect/');

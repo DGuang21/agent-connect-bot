@@ -8,6 +8,12 @@
 
 协议、缓存、任务调度和手机连接都运行在 DSH 内置的 Node.js 里。插件卸载时关闭连接和监听端口。使用本机 Agent 时会按需启动其 CLI。随包提供的 `system.node` 仅用于 Codex 安全隔区密钥和 Qoder 登录视图，用户无需编译或签名。
 
+## 新建对话
+
+先选择执行 Agent，再选择项目和模型。在「按 Agent」视图里，草稿会跟随所选 Agent。Kimi Code 的模型按提供方分组，也可用 `/model` 切换。读取本机 Kimi Code 的模型列表需要 CLI 支持 `kimi provider list --json`。
+
+远程 Codex 和 Kimi Code 支持在项目菜单中选择「浏览远程目录…」。可以返回主目录、进入上一级、筛选文件夹，或输入目标设备上的绝对路径。打开目标文件夹后点击「选择此目录」。浏览文件夹不会打开已有对话。
+
 ## 本机 Agent
 
 在「设置 → Agent 连接 → 本机 Agent」中分别启用 Codex、Kimi Code、OpenCode 或 Claude Code。Kimi Code 和 OpenCode 默认关闭，启用后使用本机的 `kimi acp` 和 `opencode acp`，沿用 CLI 已有的登录和模型配置。只查看列表时不加载具体对话。若未检测到命令，请先在这台 Mac 上安装对应 CLI 并完成配置。

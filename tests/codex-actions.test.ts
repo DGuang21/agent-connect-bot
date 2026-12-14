@@ -387,3 +387,17 @@ test('Codex image reads outside the project are confined to the selected session
   assert.equal(f.calls.filter(c=>c.method==='fs/readFile').length,1);
   assert.ok(f.calls.every(c=>c.method.startsWith('fs/')));
 });
+
+test('Codex shares all model pages across warmup, new sessions and capability discovery', async () => {
+  const f = local({
+    'model/list': ({ cursor }) => cursor
+      ? { data: [{ model: 'b', isDefault: true }, { model: 'hidden', hidden: true }] }
+      : { data: [{ model: 'a' }], nextCursor: 'more' },
+  });
+  f.client.useOnDemandThreads();
+  const [options, caps] = await Promise.all([f.client.deviceOptions('localhost'), f.client.capabilities('localhost', 's', '/repo')]);
+  assert.deepEqual(options.models.map(m => m.id), ['a', 'b']);
+  assert.deepEqual(options.models, caps.models);
+  assert.equal(options.defaults?.model, 'b');
+  assert.deepEqual(f.calls.map(c => c.method), ['model/list', 'model/list']);
+});

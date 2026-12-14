@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Input, Menu, IconChevronDownOutlineRegular, IconFolderCloseRegular } from '@deepseek-ai/dsh-client-ui-primitives';
+import { ProjectPicker } from './project-picker.jsx';
 import { brandIcon, shortDevice } from './brand.mjs';
 
+const canBrowse = d => d && !d.local && ['codex', 'kimi'].includes(d.provider);
 const leaf = (path) => path?.split('/').filter(Boolean).at(-1) || path;
 const Mark = ({ provider, size = 16 }) => (
   <img className="ac-seat-mark" src={brandIcon(provider)} alt="" width={size} height={size} aria-hidden="true" />
@@ -30,8 +32,10 @@ function projectRows(device, query) {
   const rows = device.projects
     .filter((cwd) => !q || leaf(cwd).toLowerCase().includes(q) || cwd.toLowerCase().includes(q))
     .map((cwd) => ({ key: cwd, choice: { cwd }, title: leaf(cwd), detail: tilde(parent(cwd)) }));
-  if (isPath(query)) rows.unshift({ key: 'path', choice: { cwd: query.trim() }, title: '使用 ' + tilde(query.trim()), detail: '输入的路径' });
-  else if (!q) rows.push({ key: 'manual', choice: { cwd: '', manual: true }, title: '其他路径…', quiet: true });
+  if (isPath(query)) rows.unshift({ key: 'path', choice: { cwd: query.trim(), browse: canBrowse(device) },
+    title: (canBrowse(device) ? '前往 ' : '使用 ') + query.trim(), detail: device.label });
+  else rows.push({ key: 'manual', choice: { cwd: '', manual: true },
+    title: canBrowse(device) ? '浏览远程目录…' : device.local ? '选择文件夹…' : '其他路径…', quiet: true });
   return rows;
 }
 
@@ -119,6 +123,7 @@ function ProjectPopover({ anchor, device, selection, onPick, onClose }) {
               onPointerMove={() => i !== active && setActive(i)}
               onClick={() => onPick(row.choice)}
             >
+              {row.quiet && <IconFolderCloseRegular size={15} aria-hidden="true" />}
               <span className="ac-opt-text">
                 <span className="ac-opt-title">{row.title}</span>
                 {row.detail && <span className="ac-opt-detail">{row.detail}</span>}
@@ -174,10 +179,11 @@ function useHeroRow(root, remote) {
   }, [root, remote]);
 }
 
-export function AgentChoice({ draft, load, open, options, remember }) {
+export function AgentChoice({ draft, load, open, warm, remember, browse, pickLocal }) {
   const selection = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState('');
   const [catalog, setCatalog] = useState();
+  const [folderStart, setFolderStart] = useState();
   const [error, setError] = useState('');
   const root = useRef(null),
     projectSeat = useRef(null);
@@ -202,14 +208,8 @@ export function AgentChoice({ draft, load, open, options, remember }) {
   const deviceId = picked?.online ? picked.id : undefined;
   useEffect(() => {
     if (!deviceId) return;
-    const c = new AbortController();
-    const agent = picked.agent, local = picked.local;
-    options(deviceId, c.signal).then(
-      choices => { if (!c.signal.aborted) draft.setCatalog({ id: deviceId, agent, local, choices }); },
-      e => { if (!c.signal.aborted) draft.setCatalog({ id: deviceId, agent, error: e.message }); },
-    );
-    return () => c.abort();
-  }, [deviceId, draft, picked?.agent, picked?.local]);
+    void draft.loadCatalog(picked);
+  }, [deviceId, draft, picked]);
   const remote = !!selection.deviceId;
   useHeroRow(root, remote);
   const close = useCallback(() => setMenu(''), []);
@@ -219,18 +219,38 @@ export function AgentChoice({ draft, load, open, options, remember }) {
     if (id === 'dsh') { remember({}); return draft.select({}); }
     const device = devices.find((d) => d.id === id);
     if (!device) return;
-    if (device.id === selection.deviceId) return;
+    if (device.id === selection.deviceId) {
+      if (!selection.cwd && canBrowse(device)) openFolders();
+      return;
+    }
     const cwd = device.projects[0];
-    draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true });
+    draft.select(cwd ? { deviceId: device.id, cwd } : { deviceId: device.id, cwd: '', manual: true }, device);
+    if (!cwd && canBrowse(device)) openFolders();
   }
-  function chooseProject(choice) {
-    setMenu('');
-    draft.select({ ...selection, manual:false, cwd: choice.cwd, ...(choice.manual && { manual: true }) });
+  function openFolders(initial) {
+    setFolderStart(initial);
+    setMenu('folders');
+  }
+  async function chooseProject(choice) {
+    if ((choice.manual || choice.browse) && canBrowse(picked))
+      return openFolders(choice.cwd || selection.cwd || undefined);
+    close();
+    if (choice.manual && picked?.local && pickLocal) {
+      try {
+        const cwd = await pickLocal();
+        if (!cwd) return;
+        choice = { cwd };
+      } catch { /* The web-only DSH client can still enter a local path. */ }
+    }
+    const current = draft.get();
+    if (current.deviceId !== picked?.id || current.sending) return;
+    draft.select({ ...current, manual: !!choice.manual, cwd: choice.cwd });
+    projectSeat.current?.focus();
   }
   const agentItems = [
     { id: 'dsh', label: menuLabel('当前 DSH', '本机'), icon: <Mark provider="deepseek" /> },
     ...(online.length ? [{ id: 'sep', type: 'separator' }] : []),
-    ...online.map((d) => ({ id: d.id, label: menuLabel(d.agent, shortDevice(d.device)), icon: <Mark provider={d.provider} /> })),
+    ...online.map((d) => ({ id: d.id, label: <span onPointerEnter={() => { if (d.provider === 'kimi' || d.provider === 'codex') warm(d); }}>{menuLabel(d.agent, shortDevice(d.device))}</span>, icon: <Mark provider={d.provider} /> })),
     ...(!online.length
       ? [{ id: 'status', label: error || (catalog ? '暂无在线 Agent' : '正在读取…'), disabled: true }]
       : []),
@@ -271,12 +291,12 @@ export function AgentChoice({ draft, load, open, options, remember }) {
           title={selection.cwd}
           aria-label="选择项目"
           aria-haspopup="dialog"
-          aria-expanded={menu === 'project'}
+          aria-expanded={menu === 'project' || menu === 'folders'}
           disabled={selection.sending}
-          onClick={() => setMenu(menu === 'project' ? '' : 'project')}
+          onClick={() => !picked.projects.length && canBrowse(picked) ? openFolders(selection.cwd) : setMenu(menu === 'project' ? '' : 'project')}
         >
           <IconFolderCloseRegular size={15} aria-hidden="true" />
-          <span>{selection.manual ? '其他路径' : leaf(selection.cwd) || '选择项目'}</span>
+          <span>{selection.manual ? (canBrowse(picked) ? '选择项目' : '其他路径') : leaf(selection.cwd) || '选择项目'}</span>
           <IconChevronDownOutlineRegular size={12} aria-hidden="true" />
         </button>
       )}
@@ -287,13 +307,17 @@ export function AgentChoice({ draft, load, open, options, remember }) {
           {id:'divider',type:'separator'}, ...catalog.recent.map(r => { const d = devices.find(x => x.id === r.deviceId);
             return { id:r.id, label:menuLabel(r.title, [d?.label,leaf(r.cwd)].join(' · ')), icon:<Mark provider={d?.provider}/> }; })]}
         onSelect={id => { close(); if (id.startsWith('project:')) {
-            const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]});
+            const d = devices.find(v=>v.id===id.slice(8)); if(d) draft.select({deviceId:d.id,cwd:d.projects[0]}, d);
           } else open(id); }}/>}
       {(error || draft.catalog?.error) && remote && <small role="alert">{error || draft.catalog.error}</small>}
       {menu === 'project' && picked && (
         <ProjectPopover anchor={projectSeat} device={picked} selection={selection} onPick={chooseProject} onClose={close} />
       )}
-      {remote && selection.manual && (
+      {menu === 'folders' && canBrowse(picked) && (
+        <ProjectPicker key={picked.id} device={picked} browse={browse} initial={folderStart}
+          cancel={close} choose={cwd => chooseProject({ cwd })} />
+      )}
+      {remote && picked && selection.manual && !canBrowse(picked) && (
         <Input
           className="ac-manual-path"
           aria-label="目标设备上的项目路径"

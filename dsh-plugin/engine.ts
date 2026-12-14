@@ -1,5 +1,7 @@
 import {
   aiTool,
+  cachedOptions,
+  deviceModels,
   clients,
   command,
   dshPending,
@@ -36,15 +38,18 @@ function features(key: string) {
   if (device.access !== 'ready' && !device.offlineCache) throw Error('该设备尚未配对');
   const entry = pool.get(key);
   const caps = entry?.capabilities;
+  const cached = cachedOptions(device.id);
+  const early = device.provider === 'kimi' ? (clients.kimi as KimiClient).cachedModels(device.remoteId) : undefined;
+  const models = caps?.models.length ? caps.models : early || cached?.models || [];
   return {
     provider: row.provider,
     online: device.status === 'online',
     readOnly: caps?.readOnly,
-    models: caps?.models || [],
+    models,
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
     files: !!caps?.files,
     images: !!caps?.images,
-    model: entry?.conversation.model || caps?.models.find((m) => m.isDefault)?.id,
+    model: entry?.conversation.model || cached?.defaults?.model || models.find((m) => m.isDefault)?.id,
     effort: entry?.conversation.effort,
     approvals: [
       ...(entry?.conversation.interactions || []),
@@ -131,9 +136,22 @@ async function studio(p: any): Promise<any> {
       await command('saveSettings', { relayEnabled: p.op === 'enable' });
     return result;
   }
+  if (action === 'projectFolders') {
+    const d = hub.device(p.deviceId);
+    if (d.access !== 'ready' || d.status !== 'online') throw Error('设备离线或未配对');
+    const client = clients[d.provider];
+    if (!['codex', 'kimi'].includes(d.provider) || d.remoteId === 'localhost' || !client.projectFolders)
+      throw Error('当前 Agent 不提供远程项目目录');
+    const listing = await client.projectFolders(d.remoteId, p.path);
+    const current = hub.device(d.id);
+    if (current.access !== 'ready' || current.status !== 'online' || current.remoteId !== d.remoteId)
+      throw Error('设备连接已变化，请重试');
+    return listing;
+  }
   if (action === 'options') {
     const d = hub.device(p.deviceId);
     if (d.status !== 'online' || d.access !== 'ready') throw Error('设备离线或未配对');
+    if (p.modelsOnly === true) return { models: await deviceModels(d.id) };
     const options = await command('deviceOptions', { id: d.id });
     return {
       ...options,
@@ -300,12 +318,7 @@ async function dispatch(method: string, params: any) {
     return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId);
   }
   if (method === 'dshDispatch') {
-    if (params.model)
-      validateModel(
-        (await command('deviceOptions', { id: params.deviceId })).models,
-        params.model,
-        params.effort,
-      );
+    // create_task validates against the selected device before creating anything.
     return aiTool(
       'create_task',
       params,
@@ -351,12 +364,11 @@ async function dispatch(method: string, params: any) {
       if (!skill) throw Error('所选技能不可用');
       params.options.skill = skill;
     }
-    if (method === 'send' && params.options?.model)
-      validateModel(
-        (await pool.ready(entry)).capabilities.models,
-        params.options.model,
-        params.options.effort,
-      );
+    if (method === 'send' && params.options?.model) {
+      const models = (await pool.ready(entry)).capabilities.models;
+      validateModel(models.length ? models : await deviceModels(hub.session(params.key).deviceId),
+        params.options.model, params.options.effort);
+    }
     if (method === 'answer') {
       const pending = features(params.key).approvals.find((a) => a?.id === params.interaction);
       if (!pending || approvalIdentity(pending.request) !== params.expected)
@@ -462,6 +474,10 @@ async function dispatch(method: string, params: any) {
       }
       if (!['正在连接', '已连接'].includes(status)) received = true;
       schedule();
+    }
+    if (['kimi', 'codex', 'codex-local'].includes(current.provider) && !features(key).models.length) {
+      // Publish the device catalog independently of history, skills and permissions.
+      void deviceModels(current.id).then(schedule, () => {});
     }
     stop = pool.observe(key, readPool);
     readPool();

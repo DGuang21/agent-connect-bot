@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants, accessSync, statSync, readdirSync } from 'node:fs';
 import { lstat, realpath, open, rename, mkdir, readdir, writeFile, rmdir } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
@@ -115,6 +115,29 @@ export class Local {
         ? [...c.protocolArgs, ...session]
         : [...c.protocolArgs, ...(c.fullAccess ? c.accessArgs : []), ...c.extraArgs, ...session];
     return { path: c.path, args, env };
+  }
+  async kimiModels() {
+    // ACP reports model choices only after opening a session. Read the
+    // configured aliases without borrowing an existing conversation.
+    const { path, env } = this.launch('kimi-local', []);
+    return new Promise(resolve => {
+      execFile(path, ['provider', 'list', '--json'], {
+        cwd: this.home, env, timeout: 5000, maxBuffer: 2 * 1024 * 1024,
+      }, (error, stdout) => {
+        // Provider config can include credentials. Never log, cache or forward
+        // the command output or the error object. Only return model labels.
+        if (error) return resolve([]);
+        try {
+          const models = JSON.parse(stdout)?.models;
+          if (!models || Array.isArray(models)) return resolve([]);
+          resolve(Object.entries(models).flatMap(([id, entry]) => {
+            if (!id || typeof entry?.provider !== 'string' || !entry.provider) return [];
+            const name = typeof entry.displayName === 'string' && entry.displayName ? entry.displayName : id;
+            return [{ id, name, group: entry.provider }];
+          }));
+        } catch { resolve([]); }
+      });
+    });
   }
   transport(id, cwd = this.home, session = []) {
     if (id === 'deepseek-remote') {

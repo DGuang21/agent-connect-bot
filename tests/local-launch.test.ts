@@ -136,3 +136,18 @@ test('each local agent defaults to full access independently without enabling a 
     }
   }
 });
+
+test('local Kimi can list grouped models before any ACP session without exposing provider config', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'ac-kimi-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'kimi');
+  await writeFile(path, `#!/bin/sh
+[ "$*" = "provider list --json" ] || exit 1
+echo '{"providers":{"demo":{"key":"private"}},"models":{"demo/one":{"provider":"group-x","other":"internal"}}}'
+`, { mode: 0o700 });
+  const prefs = { localAgents: { 'kimi-local': { enabled: true, path } } };
+  const local = new Local(dir, { prefs });
+  assert.deepEqual(await local.kimiModels(), [{ id: 'demo/one', name: 'demo/one', group: 'group-x' }]);
+  prefs.localAgents['kimi-local'].enabled = false;
+  await assert.rejects(local.kimiModels(), /未启用/);
+});
