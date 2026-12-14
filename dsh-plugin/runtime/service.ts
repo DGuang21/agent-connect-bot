@@ -63,8 +63,10 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
-  'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid),
-  opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid),
+  'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid,
+    () => preferences.localAgents?.['kimi-local']?.fullAccess ?? true),
+  opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid,
+    () => preferences.localAgents?.opencode?.fullAccess ?? true),
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => platformCall('claudeSessions'), history: id => platformCall('claudeHistory', { session: id }), manage: (session, action) => platformCall('claudeManage', { session, action }), uuid: base.uuid }),
   // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
   qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => platformCall('qoderSessions'), history: id => platformCall('qoderHistory', { session: id }), manage: (session, action) => platformCall('qoderManage', { session, action }), uuid: base.uuid }),
@@ -232,13 +234,30 @@ async function settings() { relayWorkspace.broadcast('workspace', mobileWorkspac
 async function saveSettings(p: any) {
   const restart = p.localAgent?.id as ProviderID | undefined;
   if (restart && !localAgentIDs.includes(restart as LocalAgentID)) throw new Error('未知本机 Agent');
-  if (restart) { preferences.localAgents = { ...preferences.localAgents, [restart]: localAgentSettings(restart as LocalAgentID, p.localAgent, preferences.localAgents?.[restart]) }; }
+  if (restart) {
+    const client = clients[restart];
+    const active = hub.snapshot().sessions.some(row => row.provider === restart &&
+      (row.isRunning || row.needsAttention || (client instanceof ACPClient && client.busy(row.remoteId)) ||
+       pool.get(row.id)?.conversation.turns.at(-1)?.status === 'running'));
+    if (active) throw Error('这个本机 Agent 还有任务在执行或等待确认，请在结束后再修改设置');
+    const next = localAgentSettings(restart as LocalAgentID, p.localAgent, preferences.localAgents?.[restart]);
+    const localAgents = { ...preferences.localAgents, [restart]: next };
+    await platformCall('preferencesSave', { ...preferences, localAgents });
+    preferences.localAgents = localAgents;
+    // Configuring a disabled agent must not start it or disturb other providers.
+    if (next.enabled || p.localAgent.enabled === false) {
+      hub.forget(restart);
+      client.suspend?.();
+      await hub.restore([restart]);
+      void hub.refresh(true);
+    }
+    return settings();
+  }
   if (p.deviceId) { hub.device(p.deviceId); preferences.descriptions = { ...preferences.descriptions, [p.deviceId]: String(p.description || '').slice(0, 500) }; }
   if (p.aiAccess) preferences.aiAccess = { enabled: !!p.aiAccess.enabled, allowTasks: !!p.aiAccess.allowTasks };
   if (typeof p.relayEnabled === 'boolean') preferences.relayEnabled = p.relayEnabled;
   if (typeof p.textDispatch === 'boolean') preferences.textDispatch = p.textDispatch;
   await platformCall('preferencesSave', preferences);
-  if (restart) { hub.forget(restart); clients[restart].suspend?.(); await hub.restore([restart]); void hub.refresh(true); }
   await settings();
 }
 // User actions re-arm parked connections and auth-blocked discovery.

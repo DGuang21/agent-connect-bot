@@ -85,9 +85,11 @@ export class Local {
       return {
         id,
         path,
+        configuredPath: s.path || '',
         installed: !!path,
         enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode'].includes(id),
-        fullAccess: accessArgs[id].length > 0 && (s.fullAccess ?? true),
+        // ACP clients handle permissions on request, without CLI flags.
+        fullAccess: s.fullAccess ?? true,
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
         protocolArgs: protocols[id],

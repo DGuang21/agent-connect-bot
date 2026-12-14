@@ -382,6 +382,7 @@ export class SessionSource {
         if (kind === 'agentSettings') {
           this.localAgents = data.localAgents;
           this.installed = data.installed;
+          this.fullAccess = data.fullAccess;
         }
         if (kind === 'login') this.login = data;
         if (kind === 'snapshot' && !this.recovering) this.updateIndex(data);

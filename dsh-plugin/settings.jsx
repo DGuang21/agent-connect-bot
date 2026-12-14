@@ -199,6 +199,97 @@ const connectionTabs = [
   { value: 'phone', label: '手机 App' },
   { value: 'access', label: '权限' },
 ];
+function LaunchSettings({ id, enabled, close, refresh }) {
+  const q = useRequest('tools', { action: 'localGet', id });
+  const [full, setFull] = useState();
+  const [replace, setReplace] = useState(false);
+  const data = q.data;
+  if (!data) return <Status {...q} />;
+  const fullAccess = full ?? data.fullAccess;
+  async function save(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const saved = await q.load({
+      action: 'localSave', fullAccess, path: fields.get('path'), args: fields.get('args'),
+      ...(replace && { env: fields.get('env') }),
+    });
+    if (saved) {
+      close();
+      await refresh();
+    }
+  }
+  // parseLaunchArgs uses shell quoting, without running a shell.
+  const args = data.args.map(v => /^[\w./:=+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'").join(' ');
+  return (
+    <form className="ac-launch" aria-label={names[id] + ' 启动设置'} onSubmit={save}>
+      <Line title="完全访问" detail={fullAccess
+        ? '允许读写文件、执行命令和访问网络，自动批准工具请求。'
+        : '遵循本机命令行工具的权限设置，需要批准时询问。'}>
+        <Switch label={names[id] + ' 完全访问'} checked={fullAccess} disabled={q.busy} onChange={() => setFull(!fullAccess)} />
+      </Line>
+      <label>
+        可执行文件
+        <Input name="path" defaultValue={data.path} placeholder={data.detectedPath || '自动查找，或填写绝对路径'}
+          autoComplete="off" spellCheck={false} disabled={q.busy} />
+      </label>
+      <label>
+        附加启动参数
+        <Input name="args" defaultValue={args} autoComplete="off" spellCheck={false}
+          placeholder="留空使用默认参数" disabled={q.busy} />
+      </label>
+      <div className="ac-controls">
+        <span>环境变量 <span className="ac-muted">{data.envNames.join('、') || '未设置'}</span></span>
+        <Button type="button" size="sm" variant="ghost" disabled={q.busy} onClick={() => setReplace(!replace)}>
+          {replace ? '保留原值' : '编辑'}
+        </Button>
+      </div>
+      {replace && (
+        <label>
+          {data.envNames.length > 0 && <span className="ac-muted">保存后替换全部环境变量，留空将清除原值。</span>}
+          <textarea name="env" aria-label="环境变量" placeholder="每行 KEY=VALUE" disabled={q.busy}
+            autoComplete="off" spellCheck={false} rows={3} />
+        </label>
+      )}
+      <Status {...q} />
+      <div className="ac-actions">
+        <Button type="button" size="sm" variant="ghost" disabled={q.busy} onClick={close}>取消</Button>
+        <Button type="submit" size="sm" variant="primary" disabled={q.busy}>
+          {q.busy ? '保存中…' : enabled ? '保存并重载' : '保存'}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function LocalAgents({ connections: c }) {
+  const [expanded, setExpanded] = useState('');
+  const { local, installed, fullAccess } = c.data;
+  return (
+    <div className="ac-card ac-list ac-local-list" role="group" aria-label="本机 Agent">
+      {Object.entries(local).map(([id, enabled]) => {
+        const open = expanded === id;
+        const detail = installed?.[id] === false ? '未找到命令行工具'
+          : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型' : '已检测到本机命令行工具';
+        return (
+          <section key={id}>
+            <Line image={brandIcon(id)} title={names[id]}
+              detail={detail + ' · ' + (fullAccess?.[id] === false ? '遵循本机权限' : '完全访问')}>
+              <Button variant="ghost" size="sm" aria-expanded={open} disabled={c.busy}
+                onClick={() => setExpanded(open ? '' : id)}>
+                启动设置
+              </Button>
+              <Switch label={names[id]} checked={enabled} disabled={c.busy || open}
+                onChange={() => c.load({ action: 'local', provider: id, enabled: !enabled })} />
+            </Line>
+            {open && <LaunchSettings id={id} enabled={enabled} close={() => setExpanded('')} refresh={c.load} />}
+          </section>
+        );
+      })}
+      {!Object.keys(local).length && <p className="ac-empty">本机尚未发现可用的 Agent。</p>}
+    </div>
+  );
+}
+
 function Connections() {
   const [tab, setTab] = useState('devices'),
     [adding, setAdding] = useState(false),
@@ -446,23 +537,7 @@ function Connections() {
           </Group>
         </>
       )}
-      {data && tab === 'local' && (
-        <div className="ac-card ac-list" role="group" aria-label="本机 Agent">
-          {Object.entries(data.local).map(([id, enabled]) => (
-            <Line key={id} image={brandIcon(id)} title={names[id] || id}
-              detail={data.installed?.[id] === false ? '未找到命令行工具'
-                : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型配置' : '已检测到本机命令行工具'}>
-              <Switch
-                checked={enabled}
-                label={names[id] || id}
-                disabled={c.busy}
-                onChange={() => c.load({ action: 'local', provider: id, enabled: !enabled })}
-              />
-            </Line>
-          ))}
-          {!Object.keys(data.local).length && <p className="ac-empty">本机尚未发现可用的 Agent。</p>}
-        </div>
-      )}
+      {data && tab === 'local' && <LocalAgents connections={c} />}
     </section>
   );
 }

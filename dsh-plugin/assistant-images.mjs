@@ -165,7 +165,7 @@ export class AssistantImages {
           ...images, ...extra,
         ] : [textBlock(path), ...extra];
         output[index] = { ...record, event: { ...event, data: {
-          ...data, meta: { path }, message: { ...message, content: result },
+          ...data, meta: { path, ...(images.length && { agentConnectImages: true }) }, message: { ...message, content: result },
         } } };
       });
     }

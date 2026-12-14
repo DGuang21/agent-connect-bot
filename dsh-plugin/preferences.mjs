@@ -76,6 +76,7 @@ export function registerPreferences(ctx, source) {
                   })),
                   login: source.login,
                   installed: source.installed,
+                  fullAccess: source.fullAccess,
                   local: Object.fromEntries(
                     Object.entries(source.localAgents || {}).filter(([id]) => !LOCAL_ONLY.has(id)),
                   ),

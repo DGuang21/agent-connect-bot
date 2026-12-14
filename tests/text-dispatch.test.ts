@@ -111,6 +111,7 @@ test('environment lines are validated and PATH stays with the app', () => {
   assert.deepEqual(parseEnvironment('# c\nA=1\n\nB_2 = x=y'), { A: '1', B_2: ' x=y' });
   assert.throws(() => parseEnvironment('PATH=/tmp'), /PATH/);
   assert.throws(() => parseEnvironment('1A=x'), /KEY=VALUE/);
+  assert.throws(() => parseEnvironment("private-token"), (e: Error) => !e.message.includes("private-token"));
 });
 
 test('local agent settings default to full access and keep previous values', () => {

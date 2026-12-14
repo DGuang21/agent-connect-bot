@@ -98,6 +98,26 @@ async function studio(p: any): Promise<any> {
       aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
     });
   if (action === 'mcpCopy') return command('copyAIConfig', {});
+  if (action === 'localGet' || action === 'localSave') {
+    if (!localAgentIDs.includes(p.id) || p.id === 'qoder') throw Error('未知本机 Agent');
+    if (action === 'localSave') {
+      if (typeof p.fullAccess !== 'boolean' || typeof p.path !== 'string' || typeof p.args !== 'string' ||
+          (p.env !== undefined && typeof p.env !== 'string')) throw Error('本机启动设置无效');
+      const path = p.path.trim();
+      if (path && !path.startsWith('/')) throw Error('请填写可执行文件绝对路径，或留空自动查找');
+      if (path.length > 4096 || p.args.length > 8192 || (p.env?.length ?? 0) > 32768 ||
+          [path, p.args, p.env].some(value => value?.includes('\0'))) throw Error('启动设置过长或包含无效字符');
+      await command('saveSettings', {
+        localAgent: { id: p.id, path, fullAccess: p.fullAccess, extraArgs: p.args, environment: p.env },
+      });
+    }
+    const agent = (await platformCall<any[]>('localCatalog')).find(a => a.id === p.id);
+    if (!agent) throw Error('找不到本机 Agent');
+    return {
+      path: agent.configuredPath, detectedPath: agent.path, fullAccess: agent.fullAccess,
+      args: agent.extraArgs, envNames: Object.keys(agent.environment),
+    };
+  }
   if (action === 'phone') {
     const methods: Record<string, string> = {
       enable: 'relayAutoConnect',

@@ -1,3 +1,4 @@
+import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
 import { watchCatalog } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
@@ -146,7 +147,32 @@ function ApprovalDetails({ matched: p }) {
     </div>
   );
 }
+// Use DSH's authorized loader, drag actions and lightbox. Give each image
+// its own natural aspect ratio rather than a cropped attachment tile.
+function ViewedImages({ node, loadImage, renderFactorySlot }) {
+  return node.data.images.map((image, i) => {
+    const { width, height, attachmentId } = image.attachment;
+    const size = width > 0 && height > 0 ? {
+      width: 'min(100%, ' + width + 'px, ' + (78 * width / height) + 'vh)',
+      aspectRatio: width + ' / ' + height,
+    } : undefined;
+    return (
+      <div key={attachmentId + ':' + i} className="ac-viewed-image" style={size}>
+        {renderFactorySlot('conversation.images.content', { images: [image], loadImage, align: 'start' })}
+      </div>
+    );
+  });
+}
+function registerImageNode(ctx) {
+  ctx.inject(['uiConversation', 'slots'], (c) => {
+    if (!c.uiConversation.events?.register) return;
+    c.uiConversation.events.register(imageNode);
+    c.slots.inject('conversation.chat.node', () =>
+      c.slots.register({ name: 'conversation.chat.node', key: imageNode.kind }, ViewedImages));
+  });
+}
 export function apply(ctx) {
+  registerImageNode(ctx);
   ctx.effect(() => {
     const style = document.createElement('style');
     style.dataset.plugin = 'dsh-agent-connect';

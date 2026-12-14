@@ -54,7 +54,9 @@ test('only projected settings and QR images reach DSH, and shutdown invalidates 
     const state = await env.phoneInfo();
     assert.match(state.image ?? '', /^iVBOR/);
     assert.equal('qr' in state, false);
-    assert.deepEqual(out[0], ['agentSettings', { localAgents: { claude: false }, installed: { claude: false } }]);
+    assert.deepEqual(out[0], ['agentSettings', {
+      localAgents: { claude: false }, installed: { claude: false }, fullAccess: { claude: true },
+    }]);
     assert.equal(JSON.stringify(out).includes('secret'), false);
     env.emit('relay', { connected: false });
     assert.equal((await env.phoneInfo()).image, undefined);

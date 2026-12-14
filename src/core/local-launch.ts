@@ -44,7 +44,7 @@ export function parseEnvironment(text: string): Record<string, string> {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim(); if (!line || line.startsWith('#')) continue;
     const at = line.indexOf('='); const key = at > 0 ? line.slice(0, at).trim() : '';
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`环境变量格式应为 KEY=VALUE：${line.slice(0, 60)}`);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error('环境变量格式应为 KEY=VALUE，每行一项');
     if (key === 'PATH' || key === 'HOME') throw new Error(`${key} 由 App 管理，不能覆盖`);
     env[key] = line.slice(at + 1);
   }

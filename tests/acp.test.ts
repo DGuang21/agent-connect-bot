@@ -4,7 +4,7 @@ import { ACPClient } from '../src/core/acp';
 import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
 import { ConversationPool } from '../src/core/conversation-pool';
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, fullAccess?: () => boolean) {
   const calls: any[] = [];
   let transport: ProcessTransport, serial = 0;
   const update = (sessionId: string, update: object) =>
@@ -38,7 +38,7 @@ function fixture(t: TestContext) {
       },
     };
     return new StdioRPC(transport);
-  }, () => String(++serial));
+  }, () => String(++serial), fullAccess);
   const pool = new ConversationPool(() => {});
   t.after(() => { pool.closeAll(); client.suspend(); });
   const open = (id = 's') => pool.ready(pool.open(id, client, 'localhost', id, '/repo'), 1500);
@@ -86,6 +86,36 @@ test('ACP honours explicit per-session models, isolates streams and answers only
   assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'selected',optionId:'once'}});
   assert.equal(e.conversation.interactions.length,0);
   await assert.rejects(f.client.answer('localhost',row.id,key,{decision:'approved'}));
+});
+
+test('ACP full access authorizes only active single-use tools, never persistent grants or cancelled work', async t => {
+  let enabled = true;
+  const f = fixture(t, () => enabled);
+  await f.client.sessions('localhost');
+  const e = await f.open();
+  const ask = (id: number, once = true) => f.input({id,method:'session/request_permission',params:{
+    sessionId:'s',toolCall:{title:'write'},options:[
+      {kind:'allow_always',optionId:'permanent'}, {kind:'reject_once',optionId:'no'},
+      ...(once ? [{kind:'allow_once',optionId:'single'}] : []),
+    ],
+  }});
+  ask(70);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'cancelled'}});
+  await f.client.send('localhost','s','hello','m');
+  ask(71);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'selected',optionId:'single'}});
+  assert.equal(e.conversation.interactions.length,0);
+  ask(72,false);
+  assert.equal(e.conversation.interactions.length,1);
+  await f.client.answer('localhost','s',e.conversation.interactions[0].interaction_id,{decision:'denied'});
+  enabled = false;
+  ask(73);
+  assert.equal(e.conversation.interactions.length,1);
+  await f.client.answer('localhost','s',e.conversation.interactions[0].interaction_id,{decision:'denied'});
+  enabled = true;
+  await f.client.abort('localhost','s');
+  ask(74);
+  assert.deepEqual(f.calls.at(-1).result, {outcome:{outcome:'cancelled'}});
 });
 
 test('ACP restores a cached view across a CLI disconnect without replaying the prompt', async t => {

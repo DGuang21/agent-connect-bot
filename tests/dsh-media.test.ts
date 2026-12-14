@@ -1,4 +1,5 @@
 import { AssistantImages, imageParts } from '../dsh-plugin/assistant-images.mjs';
+import { imageNode } from '../dsh-plugin/image-node.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
@@ -305,6 +306,7 @@ test('Codex imageView projects a native read_image card for live results, histor
   const records = imageEvents(row,[codexItem({type:'imageView', id:'i1', path:'图 片.png'})]);
   const call = records.find(({event}:any)=>event.type==='tool/call')!.event.data;
   const result = records.find(({event}:any)=>event.type==='tool/result');
+  assert.ok(result);
   assert.equal(call.name,'read_image');
   assert.deepEqual(JSON.parse(call.arguments),{file_path:'图 片.png'});
   const reads: any[] = [];
@@ -321,6 +323,17 @@ test('Codex imageView projects a native read_image card for live results, histor
   assert.equal(ref.type,'image');
   assert.deepEqual(saved.get(ref.attachment.attachmentId),bytes);
   assert.equal(ref.attachment.mediaType,'image/png');
+  const match = imageNode.match['tool/result'];
+  assert.deepEqual(match(live.event),{id:call.callId,role:'start'});
+  assert.equal(match(result.event),null);
+  assert.equal(match({...live.event,surfaceOp:'replace'}),null);
+  assert.equal(match({...live.event,data:{...live.event.data,meta:{}}}),null);
+  const start = {event:{...live.event,seq:9},location:{kind:'step'}};
+  const node = imageNode.buildViewNode({start, state:imageNode.start({}, start),key:'k',id:call.callId});
+  assert.ok(node);
+  assert.equal(node.groupTree,'turn');
+  assert.equal(node.anchorSeq,9);
+  assert.deepEqual(node.data.images,[{attachment:ref.attachment}]);
   assert.deepEqual(replay.records.find(({event}:any)=>event.type==='tool/result'),live);
   const shown = new Map();
   const offline = new AssistantImages({...source,media:new MediaHistory(ctx,shown),call:()=>{throw Error('offline')}});
@@ -346,6 +359,8 @@ test('embedded tool results never fetch local paths, external URLs or trust prov
   assert.equal(reads,0);
   const results = view.records.filter(({event}:any)=>event.type==='tool/result').map(({event}:any)=>event.data.message);
   assert.deepEqual(results.map((m:any)=>m.content.some((c:any)=>c.type==='image')), [true,true,false,false,false,false]);
+  const previews = view.records.filter(({event}:any) => event.type==='tool/result' && imageNode.match['tool/result'](event));
+  assert.equal(previews.length,2);
   assert.equal(saved.size,2);
   assert.ok(!JSON.stringify(view).includes(base64));
   assert.ok(!JSON.stringify(view).includes('foreign'));

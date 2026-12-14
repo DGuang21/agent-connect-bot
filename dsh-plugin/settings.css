@@ -663,3 +663,45 @@
 }
 .ac-member, .ac-task-progress { display:grid; grid-template-columns:minmax(0,1fr); gap:6px }
 .ac-member + .ac-member { padding-top:10px; border-top:1px solid var(--dsw-alias-settings-card-stroke) }
+
+.ac-local-list > section + section {
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.ac-launch {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  font-size: 13px;
+  padding: 0 0 14px 34px;
+  overflow-wrap: anywhere;
+}
+.ac-launch > label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.ac-launch textarea {
+  border: 1px solid var(--dsw-alias-settings-card-stroke);
+  background: var(--dsw-alias-settings-card-fill);
+  font: inherit;
+  color: inherit;
+  padding: 8px 10px;
+  border-radius: 8px;
+  resize: vertical;
+  min-width: 0;
+}
+.ac-launch .ac-actions { justify-content: flex-end }
+
+/* Only the separate read-image row gets the full chat column. The native
+   gallery sets a 240px inline width/height, even for large screenshots. */
+.ac-viewed-image {
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: 6px;
+}
+.ac-viewed-image [data-align="start"] { height: 100% }
+.ac-viewed-image button[data-variant="single"] {
+  width: 100% !important;
+  height: 100% !important;
+}
+.ac-viewed-image button[data-variant="single"] img { object-fit: contain }

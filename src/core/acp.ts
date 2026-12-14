@@ -11,7 +11,7 @@ type Approval = { id: number | string; allow?: string; deny?: string };
 type State = {
   row: Session; turns: Turn[]; listeners: Set<Watch>; requests: Map<string, Approval>;
   config: Config[]; ready: boolean; reconnect?: boolean; loading?: Promise<void>; busy: boolean; active?: Turn;
-  initialModel?: string; capabilities: AgentCapabilities; closing?: ReturnType<typeof setTimeout>;
+  cancelling?: boolean; initialModel?: string; capabilities: AgentCapabilities; closing?: ReturnType<typeof setTimeout>;
 };
 const now = () => new Date().toISOString();
 const selected = (config: Config[], name: string) => config.find(c => c.id === name || c.category === name);
@@ -43,7 +43,8 @@ export class ACPClient implements ChatAgent, HubAdapter {
   private servers = new Map<string, MCPServer[]>();
   private models: ModelOption[] = [];
   constructor(private name: string, private available: () => Promise<boolean>,
-    private spawn: () => Promise<StdioRPC>, private uuid: () => string) {}
+    private spawn: () => Promise<StdioRPC>, private uuid: () => string,
+    private fullAccess: () => boolean = () => false) {}
 
   async restore() { return this.available(); }
   busy(id: string) { return !!this.states.get(id)?.busy; }
@@ -208,7 +209,12 @@ export class ACPClient implements ChatAgent, HubAdapter {
       const options = Array.isArray(params?.options) ? params.options : [];
       const allow = options.find((o: any) => o.kind === 'allow_once')?.optionId;
       const deny = options.find((o: any) => o.kind === 'reject_once')?.optionId;
-      if (!s?.active || !s.listeners.size) return rpc.respond(message.id, { outcome: { outcome: 'cancelled' } });
+      if (!s?.active || s.cancelling || !s.listeners.size)
+        return rpc.respond(message.id, { outcome: { outcome: 'cancelled' } });
+      // Grant only this tool use. Never persist an allow_always rule in the
+      // user's CLI, or confirm an interaction that isn't a permission request.
+      if (typeof allow === 'string' && allow && this.fullAccess())
+        return rpc.respond(message.id, { outcome: { outcome: 'selected', optionId: allow } });
       const key = this.uuid(), tool = params.toolCall;
       s.requests.set(key, { id: message.id, allow, deny });
       this.emit(s, { type: 'interaction', status: 'pending', kind: 'approval', interaction_id: key, request: {
@@ -271,6 +277,7 @@ export class ACPClient implements ChatAgent, HubAdapter {
     const turn = s.active;
     if (!turn) return;
     s.active = undefined;
+    s.cancelling = false;
     s.busy = false;
     if (message) turn.items.push({ type: 'assistant_message', text: message, item_id: turn.turn_id + ':error' });
     turn.items = turn.items.map(i => ({ ...i, status: 'ended' }));
@@ -325,7 +332,9 @@ export class ACPClient implements ChatAgent, HubAdapter {
     this.emit(s, { type: 'interaction', status: 'resolved', interaction_id: key });
   }
   async abort(_device: string, sessionId: string) {
-    if (!this.states.get(sessionId)?.active || !this.rpc) throw Error('当前没有正在运行的任务');
+    const s = this.states.get(sessionId);
+    if (!s?.active || !this.rpc) throw Error('当前没有正在运行的任务');
+    s.cancelling = true;
     this.rpc.notify('session/cancel', { sessionId });
   }
   suspend() {
