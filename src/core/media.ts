@@ -134,9 +134,9 @@ export function embeddedImages(item: any): { name: string; mime: string; data: s
   for (const p of [item.images, item.content, item.attachments].filter(Array.isArray).flat()) {
     if (images.length === 8) break;
     const v = p?.source || p;
-    const url = typeof v === 'string' ? v : v?.url;
+    const url = typeof v === 'string' ? v : v?.url ?? v?.imageUrl ?? v?.image_url?.url ?? v?.image_url;
     const m = typeof url === 'string' && /^data:(image\/(?:png|jpeg|webp|gif));base64,/i.exec(url);
-    const mime = m ? m[1].toLowerCase() : v?.media_type || v?.mime || v?.mediaType;
+    const mime = m ? m[1].toLowerCase() : v?.media_type || v?.mime || v?.mediaType || v?.mimeType;
     const data = m ? url.slice(m[0].length) : v?.data;
     if (
       typeof data !== 'string' ||
@@ -144,7 +144,29 @@ export function embeddedImages(item: any): { name: string; mime: string; data: s
       data.length > Math.ceil(maxFileSize / 3) * 4
     )
       continue;
-    images.push({ name: p.name || 'image.' + mime.slice(6), mime, data });
+    const name = typeof p?.name === 'string' && p.name.length <= 240 && !/[\x00-\x1f]/.test(p.name) ? p.name : '';
+    if (data) images.push({ name: name || 'image.' + mime.slice(6), mime, data });
   }
   return images;
+}
+
+// Only recognized image reads may resolve a path. Free-form tool output (e.g.
+// a terminal printing an arbitrary filename) is never a file request.
+export function viewedImage(item: any) {
+  if (item?.type !== 'tool_call' || item.error || ['failed', 'error'].includes(item.status) || item.outcome === 'failed') return;
+  const images = embeddedImages({ images: item.images, content: Array.isArray(item.output) ? item.output : undefined });
+  const name = String(item.name || '').split(' · ').at(-1)!;
+  let path = item.read_path;
+  if (!path && /^(?:查看图片|view_image|imageView|read_image|ReadMediaFile|read_file|Read|read)$/i.test(name)) {
+    let args = item.input ?? item.input_text;
+    if (typeof args === 'string' && args.trimStart().startsWith('{')) {
+      try { args = JSON.parse(args); } catch { args = null; }
+    }
+    path = typeof args === 'string' ? args : args?.file_path ?? args?.path ?? args?.filePath;
+  }
+  if (name === '生成图片') path = item.output;
+  if (typeof path !== 'string' || path.length > 4096 || /[\x00-\x1f]/.test(path) ||
+      !/\.(png|jpe?g|gif|webp)$/i.test(path)) path = undefined;
+  if (!path && !images.length) return;
+  return { path: path || images[0].name, images };
 }

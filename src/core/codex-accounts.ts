@@ -209,6 +209,7 @@ export class CodexAccounts {
   steer = this.route(c => c.steer);
   abort = this.route(c => c.abort);
   answer = this.route(c => c.answer);
+  readSessionImage = this.route(c => c.readSessionImage);
   readFile = this.route(c => c.readFile);
   directory = this.route(c => c.directory);
   workspaceDiff = this.route(c => c.workspaceDiff);

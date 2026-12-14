@@ -234,7 +234,17 @@ async function studio(p: any): Promise<any> {
   }
   if (action === 'handoffPreview' || action === 'mcpStatus') return command(action, { key });
   if (action === 'handoff') return command(action, { key, deviceId: p.deviceId, mode: p.mode, text: p.text });
-  if (action === 'artifact') return command(action, { key, path: p.path });
+  if (action === 'artifact') {
+    if (p.sessionImage === true) {
+      const row = hub.session(key), device = hub.device(row.deviceId);
+      const client = clients[row.provider];
+      if (device.access !== 'ready' || device.status !== 'online' || !('readSessionImage' in client) ||
+          typeof client.readSessionImage !== 'function') throw Error('无法访问会话图片');
+      const value = await client.readSessionImage(device.remoteId, row.remoteId, p.path);
+      return { ...value, path: p.path };
+    }
+    return command(action, { key, path: p.path });
+  }
   if (action === 'review') return command(action, { key, target: p.target });
   if (action === 'compact') return command(action, { key, instruction: p.text });
   if (action === 'rollback' && Number.isSafeInteger(p.turns) && p.turns > 0 && p.turns <= 100)

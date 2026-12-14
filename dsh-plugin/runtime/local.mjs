@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
-import { constants, accessSync } from 'node:fs';
+import { constants, accessSync, statSync, readdirSync } from 'node:fs';
 import { lstat, realpath, open, rename, mkdir, readdir, writeFile, rmdir } from 'node:fs/promises';
 import { join, basename, extname, isAbsolute } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -43,7 +43,7 @@ const programs = { 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'c
 const executable = (path) => {
   try {
     accessSync(path, constants.X_OK);
-    return isAbsolute(path);
+    return isAbsolute(path) && statSync(path).isFile();
   } catch {
     return false;
   }
@@ -54,9 +54,19 @@ export class Local {
     this.home = home;
     this.store = store;
     this.active = new Set();
-    this.paths = ['.local/devtools/node/current/bin', '.local/bin', '.kimi-code/bin', '.opencode/bin', '.bun/bin', 'Library/pnpm/bin']
-      .map((n) => join(home, n))
-      .concat(['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']);
+    // Finder-launched DSH often has a minimal PATH. Do not run a login
+    // shell or source startup files just to locate the installed CLIs.
+    const paths = ['.local/devtools/node/current/bin', '.local/bin', '.kimi-code/bin', '.opencode/bin',
+      '.bun/bin', 'Library/pnpm/bin', 'Library/pnpm', '.volta/bin', '.npm-global/bin', '.local/share/pnpm']
+      .map(n => join(home, n));
+    const nvm = join(home, '.nvm/versions/node');
+    try {
+      const versions = readdirSync(nvm).filter(v => /^v[0-9.]+$/.test(v));
+      for (const v of versions.sort((a, b) => b.localeCompare(a, 'en', { numeric: true })))
+        paths.push(join(nvm, v, 'bin'));
+    } catch { /* nvm is optional */ }
+    this.paths = [...new Set([...paths, ...(process.env.PATH || '').split(':').filter(isAbsolute),
+      '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'])];
   }
   catalog() {
     return Object.keys(programs).map((id) => {
@@ -64,7 +74,14 @@ export class Local {
       const candidates = this.paths.map((path) => join(path, programs[id]));
       if (id === 'codex-local')
         candidates.unshift('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
-      const path = (s.path ? [s.path] : candidates).find(executable) || '';
+      // Repair a stale auto-discovered path, but never silently substitute
+      // another program for an explicit wrapper or pass it custom secrets.
+      if (s.path) {
+        const pinned = basename(s.path) !== programs[id] || s.extraArgs?.length || Object.keys(s.environment || {}).length;
+        if (pinned) candidates.length = 0;
+        candidates.unshift(s.path);
+      }
+      const path = candidates.find(executable) || '';
       return {
         id,
         path,
@@ -84,7 +101,7 @@ export class Local {
     if (reservedLaunchArg(id, c.extraArgs)) throw Error('自定义参数与通信协议冲突');
     const env = {
       ...process.env,
-      PATH: [...this.paths, process.env.PATH].join(':'),
+      PATH: this.paths.join(':'),
       NO_COLOR: '1',
       TERM: 'dumb',
     };

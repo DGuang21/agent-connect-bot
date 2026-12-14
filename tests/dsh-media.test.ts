@@ -291,3 +291,62 @@ test('image resolution accepts DSH and provider paths, ignores code and never op
   const result = await images.project('s', { event });
   assert.deepEqual(result.event.data.message.content.map((b: any) => b.text), ['[missing](a.png)', ' ', 'outside']);
 });
+
+function imageEvents(row: any, items: any[]) {
+  const history = new History(row);
+  history.update({ received: true, patch: { reset: { turns: [{ turn_id: 'turn', ordinal: 0, status: 'ended', items }], interactions: [] } } });
+  return history.records.map((event: any) => ({type:'event', event}));
+}
+
+test('Codex imageView projects a native read_image card for live results, history and offline reopens', async () => {
+  const {ctx,saved} = fixture();
+  const row = {provider:'codex', id:'key', deviceId:'remote', remoteId:'s', cwd:'/repo'};
+  const rows = new Map([['sid',{row}]]);
+  const records = imageEvents(row,[codexItem({type:'imageView', id:'i1', path:'图 片.png'})]);
+  const call = records.find(({event}:any)=>event.type==='tool/call')!.event.data;
+  const result = records.find(({event}:any)=>event.type==='tool/result');
+  assert.equal(call.name,'read_image');
+  assert.deepEqual(JSON.parse(call.arguments),{file_path:'图 片.png'});
+  const reads: any[] = [];
+  const source = {rows,ctx,media:new MediaHistory(ctx,new Map()),call:async (method:string,p:any)=>{
+    reads.push([method,p]); return {path:p.path,dataBase64:bytes.toString('base64')};
+  }};
+  const images = new AssistantImages(source);
+  const [live, replay] = await Promise.all([images.project('sid',result), images.project('sid',{records})]);
+  assert.deepEqual(reads,[['studio',{action:'artifact',key:'key',path:'/repo/图 片.png'}]]);
+  assert.equal(live.event.data.meta.path,'图 片.png');
+  assert.equal(live.event.data.message.source.callId,call.callId);
+  const [envelope,ref] = live.event.data.message.content;
+  assert.match(envelope.text,/^<path>图 片.png<\/path>\n<type>image<\/type>\n<content>\n.+\n<\/content>$/);
+  assert.equal(ref.type,'image');
+  assert.deepEqual(saved.get(ref.attachment.attachmentId),bytes);
+  assert.equal(ref.attachment.mediaType,'image/png');
+  assert.deepEqual(replay.records.find(({event}:any)=>event.type==='tool/result'),live);
+  const shown = new Map();
+  const offline = new AssistantImages({...source,media:new MediaHistory(ctx,shown),call:()=>{throw Error('offline')}});
+  assert.deepEqual(await offline.project('sid',result),live);
+  assert.equal(shown.get('sid').size,1);
+});
+
+test('embedded tool results never fetch local paths, external URLs or trust provider attachment IDs', async () => {
+  const {ctx,saved} = fixture();
+  const row = {provider:'codex-local', id:'key', deviceId:'device', remoteId:'s', cwd:'/repo'};
+  const base64 = bytes.toString('base64');
+  const records = imageEvents(row,[
+    codexItem({id:'i1',type:'functionCallOutput',name:'view_image',output:[{type:'input_image',image_url:'data:image/png;base64,'+base64}]}),
+    codexItem({id:'i2',type:'mcpToolCall',tool:'screenshot',result:{content:[{type:'image',data:base64,mimeType:'image/png'}]}}),
+    codexItem({id:'i3',type:'imageView',path:'../../other.png'}),
+    codexItem({id:'i4',type:'imageView',path:'https://external.invalid/a.png'}),
+    codexItem({id:'i5',type:'imageView',path:'/repo/failed.png',status:'failed'}),
+    {type:'tool_call',name:'shell',input_text:'/repo/b.png',item_id:'i6',mediaBlocks:[{type:'image',attachment:{attachmentId:'foreign'}}]},
+  ]);
+  let reads = 0;
+  const images = new AssistantImages({ctx,rows:new Map([['sid',{row}]]),media:new MediaHistory(ctx,new Map()),call:()=>{reads++;throw Error('unexpected read')}});
+  const view = await images.project('sid',{records});
+  assert.equal(reads,0);
+  const results = view.records.filter(({event}:any)=>event.type==='tool/result').map(({event}:any)=>event.data.message);
+  assert.deepEqual(results.map((m:any)=>m.content.some((c:any)=>c.type==='image')), [true,true,false,false,false,false]);
+  assert.equal(saved.size,2);
+  assert.ok(!JSON.stringify(view).includes(base64));
+  assert.ok(!JSON.stringify(view).includes('foreign'));
+});

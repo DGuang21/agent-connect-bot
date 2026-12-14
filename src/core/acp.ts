@@ -1,5 +1,6 @@
 import { noCapabilities, textAttachments, type AgentCapabilities, type ChatAgent, type CreateOptions,
   type DeviceOptions, type MCPServer, type ModelOption, type SendOptions } from './agent';
+import { embeddedImages } from './media';
 import type { HubAdapter } from './hub';
 import type { Frame, Item, Session, Turn } from './kimi';
 import type { StdioRPC } from './stdio';
@@ -251,8 +252,12 @@ export class ACPClient implements ChatAgent, HubAdapter {
       this.put(s, turn, { type, text, item_id: turn.turn_id + ':' + turn.items.length, status: s.active ? 'running' : 'ended' });
     } else {
       const id = 'tool:' + u.toolCallId, prev = turn.items.find(i => i.item_id === id);
-      const output = u.content?.map((c: any) => contentText(c.content) || c.newText || '').join('\n');
-      this.put(s, turn, { type: 'tool_call', item_id: id, name: u.title || prev?.name || u.kind || '工具',
+      const content = Array.isArray(u.content) ? u.content : [];
+      const output = content.map((c: any) => contentText(c.content) || c.newText || '').join('\n');
+      const images = embeddedImages({ content: content.map((c: any) => c.content) });
+      this.put(s, turn, { type: 'tool_call', item_id: id,
+        images: images.length ? images : prev?.images, read_path: (u.kind === 'read' ? u.locations?.[0]?.path : undefined) || prev?.read_path,
+        name: u.title || prev?.name || u.kind || '工具',
         input_text: u.rawInput ? JSON.stringify(u.rawInput) : prev?.input_text,
         output: output || prev?.output, outcome: u.status, status: !s.active || ['completed', 'failed'].includes(u.status) ? 'ended' : 'running' });
     }

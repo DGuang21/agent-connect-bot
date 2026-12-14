@@ -3,6 +3,8 @@ import { embeddedImages, splitMedia, maxFileSize } from '../src/core/media.ts';
 
 // A provider message may contain arbitrary JSON. Only locally resolved blocks
 // can carry a capability to read bytes from DSH.
+// Host-only image source. Never accept provider-supplied attachment IDs.
+export const toolImage = Symbol('agent-connect-tool-image');
 export const mediaBlocks = Symbol('agent-connect-media');
 const owner = Symbol('agent-connect-turn');
 export function mediaItems(turns) {

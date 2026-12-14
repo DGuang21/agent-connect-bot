@@ -1,4 +1,5 @@
 import type { Frame, Session, Turn } from './kimi';
+import { embeddedImages } from './media';
 import { claudeContext } from './context';
 import { dispatchInstructions, noCapabilities, textAttachments, type AgentCapabilities, type SendOptions, type ChatAgent, type CreateOptions, type DeviceOptions, type MCPServer, type SessionAction } from './agent';
 import type { ProcessTransport } from './stdio';
@@ -79,7 +80,14 @@ export class ClaudeClient implements ChatAgent {
     const content = m?.message?.content; if (!content) return;
     const id = m.uuid || m.message?.id || this.io.uuid(); if (s.turns.some(t => t.turn_id === id)) return;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
-    const items = blocks.map((b: any, i: number) => ({ item_id: id + ':' + i, type: b.type === 'tool_use' ? 'tool_call' : b.type === 'tool_result' ? 'tool_call' : b.type === 'thinking' ? 'reasoning' : m.type === 'user' ? 'user_message' : 'assistant_message', text: b.text || b.thinking || (b.type === 'image' ? '[图片]' : ''), name: b.name || '工具结果', input_text: b.input ? JSON.stringify(b.input, null, 2) : '', output: b.type === 'tool_result' ? typeof b.content === 'string' ? b.content : JSON.stringify(b.content) : '', status: 'ended' }));
+    const items = blocks.map((b: any, i: number) => {
+      if (b.type === 'tool_result' && Array.isArray(b.content)) {
+        const images = embeddedImages(b);
+        if (images.length) return { item_id: id + ':' + i, type: 'tool_call', name: '工具结果', images,
+          output: b.content.map((part: any) => part.text).filter(Boolean).join('\n'), status: b.is_error ? 'failed' : 'ended' };
+      }
+      return { item_id: id + ':' + i, type: b.type === 'tool_use' ? 'tool_call' : b.type === 'tool_result' ? 'tool_call' : b.type === 'thinking' ? 'reasoning' : m.type === 'user' ? 'user_message' : 'assistant_message', text: b.text || b.thinking || (b.type === 'image' ? '[图片]' : ''), name: b.name || '工具结果', input_text: b.input ? JSON.stringify(b.input, null, 2) : '', output: b.type === 'tool_result' ? typeof b.content === 'string' ? b.content : JSON.stringify(b.content) : '', status: 'ended' };
+    });
     // Edit / MultiEdit / Write carry enough to show a per-file diff.
     blocks.forEach((b: any, i: number) => { if (b.type === 'tool_use') { const changes = claudeChanges(b.name, b.input); if (changes.length) Object.assign(items[i], { type: 'file_change', changes }); } });
     s.turns.push({ turn_id: id, ordinal: s.turns.length, status: 'ended', items });

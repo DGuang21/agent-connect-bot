@@ -373,3 +373,17 @@ test('Codex never replays a timeout, an expired question, a completed turn or a 
     assert.equal(n, reason === 'again' ? 2 : 1);
   }
 });
+
+test('Codex image reads outside the project are confined to the selected session on the origin device', async () => {
+  const f = local({
+    'fs/getMetadata': ({path}) => ({isDirectory: !path.endsWith('.png'),isFile:path.endsWith('.png'), isSymlink:path.endsWith('/link')}),
+    'fs/readFile': () => ({dataBase64:'QQ=='}),
+  });
+  const read = (path:string) => f.client.readSessionImage('localhost','thread',path);
+  assert.equal((await read('/private/tmp/agent-connect/thread/nonce/view.png')).dataBase64, 'QQ==');
+  for (const path of ['/private/tmp/agent-connect/another/nonce/view.png','/tmp/other.png',
+    '/tmp/agent-connect/thread/../other/file.png','/tmp/agent-connect/thread/link/file.png',
+    '/private/tmp/agent-connect/thread/nonce/secret.txt']) await assert.rejects(read(path));
+  assert.equal(f.calls.filter(c=>c.method==='fs/readFile').length,1);
+  assert.ok(f.calls.every(c=>c.method.startsWith('fs/')));
+});

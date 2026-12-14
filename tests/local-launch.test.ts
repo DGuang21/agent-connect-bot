@@ -89,3 +89,17 @@ test('local Kimi Code and OpenCode opt in and use the installed CLI with its exi
     assert.equal(env.KIMI_CODE_HOME, process.env.KIMI_CODE_HOME);
   }
 });
+
+test('macOS discovery repairs moved binaries, skips directories and keeps custom wrappers pinned', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'ac-path-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cli = join(home, 'Library/pnpm/opencode');
+  await mkdir(join(home,'.local/bin/opencode'),{recursive:true});
+  await mkdir(join(home,'Library/pnpm'),{recursive:true});
+  await writeFile(cli,'#!/bin/sh\nexit 1\n',{mode:0o700});
+  const prefs = {localAgents:{opencode:{enabled:true,path:join(home,'old/opencode')}}};
+  const local = new Local(home, {prefs});
+  assert.equal(local.launch('opencode',[]).path,cli);
+  prefs.localAgents.opencode.path = join(home,'my-wrapper');
+  assert.throws(()=>local.launch('opencode',[]),/未安装/);
+});

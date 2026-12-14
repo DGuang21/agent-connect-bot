@@ -1,5 +1,5 @@
-import { mediaBlocks } from './media-history.mjs';
-import { splitMedia } from '../src/core/media.ts';
+import { mediaBlocks, toolImage } from './media-history.mjs';
+import { splitMedia, viewedImage } from '../src/core/media.ts';
 import { answeredQuestions, visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
@@ -161,7 +161,11 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
     } else {
       const name = item.name || item.title || (item.type === 'system' ? '系统 · ' + item.kind : item.type);
       const input = item.input_text ?? item.input ?? item.text ?? item.body ?? item.instruction ?? '';
-      add('c:' + id, 'tool/call', { ...step, callId: id, name, arguments: text(input) }, itemTime(item));
+      const image = viewedImage(item);
+      const call = image
+        ? { name: 'read_image', arguments: JSON.stringify({ file_path: image.path }) }
+        : { name, arguments: text(input) };
+      add((image ? 'image:' : 'c:') + id, 'tool/call', { ...step, callId: id, ...call }, itemTime(item));
       if (item.status !== 'running' || !running) {
         const failed = item.status === 'failed' || item.status === 'error' || item.outcome === 'failed' || !!item.error;
         add(
@@ -169,12 +173,15 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
           'tool/result',
           {
             ...step,
+            ...(image && { [toolImage]: image }),
             message: {
               id: id + '-result',
               role: 'tool',
               source: { kind: 'tool', callId: id },
               toolCallId: id,
-              content: [block(text(item.output ?? item.answer ?? item.summary ?? item.error ?? item.text ?? ''))],
+              content: [block(image && Array.isArray(item.output)
+                ? item.output.map(part => part?.text).filter(Boolean).join('\n')
+                : text(item.output ?? item.answer ?? item.summary ?? item.error ?? item.text ?? ''))],
               ...(failed && { isError: true }),
             },
           },

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { toolImage } from './media-history.mjs';
 import { posix } from 'node:path';
 import { artifactPath, artifactLimit } from '../src/core/artifacts.ts';
 
@@ -44,6 +45,19 @@ export function imageParts(text, cwd) {
   return parts;
 }
 
+function toolDestination(path, row) {
+  if (typeof path !== 'string' || path.includes('\\') || /[\x00-\x1f]/.test(path)) return;
+  const mediaType = mime[posix.extname(path).slice(1).toLowerCase()];
+  if (typeof mediaType !== 'string') return;
+  try {
+    return { path: artifactPath(row.cwd, path), mediaType };
+  } catch {
+    if (row.provider.startsWith('codex') && row.remoteId && path.startsWith('/') &&
+        path.includes('/' + row.remoteId + '/') && !path.split('/').includes('..'))
+      return { path, mediaType, sessionImage: true };
+  }
+}
+
 export class AssistantImages {
   pending = new Map();
   constructor(source) { this.source = source; }
@@ -64,7 +78,8 @@ export class AssistantImages {
       return saved.blocks[0];
     }
     const { path, mediaType } = target;
-    const file = await source.call('studio', { action: 'artifact', key: row.id, path });
+    const file = target.inline ? { path, dataBase64: target.inline }
+      : await source.call('studio', { action: 'artifact', key: row.id, path, ...(target.sessionImage && { sessionImage: true }) });
     current();
     if (file.path !== path || !file.dataBase64 || file.dataBase64.length > Math.ceil(artifactLimit / 3) * 4)
       throw Error('图片路径或大小无效');
@@ -86,6 +101,22 @@ export class AssistantImages {
     const changes = [];
     for (const [index, record] of records.entries()) {
       const event = record.event;
+      const tool = event?.type === 'tool/result' && event.data[toolImage];
+      if (tool && !event.data.message.isError) {
+        const message = event.data.message;
+        // Prefer bytes returned by the tool. A cached path always belongs to
+        // the source conversation, never to the computer displaying the UI.
+        const targets = tool.images.map((v, i) => ({
+          path: String(v.name || 'image-' + i), mediaType: v.mime, inline: v.data,
+        }));
+        if (!targets.length) {
+          const target = toolDestination(tool.path, row);
+          if (target) targets.push(target);
+        }
+        const parts = targets.map(target => ({ target, link: tool.path }));
+        changes.push({ index, record, event, message, parts, tool });
+        continue;
+      }
       if (event?.type !== 'assistant/message') continue;
       const message = event.data.message;
       if (!message?.content?.some(b => b.type === 'text' && b.text?.includes('!['))) continue;
@@ -99,11 +130,14 @@ export class AssistantImages {
   async resolve(id, row, frame, records, changes) {
     const jobs = [];
     const output = [...records];
-    for (const { index, record, event, message, parts } of changes) {
+    const finalize = [];
+    for (const { index, record, event, message, parts, tool } of changes) {
       const content = parts.map(part => part.link ? textBlock(part.target ? part.link : (part.alt || '图片')) : part);
       for (const [i, { target }] of parts.entries()) {
         if (!target) continue;
-        const key = 'assistant-' + createHash('sha256').update(JSON.stringify([id, message.id, target.path])).digest('hex');
+        const key = 'assistant-' + createHash('sha256').update(JSON.stringify(
+          tool ? [id, message.id, 'tool', i, target.path] : [id, message.id, target.path],
+        )).digest('hex');
         jobs.push(async () => {
           if (!this.pending.has(key)) {
             const task = this.load(id, row, key, target).finally(() => this.pending.delete(key));
@@ -115,7 +149,25 @@ export class AssistantImages {
           } catch { /* keep a clickable file link */ }
         });
       }
-      output[index] = { ...record, event: { ...event, data: { ...event.data, message: { ...message, content } } } };
+      if (!tool) {
+        output[index] = { ...record, event: { ...event, data: { ...event.data, message: { ...message, content } } } };
+        continue;
+      }
+      finalize.push(() => {
+        const { [toolImage]: _, ...data } = event.data;
+        const images = content.filter(b => b.type === 'image');
+        const path = tool.path;
+        const extra = message.content.filter(b => b.text && b.text !== path && !/^\[图片\](?:\n\[图片\])*$/.test(b.text));
+        // DSH's native read_image card derives its path, result envelope and
+        // durable image refs from separate fields. Keep the generic fallback readable.
+        const result = images.length ? [
+          textBlock(`<path>${path}</path>\n<type>image</type>\n<content>\n${images.length} 张图片\n</content>`),
+          ...images, ...extra,
+        ] : [textBlock(path), ...extra];
+        output[index] = { ...record, event: { ...event, data: {
+          ...data, meta: { path }, message: { ...message, content: result },
+        } } };
+      });
     }
     // Newest first, with bounded work even for a long, image-heavy history.
     let remaining = 12, expired = false, timer;
@@ -128,6 +180,7 @@ export class AssistantImages {
     ]);
     expired = true;
     clearTimeout(timer);
+    for (const apply of finalize) apply();
     return frame.records ? { ...frame, records: output } : output[0];
   }
 }

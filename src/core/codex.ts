@@ -65,17 +65,27 @@ export function codexItem(item: any): Item {
       sender: item.senderThreadId, input_text: item.prompt || item.agentPath || '',
       output: agent_refs.map(r => [r.path || r.agent_id, r.status, r.message].filter(Boolean).join(' · ')).join('\n') };
   }
-  if (item.type === 'functionCallOutput') return { ...base, type:'tool_call', name:[item.namespace,item.name].filter(Boolean).join(' · '),
-    output: typeof item.output === 'string' ? item.output : (item.output || []).map((v:any)=>v.text || '[附件]').join('\n') };
+  if (item.type === 'functionCallOutput') {
+    const parts = Array.isArray(item.output) ? item.output : [];
+    const images = embeddedImages({ content: parts });
+    return { ...base, type:'tool_call', name:[item.namespace,item.name].filter(Boolean).join(' · '),
+      ...(images.length && { images }), output: typeof item.output === 'string' ? item.output
+        : parts.map((v:any)=>v.text || (images.length ? '' : '[附件]')).filter(Boolean).join('\n') };
+  }
   if (item.type === 'enteredReviewMode' || item.type === 'exitedReviewMode') return { ...base, type:'system', name:item.type==='enteredReviewMode'?'开始审查':'审查结束', output:item.review };
   if (item.type === 'webSearch') return { ...base, type:'tool_call', name:'网页搜索', input_text:item.query || '', output: item.action ? JSON.stringify(item.action) : '' };
   if (item.type === 'contextCompaction') return { ...base, type:'system', name:'上下文已压缩', input_text:'' };
-  if (item.type === 'imageView') return { ...base, type:'tool_call', name:'查看图片', input_text:item.path };
+  if (item.type === 'imageView') {
+    const images = embeddedImages(item);
+    return { ...base, type:'tool_call', name:'查看图片', input_text:item.path, ...(images.length && { images }),
+      ...(item.status === 'failed' && { status:'failed', output:item.error?.message }) };
+  }
   if (item.type === 'imageGeneration') return { ...base, type:'tool_call', name:'生成图片', input_text:item.revisedPrompt, output:item.savedPath || '' };
   if (item.type === 'sleep') return { ...base, type:'tool_call', name:'等待', input_text: item.durationMs / 1000 + ' 秒' };
   if (item.type === 'dynamicToolCall' || item.type === 'mcpToolCall') {
     const parts = item.contentItems || item.result?.content || [];
-    return { ...base, type:'tool_call', name:[item.server || item.namespace, item.tool].filter(Boolean).join(' · '),
+    const images = embeddedImages({ content: parts });
+    return { ...base, type:'tool_call', ...(images.length && { images }), name:[item.server || item.namespace, item.tool].filter(Boolean).join(' · '),
       input_text:JSON.stringify(item.arguments ?? {}), status: item.error || item.success === false || item.status === 'failed' ? 'failed' : base.status,
       output: item.error?.message || parts.map((v:any) => v.text || (/image/i.test(v.type) ? '[图片]' : '')).join('\n') ||
         (typeof item.result === 'string' ? item.result : item.result?.structuredContent ? JSON.stringify(item.result.structuredContent) : '') };
@@ -794,6 +804,20 @@ export class CodexClient {
       name: e.fileName, type: e.isDirectory ? 'directory' : e.isFile ? 'file' : 'other',
     })), truncated: result.entries.length > 2000 };
   }
+  // A viewed attachment can be outside the project. Only Codex's own
+  // session directories on this device are eligible, never arbitrary /tmp.
+  async readSessionImage(device: string, session: string, path: string) {
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(session) || !/\.(png|jpe?g|webp|gif)$/i.test(path) ||
+        !path.startsWith('/') || /[\\\x00-\x1f]/.test(path) || path.split('/').slice(1).some(p => !p || p === '.' || p === '..'))
+      throw Error('无效的会话图片路径');
+    const home = (await this.stream(device)).codexHome?.replace(/\/+$/, '');
+    const roots: [string, string][] = [['/private/tmp', 'agent-connect'], ['/tmp', 'agent-connect']];
+    if (home?.startsWith('/') && !home.split('/').includes('..'))
+      for (const dir of ['attachments', 'sessions/agent-connect', 'generated_images']) roots.push([home, dir]);
+    const root = roots.find(([base, dir]) => path.startsWith(base + '/' + dir + '/' + session + '/'));
+    if (!root) throw Error('图片不属于此会话');
+    return this.readFile(device, session, path, root[0]);
+  }
   async readFile(device: string, _session: string, path: string, cwd: string) {
     const { stream, meta } = await this.workspacePath(device, cwd, path);
     if (!meta.isFile) throw Error('请选择普通文件');
@@ -1055,7 +1079,7 @@ export class CodexClient {
             latestTurn = this.activeTurns.get(key) || p.turn.id;
             onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn });
           }
-          if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(p.item) });
+          if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(method === 'item/started' && p.item.type === 'imageView' ? { ...p.item, status: 'inProgress' } : p.item) });
           if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
           if (message.id != null && codexInteractive.has(method)) {
             const id = String(message.id); this.approvals.set(this.approvalKey(device, session, id), { device, stream, id: message.id, method, params: p });

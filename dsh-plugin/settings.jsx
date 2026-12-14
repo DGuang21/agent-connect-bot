@@ -450,8 +450,8 @@ function Connections() {
         <div className="ac-card ac-list" role="group" aria-label="本机 Agent">
           {Object.entries(data.local).map(([id, enabled]) => (
             <Line key={id} image={brandIcon(id)} title={names[id] || id}
-              detail={data.installed?.[id] === false ? '未安装或未找到命令行工具'
-                : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型配置' : undefined}>
+              detail={data.installed?.[id] === false ? '未找到命令行工具'
+                : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型配置' : '已检测到本机命令行工具'}>
               <Switch
                 checked={enabled}
                 label={names[id] || id}
