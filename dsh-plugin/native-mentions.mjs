@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { guidance, mentionNames } from './mentions.mjs';
 import { draftTargets } from './draft-routing.mjs';
@@ -12,16 +11,13 @@ const targetsFor = (source, names) => {
 };
 
 async function results(source, sid, keys, signal, wait) {
-  const until = Date.now() + (wait ? 30000 : 0);
-  for (;;) {
-    signal.throwIfAborted();
-    const rows = await source.call('studio', { action: 'tasks', source: sid });
-    const tasks = rows.filter(r => r.source === sid && keys.includes(r.requestKey)).map(r => ({
-      key: r.requestKey, status: r.status, summary: r.summary?.slice(0, 4000), error: r.error,
-    }));
-    if (Date.now() >= until || !tasks.some(t => ['accepted', 'running', 'submitting'].includes(t.status))) return tasks;
-    await sleep(1200, undefined, { signal });
-  }
+  signal.throwIfAborted();
+  const rows = await source.call('studio', { action: wait ? 'waitTasks' : 'tasks', source: sid, keys });
+  signal.throwIfAborted();
+  return rows.filter(r => r.key ? keys.includes(r.key) : r.source === sid && keys.includes(r.requestKey)).map(r => ({
+    key: r.key || r.requestKey, status: r.status, summary: r.summary, error: r.error, model: r.model,
+  }));
+
 }
 
 // DSH assembles its tool list before committing user/message. Install on an
@@ -33,7 +29,7 @@ export function nativeMentionTool(source, agent, state) {
     host: 'independent',
     description: '用户 @Agent 或点名远程 Agent 时协作。' + guidance +
       '先用 targets 查看候选设备和项目，再用 send 一次提交 1 到 8 份分工，每项使用返回的 deviceId 和 cwd。' +
-      'wait 默认为 true，最多等 30 秒。status 查询本次任务，不要重发已提交的任务。',
+      '用户指定的模型和推理强度原样填写 model 和 effort。wait 默认为 true，最多等 60 秒。status 查询本次任务，不要重发已提交的任务。',
     parameters: {
       type: 'object', additionalProperties: false, required: ['action'],
       properties: {
@@ -43,7 +39,7 @@ export function nativeMentionTool(source, agent, state) {
           type: 'array', minItems: 1, maxItems: maxMembers,
           items: {
             type: 'object', additionalProperties: false, required: ['deviceId', 'cwd', 'role'],
-            properties: { deviceId: { type: 'string' }, cwd: { type: 'string' }, role: { type: 'string', description: '独立的任务说明和必要上下文' } },
+            properties: { deviceId: { type: 'string' }, cwd: { type: 'string' }, model: { type: 'string' }, effort: { type: 'string' }, role: { type: 'string', description: '独立的任务说明和必要上下文' } },
           },
         },
       },
@@ -69,10 +65,10 @@ export function nativeMentionTool(source, agent, state) {
       const plan = taskPlan({
         mode: tasks.length > 1 ? 'cluster' : 'wait', prompt: '请完成以下任务并返回结果。', members: tasks, requestKey,
       }, devices);
-      const verify = list => tasks.map(({ deviceId, cwd, role }) => {
+      const verify = list => tasks.map(({ deviceId, cwd, role, model, effort }) => {
         const device = list.find(d => d.id === deviceId);
         if (!device?.projects.includes(cwd) || !role?.trim()) throw Error('请使用当前可用的远程项目并说明任务');
-        return device.label + ' · ' + cwd + '\n' + role.trim();
+        return [device.label, cwd, model, effort].filter(Boolean).join(' · ') + '\n' + role.trim();
       }).join('\n\n');
       const reason = verify(devices);
       const decision = await agent.ctx.get('approval')?.request({

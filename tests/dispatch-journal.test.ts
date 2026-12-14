@@ -25,3 +25,30 @@ test('Dispatch tracks approvals and completion, never treats accepted or empty i
   c.turns[0].status = 'interrupted'; journal.event('target-a', c, { type: 'turn.ended', turn: c.turns[0] }); assert.equal(journal.rows[0].status, 'stopped');
   c.error = 'failed'; journal.event('target-a', c, { type: 'turns.failed' }); assert.equal(journal.rows[0].status, 'failed');
 });
+
+test('dispatch wait is source scoped, wakes on an event, and only returns the current final answer', async () => {
+  const j = new DispatchJournal(() => {});
+  j.add({ ...row('a'), status: 'running', model: 'm' });
+  assert.throws(() => j.wait('other', 'target-a'));
+  assert.throws(() => j.previous('source-a', 'one', row('a')));
+  assert.equal((await j.wait('source-a', 'target-a', 5)).status, 'running');
+  const pending = j.wait('source-a', 'target-a');
+  const turn = { turn_id: 't', ordinal: 1, status: 'ended', items: [{ item_id: 'r', type: 'reasoning', text: 'secret' }, { item_id: 'a', type: 'assistant_message', text: 'result' }] };
+  j.event('target-a', { turns: [turn], interactions: [], hasMore: false }, { type: 'turn.ended', turn });
+  const result = await pending;
+  assert.equal(result.summary, 'result'); assert.equal(result.status, 'completed');
+  assert.doesNotMatch(JSON.stringify(result), /secret|prompt|turns/);
+  const other = { ...turn, turn_id: 'later', items: [{ item_id: 'new', type: 'assistant_message', text: 'unrelated' }] };
+  j.event('target-a', { turns: [turn, other], interactions: [], hasMore: false }, { type: 'turn.ended', turn: other });
+  assert.deepEqual(await j.wait('source-a', 'target-a'), result);
+});
+
+test('abandoning a wait never cancels or resubmits the child task', async () => {
+  const j = new DispatchJournal(() => {});
+  j.add({ ...row('a'), status: 'accepted' });
+  const waiting = j.wait('source-a', 'target-a', 10000);
+  j.cancelWaits('source-a');
+  assert.equal((await waiting).status, 'accepted');
+  j.update('a', { status: 'completed', summary: 'done' });
+  assert.equal((await j.wait('source-a', 'target-a')).summary, 'done');
+});

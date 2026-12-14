@@ -1,3 +1,5 @@
+import { getRandomValues } from 'expo-crypto';
+import { encodeSecret } from './sealed';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import { AppState, Platform } from 'react-native';
 import * as Device from 'expo-device';
@@ -34,7 +36,7 @@ export function RelayProvider({ children }: PropsWithChildren) {
       next.stop(); client.current = null; setCredentials(null); drafts.clear(); pending.clear();
       setError('配对已失效或已被 Mac 撤销，请重新扫码。');
       void forgetRelay().catch(e => setError(errorMessage(e)));
-    });
+    }, () => encodeSecret(getRandomValues(new Uint8Array(32))));
     client.current = next;
     if (AppState.currentState === 'active') next.start();
   }, [store, drafts, pending]);

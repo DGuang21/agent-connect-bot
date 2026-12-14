@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { access, constants, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 
 // Match the host's prerelease handling. Test the packed manifest as well as
@@ -16,7 +17,7 @@ export function verifyDshRange(range) {
   }
 }
 
-// Check the packed archive, including its executable bit and sealed resources.
+// Check the packed archive, including the in-process system library.
 // Signing or compiling on the consumer's machine is never an installation step.
 export async function verifyPlugin(archive) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-package-'));
@@ -43,22 +44,47 @@ export async function verifyPlugin(archive) {
     assert.equal(manifest.scripts, undefined);
     for (const filename of await readdir(root, { recursive: true })) {
       assert.doesNotMatch(filename, /\.(?:mobileprovision|provisionprofile|p12|pem|key|swift|rb)$/i);
+      assert.doesNotMatch(filename, /\.app(?:\/|$)|worker\.mjs|dsh-remote-client|\.exe$/i);
     }
-    const app = join(root, 'DSHWorker.app');
-    const binary = join(app, 'Contents/MacOS/DSHWorker');
-    await access(binary, constants.X_OK);
+    for (const file of ['runtime.mjs', 'engine.cjs', 'host.mjs']) {
+      assert.doesNotMatch(
+        await readFile(join(root, file), 'utf8'),
+        /DSHWorker|nativeRequest\(|__nativeComplete/,
+      );
+    }
+    const binary = join(root, 'system.node');
     assert.equal((await readFile(binary)).includes(homedir() + '/'), false, 'Remove local build paths');
     const archs = execFileSync('lipo', ['-archs', binary], { encoding: 'utf8' }).trim().split(/\s+/);
     assert.deepEqual(archs.sort(), ['arm64', 'x86_64']);
-    execFileSync('codesign', ['--verify', '--strict', '--all-architectures', app]);
+    execFileSync('codesign', ['--verify', '--strict', '--all-architectures', binary]);
     for (const arch of archs) {
       const symbols = execFileSync('nm', ['-arch', arch, '-u', binary], { encoding: 'utf8' });
-      assert.doesNotMatch(symbols, /_SecItem(?:Add|Update|Delete|CopyMatching)|_SecKeychain/, 'DSHWorker must not access Keychain');
-      const entitlements = execFileSync('codesign', ['-d', '--arch', arch, '--entitlements', '-', app], {
+      assert.doesNotMatch(
+        symbols,
+        /_SecItem(?:Add|Update|Delete|CopyMatching)|_SecKeychain/,
+        'System library must not access Keychain',
+      );
+      const entitlements = execFileSync('codesign', ['-d', '--arch', arch, '--entitlements', '-', binary], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      assert.equal(entitlements.length, 0, 'The DSH worker must have no restricted entitlements');
+      assert.equal(entitlements.length, 0, 'The system library must have no restricted entitlements');
     }
+    const home = join(root, 'smoke');
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('./check-dsh-runtime.mjs', import.meta.url)), root],
+      {
+        env: {
+          HOME: home,
+          CFFIXED_USER_HOME: home,
+          DSH_HOME: join(home, '.dsh'),
+          CODEX_HOME: join(home, '.codex'),
+          PATH: '/usr/bin:/bin',
+        },
+        stdio: 'inherit',
+        timeout: 20000,
+      },
+    );
     console.log(`Verified ${manifest.name} ${manifest.version} (${archs.join(', ')})`);
     return manifest;
   } finally {

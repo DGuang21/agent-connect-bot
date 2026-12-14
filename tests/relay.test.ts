@@ -25,11 +25,15 @@ function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParamet
   return { agent, hub, workspace, events, streams, counts: () => ({ subscriptions, closed, pages, sent }) };
 }
 
-test('Pairing links carry only a ticket and every client uses the fixed relay server', () => {
+test('Pairing links carry a local secret separate from the ticket and every client uses the fixed relay server', () => {
   const ticket = 'x'.repeat(43);
   assert.equal(relayServer(), 'https://agent-connect-api.lixapi.cn');
-  assert.deepEqual(parsePairingLink(pairingLink(ticket)), { ticket });
-  assert.deepEqual(parsePairingLink(`agent-connect://connect?server=${encodeURIComponent('https://agent-connect-api.lixapi.cn')}&ticket=${ticket}`), { ticket });
+  const secret = 'a'.repeat(43);
+  const link = pairingLink(ticket, secret);
+  assert.deepEqual(parsePairingLink(link), { ticket, secret });
+  assert.equal(new URL(link).search.includes(secret), false);
+  assert.throws(() => parsePairingLink(link.split('#')[0]), /加密配对/);
+  assert.deepEqual(parsePairingLink(`agent-connect://connect?server=${encodeURIComponent('https://agent-connect-api.lixapi.cn')}&ticket=${ticket}#${secret}`), { ticket, secret });
   assert.throws(() => parsePairingLink(`agent-connect://connect?server=${encodeURIComponent('https://evil.example')}&ticket=${ticket}`), /未知服务器/);
   assert.throws(() => parsePairingLink('https://evil.example/connect?ticket=' + ticket));
   assert.throws(() => parsePairingLink('agent-connect://connect?ticket=short'));

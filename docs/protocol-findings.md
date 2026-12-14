@@ -33,9 +33,9 @@ HTTP 200 → items / cursor
 5 个环境，2 个在线
 ```
 
-目录可读与主机配对是两件事。当前独立客户端已通过二次验证并配对现有 `m1`；其他环境只确认了目录状态。
+读取设备目录和获得主机访问权是两个独立步骤。
 
-2026-11-27 原生客户端修正：逐台调用 `GET /environments/{environment_id}/clients?limit=100`，分页匹配本应用的 `client_id` 来恢复真实配对。该只读接口在 5 台目录主机上均返回成功；其他控制端的记录不能算作本客户端已配对。`client/pair` 的返回字段为 `environment_id`，必须保存实际目标。账号登录和控制端 enrollment 均不等于所有主机接入成功。
+逐台分页查询 `GET /environments/{environment_id}/clients?limit=100`，仅把匹配本插件的 client_id 视为已配对。
 
 安装包中观察到的后续流程：
 
@@ -62,28 +62,4 @@ WebSocket 握手实现包含：`x-codex-client-id`、`x-codex-protocol-version: 
 
 消息层以 `client_message` / `server_message` 信封承载 App Server RPC，包含 `env_id`、`stream_id`、`seq_id`，还涉及 ACK、cursor 重放和分段。App Server 的 `thread/list`、`thread/read`、`turn/start` 只有在这条真实设备控制通道建立后才代表目标桌面实例。
 
-早期 Keychain entitlement 导致的 `OSStatus -34018` 已通过独立签名的 AgentKeyService 原生应用解决。2026-11-27 实测：创建自己的 Secure Enclave P-256 key → 对测试载荷签名 → 用导出的公钥验证通过 → 删除测试 key。iOS 使用同一份 Swift 密钥实现，通过 Expo local module 调用。
-
-Mac 可读取本机 Codex 的当前 access token；不复制原有设备密钥、不轮换原 CLI 的 refresh token。2026-11-27 账号持有人完成官方二次验证与主机配对后，实测通过：
-
-- `enroll/finish`、`client/pair` 均返回 HTTP 200。
-- 签名 WebSocket 挑战成功，`initialize` 返回 `userAgent / codexHome / platformFamily / platformOs`。
-- `thread/list` 返回 50 条现有桌面会话和分页 cursor；Mac UI 展示与现有桌面一致的会话。
-- `thread/resume` + `thread/turns/list` 读取既有会话的 2 轮、10 个消息/工具条目，UI 显示用户消息及 Codex 回复。
-- `thread/start` + `turn/start` 发送独立无工具测试提示，收到唯一预期标记和 12 次流式 delta，回合正常结束。
-- 关闭连接并新建 WebSocket，再次恢复同一测试会话，预期回复恰好出现一次。
-- `client/refresh/start` / `finish` 均返回 200，使用续期令牌再次初始化并读取历史成功。
-
-iPhone 当前暂停，未做上述真机验证。App Server 源码开放不等同于云端 relay 对第三方接入的长期支持承诺；此实现按实际安装版本维护。
-
-签名挑战的目标路径实测为 `/backend-api/codex/remote/control/client/enroll/finish`，HTTP 请求入口则为 `/backend-api/wham/...`。签名保留服务端给出的规范路径，并验证其与预期目标相符。`thread/resume` 使用 `excludeTurns: true`；`thread/turns/list` 分页读取完整 items，避免拉取过大的历史。pong 也消耗服务端序列号；已加回归测试。
-
-注册挑战的 `account_user_id` 实测是登录身份里的 `user_id`，可能不同于 `chatgpt_account_user_id`。step-up JWT 应与原登录 JWT 的账户用户及 workspace 比较，挑战签名则绑定服务端返回的用户 ID。`challenge_expires_at` 为秒级数值；已修正解析并加入回归。短时 step-up 凭据只保留在加密存储中供失败重试，注册完成后清除。
-
-新 `thread/start` 已订阅当前连接；首轮发送前尚无 rollout，立即 `thread/resume` 会返回 `no rollout found`。同一连接的新会话先使用空历史，首轮后再走标准恢复流程。初始化失败会关闭旧 socket；成功配对后取消旧连接并切换到服务端返回的 environment。
-
-`turn/completed.turn.itemsView = summary` 时，`items` 实测只包含最终 assistant 消息，不能当作完整历史替换整轮。适配器按 item ID 合并摘要以保留用户消息和工具记录；`thread/turns/list` 的 `itemsView: full` 快照仍是完整历史。已通过真实第二轮消息验证：完成后的本轮同时保留 `user_message` 与 `assistant_message`，重建连接后记录可恢复。Mac UI 也已实际收到 `AGENT_CONNECT_MAC_UI_OK_20261127`。
-
-最终安装包复测：重新启动 `~/Applications/Agent Connect.app` 后无需重新授权，恢复上述 UI 测试会话的首轮历史；从输入框发送第二轮测试，实时显示用户消息和 `AGENT_CONNECT_MAC_FINAL_OK` 回复，回合结束后双方消息均保留。最终构建已安装，iPhone 未重新构建或测试。
-
-没有启用新的 Codex daemon，没有重启或改造用户的 Codex 桌面实例，也没有把新 CLI 会话冒充为桌面已有会话。
+当前插件的凭据与设备密钥由 `dsh-plugin/runtime/storage.mjs` 和 `dsh-plugin/system/Apple.swift` 管理。最新协作接入与测试范围见 [远程 Agent 调研](remote-agents.md)。

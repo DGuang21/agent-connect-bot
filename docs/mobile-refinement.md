@@ -13,7 +13,7 @@
 
 `src/relay/context.tsx` 把中转状态放在外部 store，页面用 `useRelayState(selector)` 按需订阅；选择结果按状态缓存，派生数组不会触发重复渲染。草稿在 `DraftStore` 中，输入只刷新当前聊天。中转增量同步（`src/relay/sync.ts`）保留未变化的轮次对象，`transcriptRows` 按轮次缓存行，流式回复只重绘正在进行的轮次。
 
-手机不缓存对话正文；断开或 Mac 离线时清空远端内容，重连后重新订阅。列表的分组与筛选按配对的 Mac 保存在 SecureStore。
+手机使用内存预览。短暂掉线或 Mac 离线时仍可查看已经收到的消息，清除审批并停用写入。撤销配对后清空预览，重新连接后订阅实时内容。列表的分组与筛选按配对的 Mac 保存在 SecureStore。
 
 ## 原生配置
 

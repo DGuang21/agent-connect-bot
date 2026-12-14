@@ -1,60 +1,43 @@
+import { buildSystem } from './build-system.mjs';
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, readFile, mkdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { verifyPlugin } from './verify-dsh.mjs';
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)));
-const native = 'build/dsh-native',
-  stage = 'build/dsh-package';
+const stage = 'build/dsh-package';
 await rm(stage, { recursive: true, force: true });
 await mkdir(stage, { recursive: true });
-await build({
+const engine = await build({
   entryPoints: ['dsh-plugin/engine.ts'],
   bundle: true,
-  outfile: native + '/agent-protocol.js',
-  platform: 'browser',
-  format: 'iife',
-  target: 'es2020',
-});
-await build({
-  entryPoints: ['src/native/dsh-remote-client.mjs'],
-  bundle: true,
-  outfile: native + '/dsh-remote-client.cjs',
   platform: 'node',
-  format: 'cjs',
+  format: 'iife',
+  globalName: 'ACEngine',
   target: 'node22',
   external: ['bufferutil', 'utf-8-validate'],
+  write: false,
 });
-execFileSync('ruby', ['dsh-plugin/native/project.rb'], { stdio: 'inherit' });
-execFileSync(
-  'xcodebuild',
-  [
-    '-quiet',
-    '-project',
-    native + '/DSHWorker.xcodeproj',
-    '-scheme',
-    'DSHWorker',
-    '-configuration',
-    'Release',
-    '-destination',
-    'generic/platform=macOS',
-    '-derivedDataPath',
-    'build/dsh-universal',
-    'build',
-  ],
-  { stdio: 'inherit' },
+const wrapper = await readFile('scripts/engine-wrapper.cjs', 'utf8');
+await writeFile(
+  stage + '/engine.cjs',
+  wrapper.replace('/* BUNDLE */', () => engine.outputFiles[0].text),
 );
-const app = 'build/dsh-universal/Build/Products/Release/DSHWorker.app';
-// Seal the universal binary on the build machine. No development profile,
-// per-device entitlement or install-time build/signing hook is needed.
-execFileSync('codesign', ['--force', '--sign', '-', '--options', 'runtime', '--timestamp=none', app]);
-for (const file of ['package.json', 'gateway.mjs', 'registry.mjs', 'worker.mjs', 'cordis.patch.yml', 'README.md', 'icon.svg'])
+buildSystem(stage + '/system.node');
+for (const file of [
+  'package.json',
+  'gateway.mjs',
+  'registry.mjs',
+  'runtime.mjs',
+  'cordis.patch.yml',
+  'README.md',
+  'icon.svg',
+])
   await cp('dsh-plugin/' + file, stage + '/' + file);
 await cp('dsh-plugin/locale', stage + '/locale', { recursive: true });
 await cp('LICENSE', stage + '/LICENSE');
-await cp(app, stage + '/DSHWorker.app', { recursive: true, verbatimSymlinks: true });
 await build({
   entryPoints: ['dsh-plugin/host.mjs'],
   outfile: stage + '/host.mjs',
@@ -62,7 +45,7 @@ await build({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: ['./worker.mjs'],
+  external: ['./runtime.mjs'],
 });
 const clientBundle = await build({
   entryPoints: ['dsh-plugin/client.jsx'],
@@ -71,7 +54,12 @@ const clientBundle = await build({
   format: 'cjs',
   target: 'es2022',
   loader: { '.css': 'text', '.png': 'dataurl' },
-  external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives', '@deepseek-ai/dsh-client-ui-model-selection'],
+  external: [
+    'react',
+    'react-dom',
+    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-model-selection',
+  ],
   write: false,
 });
 await writeFile(
@@ -81,10 +69,14 @@ await writeFile(
     '\nreturn module.exports;}});\n',
 );
 await mkdir('release', { recursive: true });
-const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', resolve('release')], {
-  cwd: stage,
-  encoding: 'utf8',
-}).trim();
+const archive = execFileSync(
+  'npm',
+  ['pack', '--silent', '--ignore-scripts', '--pack-destination', resolve('release')],
+  {
+    cwd: stage,
+    encoding: 'utf8',
+  },
+).trim();
 const path = resolve('release', archive);
 try {
   await verifyPlugin(path);

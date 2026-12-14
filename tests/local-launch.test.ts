@@ -1,19 +1,71 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, mkdir, writeFile, appendFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { Local, history } from '../dsh-plugin/runtime/local.mjs';
 
-const run = promisify(execFile);
-
-test('macOS launches local Agents with protocol flags, full access, user arguments and environment', { skip: process.platform !== 'darwin' }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'local-launch-test-'));
+test('local CLI transport preserves agent protocol and user flags and closes with its plugin', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ac-cli-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const binary = join(dir, 'local-launch'), stub = join(dir, 'stub.swift');
-  await writeFile(stub, 'import Foundation\nfunc appError(_ message: String) -> NSError { NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }\n');
-  await run('swiftc', ['-parse-as-library', 'native/macos/LocalRuntime.swift', stub, 'tests/local-launch.swift', '-o', binary]);
-  const { stdout } = await run(binary);
-  assert.match(stdout, /local-launch ok/);
+  const path = join(dir, 'fixture');
+  await writeFile(path, '#!/bin/sh\nexec /bin/cat\n', { mode: 0o700 });
+  const prefs = {
+    localAgents: {
+      claude: {
+        enabled: true,
+        path,
+        extraArgs: ['--model', 'opus'],
+        environment: { FOO: '1', PATH: '/x', '1BAD': 'y' },
+      },
+      qoder: { path, fullAccess: false, extraArgs: ['--resume', 'x'] },
+      'codex-local': { path, fullAccess: false },
+    },
+  };
+  const local = new Local(dir, { prefs });
+  const c = local.launch('claude', ['--session-id', 'S']);
+  assert.deepEqual(c.args.slice(-4), ['--model', 'opus', '--session-id', 'S']);
+  assert.ok(c.args.includes('--output-format') && c.args.includes('--permission-mode'));
+  const env: NodeJS.ProcessEnv = c.env;
+  assert.equal(env.FOO, '1');
+  assert.equal(env['1BAD'], undefined);
+  assert.notEqual(c.env.PATH, '/x');
+  assert.throws(() => local.launch('qoder', []));
+  assert.deepEqual(local.launch('codex-local', []).args, ['app-server']);
+  const child: any = local.transport('claude', dir, []);
+  t.after(() => local.close());
+  const promise = new Promise((resolve) => {
+    child.onMessage = resolve;
+  });
+  await child.write({ hello: '调试' });
+  assert.deepEqual(await promise, { hello: '调试' });
+  local.close();
+  assert.equal(local.active.size, 0);
+  await assert.rejects(child.write({}));
+});
+test('local history survives an archive and reappears only after a new human message', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'ac-local-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const session = randomUUID(),
+    folder = join(dir, '.claude', 'projects', 'project'),
+    file = join(folder, session + '.jsonl');
+  await mkdir(folder, { recursive: true });
+  await mkdir(join(dir, '.Trash'));
+  const row = (type: string, ms: number) =>
+    JSON.stringify({ type, timestamp: new Date(ms).toISOString(), cwd: dir, message: { content: 'hi' } }) +
+    '\n';
+  await writeFile(file, row('user', Date.now() - 60000));
+  const sessions = async () => (await history(dir, 'claudeSessions', {})) as any[];
+  assert.equal((await sessions()).length, 1);
+  await history(dir, 'claudeManage', { session, action: 'archive' });
+  await appendFile(file, row('assistant', Date.now() + 500));
+  assert.equal((await sessions()).length, 0);
+  await new Promise((r) => setTimeout(r, 10));
+  await appendFile(file, row('user', Date.now() + 1000));
+  assert.equal((await sessions()).length, 1);
+  assert.equal(((await history(dir, 'claudeHistory', { session })) as any[]).length, 3);
+  await history(dir, 'claudeManage', { session, action: 'delete' });
+  assert.equal((await sessions()).length, 0);
+  assert.equal((await readdir(join(dir, '.Trash'))).length, 1);
 });

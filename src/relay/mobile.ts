@@ -30,7 +30,7 @@ export class RelayMobile {
   private pausedAt?: number;
   private resyncing = false;
   private listeners = new Set<Listener>();
-  constructor(credentials: MobileCredentials, socket: (url: string) => RelaySocket, private changed: (state: MobileState) => void, unauthorized: () => void) {
+  constructor(credentials: MobileCredentials, socket: (url: string) => RelaySocket, private changed: (state: MobileState) => void, unauthorized: () => void, random: () => string) {
     const sync = () => {
       const revision = this.snapshotRevision, connection = ++this.connectionRevision;
       // Older Mac builds do not know `sync`; they answer with an error and keep pushing full snapshots.
@@ -42,7 +42,7 @@ export class RelayMobile {
       void this.transport.request('workspace').then(workspace => { if (connection === this.connectionRevision && this.state.online) this.publish({ workspace }); }, () => {});
       if (this.state.key) void this.select(this.state.key, true).catch(() => {});
     };
-    this.transport = new RelayTransport({ server: relayServer(), auth: { role: 'mobile', hostId: credentials.hostId, deviceId: credentials.deviceId, token: credentials.token }, socket,
+    this.transport = new RelayTransport({ phone: { pair: credentials, random }, server: relayServer(), auth: { role: 'mobile', hostId: credentials.hostId, deviceId: credentials.deviceId, token: credentials.token }, socket,
       status: (status, connected) => {
         if (!connected) this.disconnect(status, false);
         else this.publish({ status, connected });

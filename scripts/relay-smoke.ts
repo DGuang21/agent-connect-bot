@@ -85,20 +85,28 @@ if (external && !external.startsWith('https://')) throw new Error('Deployed smok
 const processRelay = external ? undefined : spawn('build/agent-connect-relay', [], { env: { ...process.env, RELAY_LISTEN: `127.0.0.1:${port}`, RELAY_STATE_FILE: join(directory, 'relay.json'), RELAY_AUTO_REGISTER: "1", RELAY_REGISTRATION_KEY: key }, stdio: ['ignore', 'ignore', 'pipe'] });
 let processError = ''; processRelay?.stderr.on('data', d => { processError += d.toString(); });
 const request = async (url: string, options?: any) => { if (preview && url.endsWith('/v1/hosts')) options = { ...options, body: JSON.stringify({ name: '原生 UI 测试 Mac（演示）' }) }; const response = await fetch(url, options); return { status: response.status, text: await response.text() }; };
+const random = () => randomBytes(32).toString('base64url');
+const issuedSecrets: string[] = [];
 const frames = { patch: 0, full: 0 };
 const socket = (url: string) => {
   const ws = new WebSocket(url);
-  ws.on('message', data => { const text = String(data); if (text.includes('"event":"chat.patch"')) frames.patch++; else if (text.includes('"event":"chat"')) frames.full++; });
+  ws.on('message', data => {
+    const text = String(data), frame = JSON.parse(text);
+    assert.ok(!issuedSecrets.some(secret => text.includes(secret)));
+    assert.doesNotMatch(text, /本地联调会话|查看今天的项目|chat.patch/);
+    if (frame.type === 'request') assert.equal(frame.method, 'ac2');
+    if (frame.type === 'event') assert.equal(frame.event, 'ac2');
+  });
   return ws as unknown as RelaySocket;
 };
 let saved: any = null, hostState: RelayHostState | undefined, workspace: RelayWorkspace, mobile: RelayMobile | undefined, second: RelayMobile | undefined;
 if (preview) { saved = JSON.parse(await readFile(previewFile, 'utf8').catch(() => 'null')); if (saved && saved.server !== server) throw new Error('Preview server changed; use the original server to preserve pairing'); }
 const clients = { codex: agent('Codex'), kimi: agent('Kimi') };
 const hub = new AgentHub(clients, snapshot => workspace?.snapshot(snapshot));
-const host = new RelayHost({ load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
+const host = new RelayHost({ random, load: async () => saved, save: async value => { saved = value; if (preview) await writeFile(previewFile, JSON.stringify(value), { mode: 0o600 }); }, request, socket, changed: value => { hostState = value; },
   join: peer => workspace.join(peer), leave: peer => workspace.leave(peer), command: (peer, method, params) => workspace.command(peer, method, params),
 });
-workspace = new RelayWorkspace(hub, provider => clients[provider as keyof typeof clients], (peer, event, data) => host.event(event, data, peer));
+workspace = new RelayWorkspace(hub, provider => clients[provider as keyof typeof clients], (peer, event, data) => { if (event === 'chat.patch') frames.patch++; if (event === 'chat') frames.full++; host.event(event, data, peer); });
 const cleanup = async () => {
   mobile?.stop(); second?.stop(); host.shutdown();
   if (saved && !preview) { const response = await fetch(server + '/v1/hosts/' + saved.hostId, { method: 'DELETE', headers: { Authorization: `Bearer ${saved.token}` } }); assert.equal(response.status, 204, 'retire disposable test host'); }
@@ -111,12 +119,12 @@ try {
   await waitFor(() => !!hostState?.connected, 'host registration');
   if (!preview) {
   const pair = async (): Promise<MobileCredentials> => {
-    host.pair(); await waitFor(() => !!hostState?.qr, 'pairing QR'); const { ticket } = parsePairingLink(hostState!.qr);
+    host.pair(); await waitFor(() => !!hostState?.qr, 'pairing QR'); const { ticket, secret } = parsePairingLink(hostState!.qr); issuedSecrets.push(secret);
     const response = await fetch(server + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ticket, name: 'Smoke phone' }) }); assert.equal(response.status, 200);
-    const credentials = { ...await response.json(), server }; await waitFor(() => !hostState?.qr, 'one-time QR cleared'); return credentials;
+    const credentials = { ...await response.json(), server, secret }; await waitFor(() => !hostState?.qr, 'one-time QR cleared'); return credentials;
   };
   const credentials = await pair(); let state: MobileState | undefined;
-  mobile = new RelayMobile(credentials, socket, value => { state = value; }, () => { throw new Error('Unexpected revocation'); }); mobile.start();
+  mobile = new RelayMobile(credentials, socket, value => { state = value; }, () => { throw new Error('Unexpected revocation'); }, random); mobile.start();
   await waitFor(() => state?.snapshot.sessions.length === 2, 'all providers and sessions');
   const original = state!.snapshot.sessions.find(s => s.provider === 'codex')!; await mobile.select(original.id); await waitFor(() => state?.conversation.turns.length === 1 && state.chatStatus === '已连接', 'full conversation');
   await mobile.request('send', { key: original.id, text: 'RELAY_LOCAL_OK 中文消息', messageId: 'smoke-id' });
@@ -135,7 +143,7 @@ try {
   await assert.rejects(mobile.request('load', { provider: 'codex' }), /不支持/);
   const created = await mobile.request('create', { deviceId: original.deviceId, cwd: '/demo/new-project' }); assert.ok(created.id);
   const secondCredentials = await pair(); let secondState: MobileState | undefined, revoked = false;
-  second = new RelayMobile(secondCredentials, socket, value => { secondState = value; }, () => { revoked = true; }); second.start();
+  second = new RelayMobile(secondCredentials, socket, value => { secondState = value; }, () => { revoked = true; }, random); second.start();
   await waitFor(() => !!secondState?.online, 'second phone'); await second.select(created.id); await waitFor(() => secondState?.chatStatus === '已连接', 'second independent selection'); assert.equal(state?.key, original.id);
   host.revoke(secondCredentials.deviceId); await waitFor(() => revoked, 'immediate revocation');
   await host.disable(); await waitFor(() => !state?.online, 'host offline'); await assert.rejects(mobile.request('send', {}), /恢复连接/);

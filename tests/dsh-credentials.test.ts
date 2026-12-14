@@ -1,27 +1,73 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { createPublicKey, verify } from 'node:crypto';
+import { mkdtemp, readFile, readdir, writeFile, rm, stat } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
+import { Storage } from '../dsh-plugin/runtime/storage.mjs';
+import { buildSystem } from '../scripts/build-system.mjs';
 
-const run = promisify(execFile);
-
-test('DSH retains encrypted credentials and hardware identity across differently signed builds without Keychain', {
-  skip: process.platform !== 'darwin', timeout: 60000,
-}, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-keys-'));
+test('credentials survive host reload, reject substitution and never replace a lost key', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ac-vault-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const binary = join(dir, 'dsh-keys');
-  await run('swiftc', ['-parse-as-library', '-D', 'DSH_PLUGIN', 'native/macos/AccountStore.swift', 'native/macos/QoderCookies.swift',
-    'dsh-plugin/native/DeviceKeys.swift', 'dsh-plugin/native/PluginCredential.swift', 'tests/dsh-credentials.swift', '-o', binary]);
-  await run('codesign', ['--force', '--sign', '-', '--options', 'runtime', binary]);
-  const upgraded = join(dir, 'upgraded');
-  await copyFile(binary, upgraded);
-  await run('codesign', ['--force', '--sign', '-', '--identifier', 'com.agentconnect.test-upgrade', '--options', 'runtime', upgraded]);
-  const imports = await run('nm', ['-u', upgraded]);
-  assert.doesNotMatch(imports.stdout, /_SecItem(?:Add|Update|Delete|CopyMatching)|_SecKeychain/);
-  const { stdout } = await run(binary, [upgraded], { timeout: 30000, env: { ...process.env, STORE_TEST_ROOT: dir } });
-  assert.match(stdout, /Credentials verified/);
+  const first = new Storage(dir);
+  const reload = () => new Storage(dir).vault;
+  first.vault.account('codex').saveJSON({ credential: 'test-only-value' });
+  const store = join(dir, 'credentials-v1');
+  const file = join(store, (await readdir(store)).find((f) => f.endsWith('.sealed'))!);
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  const data = await readFile(file);
+  assert.equal(data.includes('test-only-value'), false);
+  assert.deepEqual(reload().account('codex').loadJSON(), { credential: 'test-only-value' });
+  first.vault.account('kimi').saveJSON({ credential: 'two' });
+  const other = join(
+    store,
+    (await readdir(store)).find((f) => f.endsWith('.sealed') && join(store, f) !== file)!,
+  );
+  await writeFile(other, data);
+  assert.throws(() => reload().account('kimi').loadJSON());
+  await rm(join(store, 'master.key'));
+  assert.throws(() => reload().account('relay').saveJSON({}));
+  assert.throws(() => reload().account('codex').loadJSON());
 });
+
+test(
+  'in-process hardware key can sign Codex requests after reload and rejects arbitrary messages',
+  { skip: process.platform !== 'darwin', timeout: 60000 },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'ac-device-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const lib = join(dir, 'system.node');
+    buildSystem(lib);
+    const handle = createRequire(import.meta.url)(lib);
+    const system = (p: any) => {
+      const result = JSON.parse(handle(JSON.stringify(p)));
+      if (result.error) throw Error(result.error);
+      return result;
+    };
+    const run = (p: any) => new Storage(dir).vault.device(p, system);
+    let identity: any;
+    try {
+      identity = run({ operation: 'create' });
+    } catch (e) {
+      if (String(e).includes('不支持 Codex')) return t.skip('Secure Enclave unavailable');
+      throw e;
+    }
+    const { keyId, publicKeySpkiDerBase64 } = identity;
+    assert.deepEqual(run({ operation: 'get', keyId }), identity);
+    const data = Buffer.from(
+      JSON.stringify({ domain: 'codex-device-key-sign-payload/v1', payload: { challenge: 'fixture' } }),
+    );
+    const signed = run({ operation: 'sign', keyId, payload: data.toString('base64') }) as any;
+    const key = createPublicKey({
+      key: Buffer.from(publicKeySpkiDerBase64, 'base64'),
+      type: 'spki',
+      format: 'der',
+    });
+    assert.ok(verify('sha256', data, key, Buffer.from(signed.signatureDerBase64, 'base64')));
+    assert.throws(() => run({ operation: 'sign', keyId, payload: 'e30=' }));
+    run({ operation: 'delete', keyId });
+    assert.throws(() => run({ operation: 'get', keyId }));
+  },
+);

@@ -264,7 +264,7 @@ export class History {
         this.contextSamples.set(last.turn_id, { used: window.used, total: window.total, estimated: window.estimated });
         if (this.contextSamples.size > 120) this.contextSamples.delete(this.contextSamples.keys().next().value);
       }
-      // A new worker can replace the feed with a snapshot lacking the last
+      // A runtime restart can replace the feed with a snapshot lacking the last
       // partial answer. Respect removals and rollbacks outside that same turn.
       if (data.patch.reset && previous.turns.length)
         this.conversation = { ...this.conversation, turns: retainReplies(this.conversation.turns, previous.turns) };

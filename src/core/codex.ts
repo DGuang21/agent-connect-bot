@@ -1,3 +1,4 @@
+import { remoteTool } from './remote-tools';
 import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
 import { codexConsumerUsageURL, consumerUsageRequest, parseConsumerUsage } from './codex-account-usage';
 import { codexUsageQuery, codexUsageSplit, codexUsageError, parseCodexUsage, CodexUsageDetails, type CodexUsageRow } from './codex-usage';
@@ -473,6 +474,7 @@ export class CodexClient {
     return result;
   }
   private closeDevice(device: string) { const connection = this.connections.get(device); this.connections.delete(device); void connection?.then(stream => { stream.close(); this.liveStreams.delete(stream); }).catch(() => {}); }
+  onRemoteTool?: (device: string, thread: string, args: unknown) => Promise<unknown>;
   onUsage?: (device: string, frame: Frame) => void;
   private observeUsage(device: string, stream: AppStream) {
     const generation = this.connectionGeneration;
@@ -480,6 +482,15 @@ export class CodexClient {
     if (subscriptions) stream.subscribeClose(() => subscriptions.disconnected(stream));
     stream.subscribe(message => {
       const p = message.params;
+      if (!this.local && generation === this.connectionGeneration && message.method === 'item/tool/call' &&
+          message.id != null && p?.tool === remoteTool.name && typeof p.threadId === 'string' && this.onRemoteTool) {
+        const reply = (success: boolean, text: string) => {
+          if (!stream.isClosed && generation === this.connectionGeneration)
+            stream.respond(message.id, { success, contentItems: [{ type: 'inputText', text }] });
+        };
+        void this.onRemoteTool(device, p.threadId, p.arguments)
+          .then(result => reply(true, JSON.stringify(result)), error => reply(false, String(error))).catch(() => {});
+      }
       if (subscriptions && p?.threadId) subscriptions.event(stream, message.method, p.threadId, p.status?.type);
       if (generation === this.connectionGeneration && message.method === 'thread/tokenUsage/updated' && typeof p?.threadId === 'string' && p.tokenUsage?.total) {
         this.onUsage?.(device, { type: 'usage', session_id: p.threadId, usage: p.tokenUsage });
@@ -565,7 +576,7 @@ export class CodexClient {
   async deviceOptions(device: string): Promise<DeviceOptions> {
     const result = await (await this.stream(device)).rpc('model/list', {});
     const fallback = (result.data || []).find((m: any) => m.isDefault && !m.hidden);
-    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), ...(fallback ? { defaults: { model: fallback.model, ...(fallback.defaultReasoningEffort ? { effort: fallback.defaultReasoningEffort } : {}) } } : {}), workspace: true, dispatch: !!this.local };
+    return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), ...(fallback ? { defaults: { model: fallback.model, ...(fallback.defaultReasoningEffort ? { effort: fallback.defaultReasoningEffort } : {}) } } : {}), workspace: true, dispatch: true };
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
   async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
@@ -595,6 +606,7 @@ export class CodexClient {
     const result = await stream.rpc('thread/start', {
       cwd, ...(options?.model ? { model: options.model } : {}),
       ...this.threadConfig(options?.mcpServers),
+      ...(!this.local && options?.remoteTools ? { dynamicTools: [remoteTool] } : {}),
       ...(options?.mcpServers?.length ? { developerInstructions: dispatchInstructions } : {}),
     });
     this.subscriptionsFor(device)?.created(stream, result.thread.id, true);

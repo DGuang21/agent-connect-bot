@@ -81,7 +81,7 @@ async function release(mode) {
   try {
     const sums = join(dir, 'SHA256SUMS');
     // After an interrupted release, use the exact bytes previously uploaded.
-    // Rebuilding the signed worker can change the archive's checksum.
+    // Rebuilding the system library can change the archive's checksum.
     if (existing) {
       run('gh', 'release', 'download', tag, '-R', repo, '-D', dir, '-p', file, '-p', 'SHA256SUMS');
     } else {

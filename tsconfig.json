@@ -3,5 +3,5 @@
   "compilerOptions": {
     "strict": true
   },
-  "exclude": ["node_modules", "build", "release", "dist", ".desktop-stage", "ios", "android"]
+  "exclude": ["node_modules", "build", "release", "dist", "ios", "android"]
 }

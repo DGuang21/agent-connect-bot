@@ -42,14 +42,11 @@ yarn-error.*
 /android
 
 release/
-.desktop-stage/
 artifacts/
 build/
 *.private.json
 
-# Only the Expo app, its local native module and config plugins are built on EAS.
-/desktop/
-/native/
+# Only the Expo app, its config plugins are built on EAS.
 /dsh-plugin/
 /relay/
 /scripts/

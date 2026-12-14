@@ -1,4 +1,5 @@
-import { base64 } from './codex-stream';
+import { fromByteArray } from 'base64-js';
+import { strToU8 } from 'fflate';
 import type { Attachment, SendOptions } from './agent';
 import type { AppStream } from './stdio';
 
@@ -70,7 +71,7 @@ export function splitMedia(text = '') {
 // never write into its rollout log or trust a path from a message.
 export function fileBytes(file: Attachment) {
   if (file.text == null) return checkBinary(file);
-  return checkBinary({ ...file, data: base64(file.text) });
+  return checkBinary({ ...file, data: fromByteArray(strToU8(file.text)) });
 }
 
 export async function stageCodexFiles(

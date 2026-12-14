@@ -1,6 +1,6 @@
 # 发布 DSH 插件
 
-使用 macOS、Xcode、Ruby xcodeproj、Node.js 22 和 GitHub CLI。在仓库根目录运行 `npm ci`。只发布构建脚本生成并验证过的通用压缩包，禁止在根目录或 dsh-plugin 源码目录直接运行 npm publish。
+使用 macOS、Xcode、Node.js 22.13 及以上版本和对应的 Node 头文件 和 GitHub CLI。在仓库根目录运行 `npm ci`。只发布构建脚本生成并验证过的通用压缩包，禁止在根目录或 dsh-plugin 源码目录直接运行 npm publish。
 
 1. 修改 dsh-plugin/package.json 的稳定版本号，并添加对应的 docs/releases/X.Y.Z.md。检查插件的 DSH 版本要求。
 2. 运行 `npm run lint`、`npm run typecheck`、`npm test` 和 `npm run release:dsh`。最后一条默认只打包、检查签名和元数据，并执行 npm 发布预演。

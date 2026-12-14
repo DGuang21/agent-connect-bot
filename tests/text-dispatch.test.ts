@@ -85,6 +85,9 @@ test('automatic replies stop after six rounds until the user speaks', async () =
   for (let i = 0; i < 9; i++) { d.observe(entry('k', block('{"action":"list_devices"}'), 't' + i), { type: 'turn.ended' }); await flush(); }
   assert.equal(replies.length, 6);
   d.userSent('k');
+  d.observe(entry('k', block('{"action":"list_devices"}'), 'ordinary'), { type: 'turn.ended' }); await flush();
+  assert.equal(replies.length, 6);
+  d.prompt('k', '@Agent inspect', false);
   d.observe(entry('k', block('{"action":"list_devices"}'), 'again'), { type: 'turn.ended' }); await flush();
   assert.equal(replies.length, 7);
 });
@@ -127,4 +130,22 @@ test('list titles hide the prepended dispatch and handoff context', () => {
   assert.equal(visiblePrompt('<agent_connect_dispatch_context>rules that were cut at 240 chars'), '');
   assert.equal(visiblePrompt('plain'), 'plain');
   assert.equal(visiblePrompt('<agent_connect_dispatch_context>rules</agent_connect_dispatch_context>\n<agent_connect_dispatch_context>brief</agent_connect_dispatch_context>\n继续'), '继续');
+});
+
+test('compatibility dispatch waits outside chat and drops stale replies after a user interruption', async () => {
+  for (const interrupt of [true, false]) {
+    let finish!: (v: any) => void;
+    const replies: string[] = [];
+    const d = new TextDispatcher({ enabled: () => true, run: async () => ({ taskId: 'child' }),
+      wait: () => new Promise(r => { finish = r; }), reply: async (_, text) => { replies.push(text); }, changed() {}, persist() {} });
+    d.prompt('p', 'hello', true);
+    d.observe(entry('p', block('{"action":"create_task","requestKey":"1"}')), { type: 'turn.ended' });
+    await d.answer('p', d.pending('p')[0].interaction_id!, { decision: 'approved' });
+    assert.equal(replies.length, 0);
+    if (interrupt) d.userSent('p');
+    finish({ status: 'completed', summary: 'final answer' });
+    await flush();
+    assert.equal(replies.length, interrupt ? 0 : 1);
+    if (!interrupt) assert.match(replies[0], /final answer/);
+  }
 });

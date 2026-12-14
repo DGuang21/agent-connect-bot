@@ -42,7 +42,6 @@ yarn-error.*
 /android
 
 release/
-.desktop-stage/
 artifacts/
 build/
 *.private.json

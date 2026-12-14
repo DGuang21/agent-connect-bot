@@ -1,16 +1,20 @@
+import { SealedChannel, secureVersion, validSecret } from './sealed';
 import { RelayTransport, errorMessage, pairingLink, relayServer, type RelayDevice, type RelayMessage, type RelaySocket } from './protocol';
 
 // `server` is kept in saved credentials so an identity registered elsewhere is not reused.
-type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; allowLocal?: boolean };
+type HostCredentials = { server: string; hostId: string; token: string; enabled: boolean; deviceKeys?: Record<string, string> };
 export type RelayHostState = { server: string; enabled: boolean; connected: boolean; status: string; qr: string; expiresAt: number; devices: RelayDevice[] };
 export class RelayHost {
   private credentials?: HostCredentials;
   private transport?: RelayTransport;
+  private ticketKey?: string;
+  private sessions = new Map<string, { device: string; channel: SealedChannel; ready: boolean }>();
+  private saving: Promise<void> = Promise.resolve();
   private peers = new Set<string>();
   private inflight = new Map<string, Set<string>>();
-  private generation = 0;
   private state: RelayHostState = { server: relayServer(), enabled: false, connected: false, status: '未启用', qr: '', expiresAt: 0, devices: [] };
   constructor(private io: {
+    random(): string;
     load(): Promise<HostCredentials | null>; save(value: HostCredentials): Promise<void>;
     request(url: string, options: any): Promise<{ status: number; text: string }>;
     socket(url: string): RelaySocket; changed(state: RelayHostState): void;
@@ -50,11 +54,56 @@ export class RelayHost {
       if (typeof result.hostId !== 'string' || typeof result.token !== 'string') throw new Error('服务器返回了无效凭据');
       credentials = { server, hostId: result.hostId, token: result.token, enabled: true };
     }
-    credentials = { server, hostId: credentials.hostId, token: credentials.token, enabled: true };
-    await this.io.save(credentials); this.credentials = credentials; this.rejected = false; this.connect();
+    credentials = { ...credentials, enabled: true };
+    await this.save(credentials); this.credentials = credentials; this.rejected = false; this.connect();
   }
-  private disconnect() { this.generation++; this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
-  private clearPeers() { for (const peer of this.peers) this.io.leave(peer); this.peers.clear(); this.inflight.clear(); }
+  private save(value: HostCredentials) {
+    const saved = this.saving.then(() => this.io.save(value));
+    this.saving = saved.catch(() => {});
+    return saved;
+  }
+  private disconnect() { this.transport?.stop(); this.transport = undefined; this.clearPeers(); }
+  private clearPeers() {
+    this.ticketKey = undefined;
+    for (const peer of this.peers) this.drop(peer);
+  }
+  private drop(peer: string) {
+    const joined = this.sessions.get(peer)?.ready;
+    this.peers.delete(peer); this.sessions.delete(peer); this.inflight.delete(peer);
+    if (joined) this.io.leave(peer);
+  }
+  private send(peer: string, message: RelayMessage) {
+    const session = this.sessions.get(peer);
+    if (!session?.ready) return;
+    this.transport?.send({ type: 'event', event: secureVersion, peer, data: session.channel.seal(message) });
+  }
+  private packet(peer: string, m: RelayMessage) {
+    const credentials = this.credentials!;
+    if (m.method !== secureVersion) return;
+    if (m.id === 'hello') {
+      const { device, nonce } = m.params || {};
+      if (this.sessions.has(peer) || !validSecret(device) || !validSecret(nonce)) return;
+      const secret = credentials.deviceKeys?.[device];
+      if (!validSecret(secret)) return;
+      const hostNonce = this.io.random();
+      const channel = new SealedChannel({ hostId: credentials.hostId, deviceId: device, secret }, nonce, hostNonce, true);
+      this.sessions.set(peer, { channel, device, ready: false });
+      this.transport!.send({ type: 'event', event: secureVersion, peer, data: { nonce: hostNonce, box: channel.seal({ type: 'welcome' }) } });
+      return;
+    }
+    const session = this.sessions.get(peer);
+    if (!session || m.id !== 'data') return;
+    const data = session.channel.open(m.params);
+    if (!session.ready) {
+      if (data.type !== 'confirm') throw Error('配对确认失败');
+      session.ready = true;
+      this.io.join(peer);
+      return;
+    }
+    if (data.type !== 'request' || typeof data.id !== 'string' || !data.id || data.id.length > 100 ||
+        typeof data.method !== 'string' || data.method.length > 40) throw Error('无效的手机命令');
+    return data;
+  }
   private connect() {
     this.disconnect(); const credentials = this.credentials!;
     this.publish({ server: credentials.server, enabled: true, connected:false, devices:[], qr: '', expiresAt: 0 });
@@ -65,29 +114,59 @@ export class RelayHost {
     }); transport.start();
   }
   private receive(m: RelayMessage) {
-    if (m.type === 'ticket') this.publish({ qr: pairingLink(m.ticket), expiresAt: m.expiresAt });
-    if (m.type === 'paired') this.publish({ qr: '', expiresAt: 0 });
-    if (m.type === 'devices') this.publish({ devices: m.devices });
+    if (m.type === 'ticket' && validSecret(m.ticket)) {
+      this.ticketKey = this.io.random();
+      this.publish({ qr: pairingLink(m.ticket, this.ticketKey), expiresAt: m.expiresAt });
+    }
+    if (m.type === 'paired') {
+      const key = this.ticketKey;
+      this.ticketKey = undefined;
+      if (key && validSecret(m.deviceId) && this.credentials && this.state.expiresAt >= Date.now()) {
+        const next = { ...this.credentials, deviceKeys: { ...this.credentials.deviceKeys, [m.deviceId]: key } };
+        this.credentials = next;
+        void this.save(next).catch(() => this.publish({ status: '无法保存手机配对，请重新扫码' }));
+      }
+      this.publish({ qr: '', expiresAt: 0 });
+    }
+    if (m.type === 'devices' && Array.isArray(m.devices)) {
+      this.publish({ devices: m.devices.map((d: RelayDevice) => ({
+        ...d, needsPairing: !validSecret(this.credentials?.deviceKeys?.[d.id]),
+      })) });
+    }
     if (m.type === 'error') this.publish({ status: m.error || '中转操作失败' });
-    if (m.type === 'peer.join' && m.peer) { this.peers.add(m.peer); this.io.join(m.peer); }
-    if (m.type === 'peer.leave' && m.peer) { this.peers.delete(m.peer); this.inflight.delete(m.peer); this.io.leave(m.peer); }
-    if (m.type === 'request' && m.peer && m.id && this.peers.has(m.peer)) {
-      const peer = m.peer, id = m.id, generation = this.generation, transport = this.transport;
+    if (m.type === 'peer.join' && m.peer) this.peers.add(m.peer);
+    if (m.type === 'peer.leave' && m.peer) this.drop(m.peer);
+    if (m.type === 'request' && m.peer && this.peers.has(m.peer)) {
+      const peer = m.peer;
+      let request;
+      try { request = this.packet(peer, m); } catch { this.drop(peer); return; }
+      if (!request) return;
+      const id = request.id!, session = this.sessions.get(peer);
       const pending = this.inflight.get(peer) || new Set<string>(); this.inflight.set(peer, pending);
       if (pending.has(id) || pending.size >= 16) return;
       pending.add(id);
-      const respond = (result: any, error?: string) => { pending.delete(id); if (generation === this.generation && this.peers.has(peer)) { try { transport?.send({ type: 'response', peer, id, result: result ?? null, error }); } catch { /* Connection closed; writes are never replayed. */ } } };
-      void this.io.command(peer, m.method || '', m.params || {}).then(result => respond(result), error => respond(null, errorMessage(error)));
+      const respond = (result: any, error?: string) => { pending.delete(id); if (session === this.sessions.get(peer)) { try { this.send(peer, { type: 'response', id, result: result ?? null, error }); } catch { /* Connection closed; writes are never replayed. */ } } };
+      void this.io.command(peer, request.method!, request.params || {}).then(result => respond(result), error => respond(null, errorMessage(error)));
     }
   }
-  event(event: string, data: any, peer?: string) { if (!this.state.connected) return; try { this.transport?.send({ type: 'event', event, data, peer }); } catch { /* Reconnect sends fresh state. */ } }
+  event(event: string, data: any, peer?: string) {
+    if (!this.state.connected) return;
+    for (const id of peer ? [peer] : this.sessions.keys()) {
+      try { this.send(id, { type: 'event', event, data }); } catch { this.drop(id); }
+    }
+  }
   pair() { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.publish({ qr: '', expiresAt: 0 }); this.transport!.send({ type: 'pair' }); }
-  revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId }); }
+  revoke(deviceId: string) { if (!this.state.connected) throw new Error('请先连接中转服务器'); this.transport!.send({ type: 'revoke', deviceId });
+    for (const [peer, session] of this.sessions) if (session.device === deviceId) this.drop(peer);
+    const deviceKeys = { ...this.credentials!.deviceKeys }; delete deviceKeys[deviceId];
+    this.credentials = { ...this.credentials!, deviceKeys };
+    return this.save(this.credentials);
+  }
   async disable() {
     this.shutdown();
     if (this.credentials) {
       const value = { ...this.credentials, enabled: false }; this.credentials = value;
-      try { await this.io.save(value); } catch { throw new Error('本次连接已关闭，但设置保存失败；下次启动请检查中转开关。'); }
+      try { await this.save(value); } catch { throw new Error('本次连接已关闭，但设置保存失败；下次启动请检查中转开关。'); }
     }
   }
   shutdown() { this.disconnect(); this.publish({ enabled: false, connected: false, status: '已关闭', qr: '', expiresAt: 0 }); }

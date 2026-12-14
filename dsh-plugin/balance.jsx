@@ -5,7 +5,7 @@ import { accountLabel, needsQuotaRead, resetLabel } from './balance.mjs';
 import { brandIcon } from './brand.mjs';
 import { useRequest } from './requests.jsx';
 
-// Read the worker's snapshot immediately. The worker coalesces simultaneous
+// Read the runtime snapshot immediately. The runtime coalesces simultaneous
 // requests and applies its per-device cooldown, even across menu remounts.
 export function useQuota() {
   const query = useRequest('quota', {});

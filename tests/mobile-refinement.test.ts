@@ -1,3 +1,4 @@
+import { SealedChannel } from '../src/relay/sealed';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RecentChats, previewTurns } from '../src/relay/preview';
@@ -11,9 +12,19 @@ const snapshot = (ids = ['a','b']): HubSnapshot => ({ accounts: [], devices: [],
 const chat = (text: string) => ({ ...emptyConversation(), turns: [{ turn_id: 't', ordinal: 0, items: [{ item_id: 'm', type: 'assistant_message', text }] }] });
 function fixture() {
   let state: MobileState, revoked = false; const sent: any[] = [];
-  const socket: RelaySocket = { send: data => sent.push(JSON.parse(data)), close() {}, onclose: null, onopen: null, onmessage: null, onerror: null };
-  const client = new RelayMobile({ server: 'https://relay.example', hostId: 'h', deviceId: 'p', token: 't', hostName: 'Mac' }, () => socket, value => state = value, () => revoked = true);
-  const frame = (data: any) => socket.onmessage!({ data: JSON.stringify(data) });
+  const pair = { server: 'https://relay.example', hostId: 'h', deviceId: 'p', token: 't', hostName: 'Mac', secret: 'a'.repeat(43) };
+  const nonce = 'n'.repeat(43);
+  let remote: SealedChannel;
+  const socket: RelaySocket = { send: data => {
+    const m = JSON.parse(data);
+    if (m.id === 'hello') {
+      remote = new SealedChannel(pair, m.params.nonce, nonce, true);
+      wire({ type: 'event', event: 'ac2', data: { nonce, box: remote.seal({ type: 'welcome' }) } });
+    } else if (m.id === 'data') sent.push(remote.open(m.params));
+  }, close() {}, onclose: null, onopen: null, onmessage: null, onerror: null };
+  const client = new RelayMobile(pair, () => socket, value => state = value, () => revoked = true, () => 'c'.repeat(43));
+  const wire = (data: any) => socket.onmessage!({ data: JSON.stringify(data) });
+  const frame = (data: any) => wire(['response', 'event'].includes(data.type) ? { type: 'event', event: 'ac2', data: remote.seal(data) } : data);
   const reply = (method: string, result: any = null, error?: string) => { const call = sent.filter(v => v.method === method).at(-1); assert.ok(call); frame({ type: 'response', id: call.id, result, error }); };
   client.start(); socket.onopen!(); frame({ type: 'ready', online: true });
   return { client, sent, frame, reply, state: () => state!, revoked: () => revoked };

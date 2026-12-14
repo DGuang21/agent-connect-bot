@@ -175,7 +175,7 @@ test('a Kimi model retry becomes DSH retry cards, and a stopped turn after a mod
   assert.equal(h.generation, 0);
 });
 
-test('DSH retains the same row across network loss and worker rediscovery without replaying writes', async () => {
+test('DSH retains the same row across network loss and runtime rediscovery without replaying writes', async () => {
   const calls: string[] = [], removed: string[] = [];
   let exit!: () => void, event!: (name:string, value?:any) => void;
   const source = new SessionSource({emit:(name:string,id:string)=>{if(name==='api-session/removed')removed.push(id);}},

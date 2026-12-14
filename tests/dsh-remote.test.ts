@@ -6,8 +6,7 @@ import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
 import { AgentHub } from '../src/core/hub';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { remoteTransport } from '../dsh-plugin/runtime/remote-dsh.mjs';
 import { once } from 'node:events';
 
 const pause = () => new Promise(resolve => setTimeout(resolve, 100));
@@ -79,9 +78,7 @@ test('DSH remote client authenticates HTTP and WebSocket using the official enve
   });
   const ws = new WebSocketServer({ server }); ws.on('connection', (socket, request) => { headers.push(request.headers); socket.on('message', raw => { const m = JSON.parse(String(raw)); calls.push(m); socket.send(JSON.stringify({ type: 'item', streamId: m.streamId, value: { type: 'snapshot', records: [], cursor: 0, hasMore: false } })); }); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); const port = (server.address() as any).port;
-  const child = spawn(process.execPath, ['src/native/dsh-remote-client.mjs'], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const transport: ProcessTransport = { write: async m => { child.stdin.write(JSON.stringify(m) + '\n'); }, close: () => child.kill() };
-  createInterface({ input: child.stdout }).on('line', line => transport.onMessage?.(JSON.parse(line))); child.on('exit', () => transport.onClose?.('exited'));
+  const transport: ProcessTransport = remoteTransport();
   const rpc = new StdioRPC(transport);
   t.after(() => { rpc.close(); for (const client of ws.clients) client.terminate(); ws.close(); server.close(); });
   await rpc.rpc('configure', { url: `http://127.0.0.1:${port}/?token=fixture` });

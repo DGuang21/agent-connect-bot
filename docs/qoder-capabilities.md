@@ -9,7 +9,7 @@ App 同时提供两个独立 Provider，不能把“本机 CLI 可用”当作�
 | `qoder` | 本机 `qodercli` 官方 Agent SDK，stdin/stdout JSON Lines | 已接入 |
 | `qoder-web` | `qoder.com/m` 同源 REST/SSE，WebKit 仅用于登录 | 已接入；属于未公开协议，可能随 Qoder 服务端调整 |
 
-Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。在线 Provider 也不是网页客户端或 WebView 聊天界面：登录完成后，会话、消息、审批、事件流和额度全部由原生代码处理。
+Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。登录完成后，会话、消息、审批、事件流和额度均由插件内的 Node.js 处理。
 
 ## 本机 Qoder CLI
 
@@ -32,13 +32,13 @@ Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。在线 Provide
 
 ### 登录与设备
 
-- `QoderWeb.swift` 使用持久 `WKWebsiteDataStore` 直接打开 `https://qoder.com/m/sessions`，由官网处理登录跳转。Cookie 只从该 Store 读取。
+- `dsh-plugin/system/Apple.swift` 通过临时 WebKit 登录页打开 `https://qoder.com/m/sessions`。由官网处理登录跳转。`dsh-plugin/runtime/qoder.mjs` 保存加密的本站 Cookie，处理更新、请求和事件流。
 - 界面始终区分“Qoder 本机”（`qoder`）和“Qoder 在线”（`qoder-web`）：账号卡片、侧边栏、新建会话、聊天标题、手机筛选与额度列表均独立显示。
-- 原生请求仅允许 `https://qoder.com/api/v1/` 和 `/api/v2/`，拒绝路径穿越和其他 origin。
-- 用户关闭登录窗口时，App 再检查一次账号状态。确认登录并注册或复用移动设备后，App 关闭设置、打开「Qoder 在线」会话列表，随后刷新在线环境。已连接的账号也可从设置点「查看在线会话」。
+- 在线请求仅允许 `https://qoder.com/api/v1/` 和 `/api/v2/`，拒绝路径穿越和其他 origin。
+- 插件确认登录后，注册或复用移动设备并刷新在线环境。
 - 请求携带 `X-Qoder-Mobile-Device-Id` 和对应的 `qoder_mobile_device_id` Cookie；普通接口使用 `X-Qoder-Remote-Api-Version: 4`，remote/qcloud 接口和事件流使用 `6`。
 - 通知设置用的 `/mobile/me/devices/{id}/bind` 不属于登录前置条件；设备注册成功后即可使用原生协议。HTTP 200 中的 `errorCode + errorMessage` 也按失败处理，网络错误不会被吞成“未连接”。
-- 退出会关闭事件流、清理 Provider 状态和设备注册信息，并只删除本 App WebKit Store 中的 Qoder Cookie。
+- 退出账号会关闭事件流，清理插件保存的登录状态及 Cookie。
 
 ### 会话与实时协议
 
@@ -75,4 +75,4 @@ Cloud Agents API（`api.qoder.com` + PAT）和 ACP 没有接入。在线 Provide
 
 真实账号已验证登录恢复、环境发现、会话首页、历史读取及 Credits 余额读取。尚待验证的操作包括真实会话中的消息收发、中断与审批、新会话 ID 迁移，以及余额数值与官网的一致性。
 
-macOS 上的 `tests/qoder-native.test.ts` 使用 JavaScriptCore 和本地 HTTP 事件流验证按环境列会话、分页、UTF-8 分片与 SSE 空行分帧。构建后可用可执行文件的 `--management-probe --qoder` 参数单独检查 Qoder 在线。它沿用 App 的账号恢复流程（首次可能登记设备），检查各在线环境的会话首页和账号 Credits，并通过聊天订阅读取一个会话，分别报告轮次数和有正文的用户消息、助手消息总数。未登录会返回 `{"signedIn":false}`。
+`tests/qoder-transport.test.ts` 和 `tests/qoder.test.ts` 验证登录信息轮换、重载、退出、UTF-8 分片、事件流与会话处理。

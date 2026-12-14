@@ -21,6 +21,7 @@ export class CodexAccounts {
   private initialized?: Promise<void>;
   private loginClient: CodexClient;
   private saving = false;
+  onRemoteTool?: CodexClient['onRemoteTool'];
   onUsage?: CodexClient['onUsage'];
 
   constructor(private io: CodexIO, private store: Storage) {
@@ -32,6 +33,7 @@ export class CodexAccounts {
       ...this.io, load: () => this.store.load(key), save: value => this.store.save(key, value),
     });
     client.useOnDemandThreads();
+    client.onRemoteTool = (env, thread, args) => this.onRemoteTool?.(this.deviceId(id, env), thread, args) ?? Promise.reject(Error('协作工具未启用'));
     client.onUsage = (env, frame) => this.onUsage?.(this.deviceId(id, env), frame);
     return { id, client };
   }

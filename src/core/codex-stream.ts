@@ -1,26 +1,29 @@
-import { fromByteArray, toByteArray } from 'base64-js';
+import { version as pluginVersion } from '../../dsh-plugin/package.json';
+import { Buffer } from 'node:buffer';
 import type { Socket } from './kimi';
-export const utf8 = (text: string) => new Uint8Array(encodeURIComponent(text).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).split('').map(c => c.charCodeAt(0)));
-// JavaScriptCore has no TextDecoder. Decode in bounded UTF-16 chunks instead of
-// allocating millions of "%xx" strings for large tool results.
+export const utf8 = (text: string) => Buffer.from(text, 'utf8');
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export function unutf8(bytes: Uint8Array) {
-  const chunks: string[] = [], units: number[] = [];
-  for (let i = 0; i < bytes.length;) {
-    const first = bytes[i++]; let code = first, count = 0, minimum = 0;
-    if (first >= 0xc2 && first <= 0xdf) { code = first & 31; count = 1; minimum = 0x80; }
-    else if (first >= 0xe0 && first <= 0xef) { code = first & 15; count = 2; minimum = 0x800; }
-    else if (first >= 0xf0 && first <= 0xf4) { code = first & 7; count = 3; minimum = 0x10000; }
-    else if (first >= 0x80) throw new Error('Codex 消息不是有效 UTF-8');
-    for (let n = 0; n < count; n++) { const next = bytes[i++]; if (next == null || (next & 0xc0) !== 0x80) throw new Error('Codex 消息不是有效 UTF-8'); code = (code << 6) | (next & 63); }
-    if (code < minimum || code > 0x10ffff || code >= 0xd800 && code <= 0xdfff) throw new Error('Codex 消息不是有效 UTF-8');
-    if (code > 0xffff) { code -= 0x10000; units.push(0xd800 + (code >> 10), 0xdc00 + (code & 1023)); } else units.push(code);
-    if (units.length >= 8192) { chunks.push(String.fromCharCode(...units)); units.length = 0; }
-  }
-  if (units.length) chunks.push(String.fromCharCode(...units));
-  return chunks.join('');
+  try { return decoder.decode(bytes); }
+  catch { throw Error('Codex 消息不是有效 UTF-8'); }
 }
-export const base64 = (text: string) => fromByteArray(utf8(text));
-export const decode64 = (text: string) => { const normalized = text.replace(/-/g, '+').replace(/_/g, '/'); return unutf8(toByteArray(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='))); };
+export const base64 = (text: string) => utf8(text).toString('base64');
+export const decode64 = (text: string) => unutf8(Buffer.from(text, 'base64url'));
+
+function decodeChunks(parts: string[], size: number) {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  for (const encoded of parts) {
+    if (encoded.length % 4 || /[^a-zA-Z0-9+/=]/.test(encoded)) throw Error('Codex 分段数据无效');
+    const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+    const count = encoded.length / 4 * 3 - padding;
+    if (offset + count > size || bytes.write(encoded, offset, count, 'base64') !== count)
+      throw Error('Codex 分段长度不匹配');
+    offset += count;
+  }
+  if (offset !== size) throw Error('Codex 分段长度不匹配');
+  return unutf8(bytes);
+}
 export type KeyIdentity = { keyId: string; algorithm: 'ecdsa_p256_sha256'; protectionClass: string; publicKeySpkiDerBase64: string };
 export type Enrollment = { client_id: string; account_user_id: string; remote_control_token: string; expires_at: string; scopes: string[] };
 export type CodexSocketIO = {
@@ -28,7 +31,6 @@ export type CodexSocketIO = {
   uuid(): string; sha256(text: string): Promise<string>;
   sign(keyId: string, payloadBase64: string): Promise<{ signatureDerBase64: string; algorithm: string }>;
   trace?(event: string, data: Record<string, string | number | boolean>): void;
-  decodeChunks?(chunks: string[], size: number): string;
 };
 export class CodexRemoteStream {
   codexHome?: string;
@@ -71,7 +73,7 @@ export class CodexRemoteStream {
         try { this.receive(message); } catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 消息解析失败')); }
       };
     });
-    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: '0.2.0' }, capabilities: { experimentalApi: true } }, 30000); this.codexHome = init?.codexHome; }
+    try { const init = await this.rpc('initialize', { clientInfo: { name: 'agent_connect', title: 'Agent Connect', version: pluginVersion }, capabilities: { experimentalApi: true } }, 30000); this.codexHome = init?.codexHome; }
     catch (error) { this.fail(error instanceof Error ? error : new Error('Codex 初始化失败')); throw error; }
     this.notify('initialized', {});
     this.ping = setInterval(() => {
@@ -93,7 +95,7 @@ export class CodexRemoteStream {
     const bytes = fields.message && utf8(JSON.stringify(fields.message));
     if (bytes && bytes.length > 80000) {
       const count = Math.ceil(bytes.length / 64000);
-      for (let i = 0; i < count; i++) this.socket.send(JSON.stringify({ ...envelope, message: undefined, type: 'client_message_chunk', segment_id: i, segment_count: count, message_size_bytes: bytes.length, message_chunk_base64: fromByteArray(bytes.slice(i * 64000, (i + 1) * 64000)) }));
+      for (let i = 0; i < count; i++) this.socket.send(JSON.stringify({ ...envelope, message: undefined, type: 'client_message_chunk', segment_id: i, segment_count: count, message_size_bytes: bytes.length, message_chunk_base64: bytes.toString('base64', i * 64000, (i + 1) * 64000) }));
     } else this.socket.send(JSON.stringify(envelope));
   }
   private send(message: any) { this.envelope({ type: 'client_message', skip_history: false, message }); }
@@ -129,14 +131,7 @@ export class CodexRemoteStream {
       if (entry.received > Math.ceil(entry.size / 3) * 4 + e.segment_count * 4) throw new Error('Codex 分段长度不匹配');
       entry.parts[e.segment_id] = e.message_chunk_base64; this.chunks.set(e.seq_id, entry);
       if (entry.parts.some(x => !x)) return;
-      let decoded: string;
-      if (this.io.decodeChunks) decoded = this.io.decodeChunks(entry.parts as string[], entry.size);
-      else {
-        const bytes = new Uint8Array(entry.size); let offset = 0;
-        for (const encoded of entry.parts) { const part = toByteArray(encoded!); if (offset + part.length > bytes.length) throw new Error('Codex 分段长度不匹配'); bytes.set(part, offset); offset += part.length; }
-        if (offset !== bytes.length) throw new Error('Codex 分段长度不匹配');
-        decoded = unutf8(bytes);
-      }
+      const decoded = decodeChunks(entry.parts as string[], entry.size);
       message = JSON.parse(decoded); this.chunks.delete(e.seq_id);
       this.io.trace?.('connection', { device: this.envId, phase: 'assembled', seq: e.seq_id, rpc: String(message.id || ''), method: message.method || '' });
     } else if (e.type !== 'server_message') return;

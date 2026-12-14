@@ -1020,6 +1020,7 @@ function Phone({ run }) {
     started = useRef(false),
     requested = useRef(false);
   const devices = d?.devices || [];
+  const needsPairing = devices.some(v => v.needsPairing);
   const qr = d?.image && d.expiresAt > Date.now();
   async function act(op, deviceId) {
     if (op === 'enable') requested.current = false;
@@ -1027,7 +1028,7 @@ function Phone({ run }) {
     if (await run('phone', { op, deviceId })) await q.load({}, true);
   }
   // Opening this tab is the setup gesture. Respect an explicit pause and
-  // never rotate an existing QR or create new tickets after pairing.
+  // never rotate an existing QR. Pre-ac2 devices have no pairing secret.
   useEffect(() => {
     if (!d || q.busy || q.error) return;
     if (!started.current && !d.enabled && !d.paused && !d.status) {
@@ -1037,7 +1038,7 @@ function Phone({ run }) {
       d.enabled &&
       d.connected &&
       Array.isArray(d.devices) &&
-      !devices.length &&
+      devices.every(v => v.needsPairing) &&
       !d.image &&
       !requested.current
     ) {
@@ -1063,20 +1064,20 @@ function Phone({ run }) {
               : d.paused
                 ? '已停用手机连接'
                 : devices.length
-                  ? '手机已配对'
+                  ? (needsPairing ? '部分手机需要重新配对' : '手机已配对')
                   : d.image
                     ? '二维码已过期'
                     : '连接手机'}
           </h3>
           <p className="ac-muted">
             {qr
-              ? '打开 Agent Connect 手机 App，选择「扫描配对二维码」。手机将通过 Agent Connect 中转服务连接这台 Mac 上的 DSH。'
+              ? '用新版手机 App 扫码建立端到端加密连接。旧版配对需要重新扫码，请勿分享二维码。'
               : d.paused
                 ? '启用后可恢复已配对手机的访问。'
                 : d.enabled && !d.connected
                   ? d.status || '正在连接…'
                   : devices.length
-                    ? '已配对的手机可以在这台 Mac 在线时继续对话。'
+                    ? (needsPairing ? '请用新版 App 重新扫码，连接成功后可移除旧设备记录。' : '已配对的手机可以在这台 Mac 在线时继续对话。')
                     : '用 Agent Connect 手机 App 扫码，通过中转服务连接这台 Mac。'}
           </p>
           {qr && (
@@ -1089,7 +1090,7 @@ function Phone({ run }) {
           <div className="ac-actions">
             {d.enabled ? (
               <Button disabled={!d.connected} variant="ghost" size="sm" onClick={() => act('pair')}>
-                {qr ? '重置二维码' : devices.length ? '配对另一台手机' : '生成二维码'}
+                {qr ? '重置二维码' : needsPairing ? '重新配对' : devices.length ? '配对另一台手机' : '生成二维码'}
               </Button>
             ) : (
               <Button variant="ghost" size="sm" onClick={() => act('enable')}>
@@ -1104,7 +1105,7 @@ function Phone({ run }) {
           {devices.map((v) => (
             <div className="ac-line" key={v.id}>
               <span className="ac-main ac-name">{v.name}</span>
-              <span className="ac-muted">{v.online ? '在线' : '离线'}</span>
+              <span className="ac-muted">{v.needsPairing ? '需重新扫码' : v.online ? '在线' : '离线'}</span>
               <Confirm label="移除" onConfirm={() => act('revoke', v.id)} />
             </div>
           ))}

@@ -315,7 +315,7 @@ export function AgentAccess({ draft }) {
   const [open, setOpen] = useState(false);
   const { choices, local } = draft.catalog || {};
   const permissions = choices?.permissions || [];
-  const dispatch = choices?.dispatch && local;
+  const dispatch = choices?.dispatch && (local || draft.catalog?.agent === 'Codex');
   if (!value.deviceId || (!permissions.length && !dispatch)) return null;
   const current = permissions.find(p => p.id === (value.permission || choices.defaults?.permission));
   return <Menu dense portal align="start" side="top" open={open} onClose={() => setOpen(false)}
@@ -329,7 +329,7 @@ export function AgentAccess({ draft }) {
       { id: 'default', label: '默认权限' },
       ...permissions.map(p => ({ id: p.id, label: p.name })),
       ...(dispatch ? [{ id: 'sep', type: 'separator' },
-        { id: 'dispatch', label: (value.dispatch ? '✓ ' : '') + 'MCP 调度' }] : []),
+        { id: 'dispatch', label: (value.dispatch ? '✓ ' : '') + (local ? 'MCP 调度' : '远程协作工具（实验）') }] : []),
     ]}
     onSelect={id => {
       setOpen(false);

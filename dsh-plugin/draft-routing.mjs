@@ -106,7 +106,7 @@ export async function dispatchDraft(ctx, source, input) {
     prompt: prompt.trim() ? prompt : '请查看附件',
     ...(mediaId && { mediaId }),
     ...(input.model && { model: input.model, effort: input.effort }),
-    ...(input.dispatch === true && { dispatch: true }),
+    ...((input.dispatch === true || (hint && device.provider === 'codex')) && { dispatch: true }),
     ...(input.permission && { permission: input.permission }),
     attachments: resolved.attachments,
   });

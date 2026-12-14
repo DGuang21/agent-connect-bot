@@ -10,7 +10,7 @@ import { bindDesktop, selectModel } from './desktop.mjs';
 import { AssistantImages } from './assistant-images.mjs';
 import { MediaHistory, mediaItems } from './media-history.mjs';
 import { Uploads } from './uploads.mjs';
-import { Worker } from './worker.mjs';
+import { PluginRuntime } from './runtime.mjs';
 import { History, sessionId } from './history.mjs';
 import { RemoteArchives } from './archives.mjs';
 import { deviceProjects, followProjects } from './workspaces.mjs';
@@ -146,7 +146,7 @@ export class SessionSource {
   controls = new Map();
   receipts = new Map();
   disposed = false;
-  constructor(ctx, factory = (event, exit) => new Worker(event, exit)) {
+  constructor(ctx, factory = (event, exit) => new PluginRuntime(event, exit)) {
     this.ctx = ctx;
     this.uploads = new Uploads(ctx.attachments);
     this.images = new AssistantImages(this);
@@ -280,25 +280,25 @@ export class SessionSource {
     if (this.ready) return this.ready;
     clearTimeout(this.retry);
     const restarted = !!this.recovering;
-    const worker = this.factory(
+    const runtime = this.factory(
       (kind, data) => {
-        if (this.worker !== worker) return;
+        if (this.runtime !== runtime) return;
         if (kind === 'agentSettings') this.localAgents = data.localAgents;
         if (kind === 'login') this.login = data;
         if (kind === 'snapshot' && !this.recovering) this.updateIndex(data);
         if (kind === 'dshReady' && this.recovering) {
-          void worker.call('index').then(snapshot => {
-            if (worker !== this.worker || this.disposed) return;
+          void runtime.call('index').then(snapshot => {
+            if (runtime !== this.runtime || this.disposed) return;
             this.updateIndex(snapshot);
             this.recovering = false;
             this.failures = 0;
             for (const [id, thread] of this.threads) {
               if (!this.rows.has(id) || thread.closed) continue;
               thread.received = false;
-              thread.watch = worker.call('watch', { key:thread.history.row.id });
+              thread.watch = runtime.call('watch', { key:thread.history.row.id });
               void thread.watch.catch(() => {});
             }
-          }).catch(() => worker.close());
+          }).catch(() => runtime.close());
         }
         if (kind === 'dshInteraction') {
           const id = this.rowIds.get(data.key);
@@ -310,14 +310,14 @@ export class SessionSource {
           if (thread) {
             const items = mediaItems(data.patch?.reset?.turns || data.patch?.turns);
             const publish = () => {
-              if (this.threads.get(id) !== thread || this.worker !== worker) return;
+              if (this.threads.get(id) !== thread || this.runtime !== runtime) return;
               const previous = thread.history.generation, initialized = thread.history.initialized;
               const before = thread.history.conversation.turns;
               const frames = thread.history.update(data);
               const conversation = thread.history.conversation;
               this.retitle(id, conversation);
               // Never rank a cache read, delta, tool or approval as a send.
-              // Current workers already order live prompts at their source.
+              // Current runtimes already order live prompts at their source.
               // Only synthesize a local clock for a legacy, untimed stream.
               if (thread.received && !this.rows.get(id)?.row.userMessageAt && data.patch && (data.patch.reset ||
                   data.patch.turns?.some(t => t.turn || t.items?.some(i => i.type === 'user_message')))) {
@@ -344,32 +344,32 @@ export class SessionSource {
         }
       },
       () => {
-        if (worker !== this.worker) return;
-        this.worker = this.ready = undefined;
+        if (runtime !== this.runtime) return;
+        this.runtime = this.ready = undefined;
         if (this.disposed) return;
-        // The subprocess disappearing is not authoritative session removal.
+        // Preserve the last known rows through a runtime restart.
         // Never retry a write. Reconnect read subscriptions after discovery.
         this.recovering = true;
         this.failures = (this.failures || 0) + 1;
         this.retry = setTimeout(() => void this.start().catch(() => {}), Math.min(30000, 1000 * 2 ** Math.min(5,this.failures - 1))).unref();
       },
     );
-    this.worker = worker;
-    this.ready = worker
+    this.runtime = runtime;
+    this.ready = runtime
       .call('boot', { dshPlugin: true })
-      .then(() => worker.call('index'))
+      .then(() => runtime.call('index'))
       .then((snapshot) => {
-        if (this.worker === worker && !restarted) this.updateIndex(snapshot);
+        if (this.runtime === runtime && !restarted) this.updateIndex(snapshot);
       })
       .catch((error) => {
-        worker.close();
+        runtime.close();
         throw error;
       });
     return this.ready;
   }
   async call(method, params = {}) {
     await this.start();
-    return this.worker.call(method, params);
+    return this.runtime.call(method, params);
   }
   updateIndex(snapshot) {
     // Qoder is reached through its web service only; the local Qoder CLI stays hidden.
@@ -398,9 +398,9 @@ export class SessionSource {
         stamp(row.userMessageAt));
       const cwd = row.cwd || '/';
       const reader = this.threads.get(id);
-      if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.worker) {
+      if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.runtime) {
         reader.received = false;
-        reader.watch = this.worker.call('watch',{key:row.id});
+        reader.watch = this.runtime.call('watch',{key:row.id});
         void reader.watch.catch(()=>{});
       }
       if (previous && previous.projections.values.title === title &&
@@ -482,7 +482,7 @@ export class SessionSource {
     if (!child?.id || child.id === row.id || child.deviceId !== row.deviceId)
       throw Error('Agent 没有返回同一设备上的独立分叉会话');
     const childId = sessionId(child.id);
-    // The worker coalesces snapshots. Publish the child before DSH immediately
+    // The runtime coalesces snapshots. Publish the child before DSH immediately
     // opens and renames it, without ever issuing a second fork request.
     if (!this.rows.has(childId)) this.updateIndex(await this.call('index'));
     if (!this.rows.has(childId)) throw Error('已创建分叉，设备列表尚未同步，请刷新会话列表');
@@ -503,7 +503,7 @@ export class SessionSource {
     clearTimeout(thread.timer);
     thread.closed = true;
     for (const notify of thread.listeners) notify([]);
-    void this.worker?.call('unwatch', { key: thread.history.row.id }).catch(() => {});
+    void this.runtime?.call('unwatch', { key: thread.history.row.id }).catch(() => {});
   }
   acquire(id) {
     const row = this.rows.get(id)?.row;
@@ -698,7 +698,7 @@ export class SessionSource {
     clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);
     this.insightCache.clear();
-    this.worker?.close();
+    return this.runtime?.close();
   }
 }
 

@@ -1,13 +1,11 @@
 import claude from './brand/claude.png';
 import codex from './brand/codex.png';
 import deepseek from './brand/deepseek.png';
-import hermes from './brand/hermes.png';
 import kimi from './brand/kimi.png';
-import openclaw from './brand/openclaw.png';
 import qoder from './brand/qoder.png';
 
-// Official marks from native/macos/BrandAssets (see docs/brand-assets.md), scaled to 32 px.
-const marks = { claude, codex, deepseek, hermes, kimi, openclaw, qoder };
+// Official marks (see docs/brand-assets.md), scaled to 32 px.
+const marks = { claude, codex, deepseek, kimi, qoder };
 export function brandIcon(provider) {
   const key = String(provider || 'deepseek')
     .replace(/-local$/, '')

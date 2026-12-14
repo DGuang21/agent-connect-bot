@@ -6,12 +6,14 @@ import {
   dshSettings,
   interactionState,
   dshTasks,
+  dshWait,
   hub,
   open,
   pool,
   releaseCodexReader,
-} from '../src/native/service';
-import { native, emit } from '../src/native/platform';
+  readableError,
+} from './runtime/service';
+import { init, platformCall, emit } from './runtime/platform';
 import type { CachedConversation } from '../src/core/conversation-pool';
 import { ChatSync } from '../src/relay/sync';
 import { emptyConversation, type KimiClient } from '../src/core/kimi';
@@ -42,7 +44,7 @@ function features(key: string) {
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
     files: !!caps?.files,
     images: !!caps?.images,
-    model: entry?.conversation.model || caps?.models.find(m => m.isDefault)?.id,
+    model: entry?.conversation.model || caps?.models.find((m) => m.isDefault)?.id,
     effort: entry?.conversation.effort,
     approvals: [
       ...(entry?.conversation.interactions || []),
@@ -55,12 +57,17 @@ function features(key: string) {
       .filter(Boolean),
   };
 }
-// Only explicit desktop operations are accepted by the worker. All lookups
+// Only explicit desktop operations are accepted by the engine. All lookups
 // stay within the selected device, including multi-account Codex routing.
 const archiveUpdates = new Map<string, number>();
 async function studio(p: any): Promise<any> {
   const { action, key } = p;
-  if (action === 'tasks') return dshTasks().filter(t => p.all || !p.source || t.source === p.source || t.taskId === p.source).slice(-120).reverse();
+  if (action === 'waitTasks' && p.source && Array.isArray(p.keys)) return dshWait(p.source, p.keys);
+  if (action === 'tasks')
+    return dshTasks()
+      .filter((t) => p.all || !p.source || t.source === p.source || t.taskId === p.source)
+      .slice(-120)
+      .reverse();
   if (action === 'archives' || action === 'restoreArchive') {
     const device = hub.device(p.deviceId);
     if (device.access !== 'ready' || device.status !== 'online') throw Error('请先连接该设备');
@@ -71,7 +78,7 @@ async function studio(p: any): Promise<any> {
       const page = await client.archivePage(device.remoteId, p.cursor);
       if (version !== archiveUpdates.get(device.id)) throw Error('归档状态已变更');
       if (page.has_more && !page.next_page_token) throw Error('归档分页不完整');
-      const rows = page.items.map(item => sessionMetadata(device, item));
+      const rows = page.items.map((item) => sessionMetadata(device, item));
       hub.dropArchived(device, rows);
       return { rows, cursor: page.has_more ? page.next_page_token : undefined };
     }
@@ -79,9 +86,12 @@ async function studio(p: any): Promise<any> {
     const result = await client.unarchive(device.remoteId, p.remoteId);
     archiveUpdates.set(device.id, (archiveUpdates.get(device.id) || 0) + 1);
     if (hub.device(device.id).access !== 'ready') throw Error('设备连接已改变');
-    return hub.upsert(device, result || { id: p.remoteId, title: p.title, cwd: p.cwd, updated_at: p.updatedAt });
+    return hub.upsert(
+      device,
+      result || { id: p.remoteId, title: p.title, cwd: p.cwd, updated_at: p.updatedAt },
+    );
   }
-  if (action === 'access') return { ...dshSettings(), ai: await native('aiStatus') };
+  if (action === 'access') return { ...dshSettings(), ai: await platformCall('aiStatus') };
   if (action === 'accessSave')
     return command('saveSettings', {
       textDispatch: p.dispatch === true,
@@ -102,7 +112,7 @@ async function studio(p: any): Promise<any> {
         },
       });
     }
-    const agent = (await native<any[]>('localCatalog')).find((a) => a.id === p.id);
+    const agent = (await platformCall<any[]>('localCatalog')).find((a) => a.id === p.id);
     return {
       path: agent.path,
       fullAccess: agent.fullAccess,
@@ -144,7 +154,9 @@ async function studio(p: any): Promise<any> {
     device = hub.device(row.deviceId);
   if (action === 'contextFleet') {
     if (device.access !== 'ready' && !device.offlineCache) throw Error('设备未配对');
-    const tasks = dshTasks().filter(t => t.source === key || t.taskId === key).slice(-120);
+    const tasks = dshTasks()
+      .filter((t) => t.source === key || t.taskId === key)
+      .slice(-120);
     const client = clients[row.provider] as any;
     if (device.access !== 'ready' || device.status !== 'online' || !client.terminals) return { tasks };
     try {
@@ -257,20 +269,26 @@ async function studio(p: any): Promise<any> {
 const watches = new Map<string, () => void>();
 async function dispatch(method: string, params: any) {
   if (params?.mentionContext && ['send', 'steer', 'dshDispatch'].includes(method)) {
-    const { textDispatch, bound } = dshSettings(params.key);
+    const { textDispatch, bound, remoteTools } = dshSettings(params.key);
     if (!textDispatch && !params.dispatch && !bound)
       throw Error('当前会话未启用 Agent 调度，请在连接设置中开启后再提及远程 Agent');
     // Draft handoffs must keep the user's original text in the task journal.
-    if (method !== 'dshDispatch') params.text = params.mentionContext + params.text;
+    if (!remoteTools && method !== 'dshDispatch') params.text = params.mentionContext + params.text;
   }
   if (method === 'studio') return studio(params);
   if (method === 'features') return features(params.key);
   if (method === 'kimiAttachment') {
-    const row = hub.session(params.key), device = hub.device(row.deviceId);
-    const turn = pool.get(params.key)?.conversation.turns.find(t => t.turn_id === params.turn);
-    const item = turn?.items.find(i => i.item_id === params.item && i.type === 'user_message');
-    if (row.provider !== 'kimi' || device.status !== 'online' || device.access !== 'ready' ||
-        !item?.attachments?.some((a: any) => a.file_id === params.fileId)) throw Error('当前对话没有此附件');
+    const row = hub.session(params.key),
+      device = hub.device(row.deviceId);
+    const turn = pool.get(params.key)?.conversation.turns.find((t) => t.turn_id === params.turn);
+    const item = turn?.items.find((i) => i.item_id === params.item && i.type === 'user_message');
+    if (
+      row.provider !== 'kimi' ||
+      device.status !== 'online' ||
+      device.access !== 'ready' ||
+      !item?.attachments?.some((a: any) => a.file_id === params.fileId)
+    )
+      throw Error('当前对话没有此附件');
     return (clients.kimi as KimiClient).readAttachment(device.remoteId, params.fileId);
   }
   if (method === 'dshDispatch') {
@@ -326,7 +344,11 @@ async function dispatch(method: string, params: any) {
       params.options.skill = skill;
     }
     if (method === 'send' && params.options?.model)
-      validateModel((await pool.ready(entry)).capabilities.models, params.options.model, params.options.effort);
+      validateModel(
+        (await pool.ready(entry)).capabilities.models,
+        params.options.model,
+        params.options.effort,
+      );
     if (method === 'answer') {
       const pending = features(params.key).approvals.find((a) => a?.id === params.interaction);
       if (!pending || approvalIdentity(pending.request) !== params.expected)
@@ -335,10 +357,16 @@ async function dispatch(method: string, params: any) {
         pending.kind === 'question'
           ? questionReply(pending.request, params.reply)
           : decisionFor(pending, params.decision, params.scope, params.feedback);
-      const isAsync = pending.id.startsWith('async:') && !!pending.request.asyncTurn && row.provider.startsWith('codex');
+      const isAsync =
+        pending.id.startsWith('async:') && !!pending.request.asyncTurn && row.provider.startsWith('codex');
       return interactionState.submit(params.key, pending.id, isAsync, () =>
         isAsync
-          ? command('steer', { key: params.key, text: asyncReply(pending.request, body), messageId: params.messageId, options: params.options })
+          ? command('steer', {
+              key: params.key,
+              text: asyncReply(pending.request, body),
+              messageId: params.messageId,
+              options: params.options,
+            })
           : command('answer', { key: params.key, interaction: pending.id, body }),
       );
     }
@@ -393,7 +421,7 @@ async function dispatch(method: string, params: any) {
     if (!closed && !timer) timer = setTimeout(publish, lastFeatures ? 64 : 12);
   }
   try {
-    const cached = await native<CachedConversation | null>('conversationCacheRead', {
+    const cached = await platformCall<CachedConversation | null>('conversationCacheRead', {
       key,
     }).catch(() => null);
     if (closed) return null;
@@ -430,11 +458,67 @@ async function dispatch(method: string, params: any) {
     throw error;
   }
 }
-Object.assign(globalThis, {
-  agentDispatch(id: string, method: string, raw: string) {
-    void dispatch(method, JSON.parse(raw)).then(
-      (result) => emit('response', { id, result: result ?? null }),
-      (error) => emit('response', { id, error: error instanceof Error ? error.message : String(error) }),
-    );
-  },
-});
+
+const commands = new Set([
+  'boot',
+  'index',
+  'watch',
+  'unwatch',
+  'history',
+  'send',
+  'steer',
+  'stop',
+  'answer',
+  'features',
+  'dshDispatch',
+  'workspaceDiff',
+  'quotas',
+  'tokenStats',
+  'refresh',
+  'more',
+  'create',
+  'sessionAction',
+  'login',
+  'desktopLogin',
+  'verify',
+  'pair',
+  'studio',
+  'phoneState',
+  'kimiAttachment',
+  'mapModel',
+  'codexAccounts',
+  'cancelLogin',
+  'dshRemoteSave',
+  'localAgent',
+  'shutdown',
+]);
+
+export function activate(onEvent: (kind: string, data: any) => void, system: (args: any) => any) {
+  const env = init(onEvent, system, command);
+  let stopping = false;
+  return {
+    async call(method: string, params: any = {}) {
+      if (stopping || !commands.has(method) || method === 'shutdown') throw Error('不支持的操作');
+      const p = structuredClone(params);
+      try {
+        if (method === 'tokenStats') return env.usage.stats(p, command, env.flags);
+        if (method === 'mapModel') return env.usage.map(p);
+        if (method === 'phoneState') return env.phoneInfo();
+        return structuredClone((await dispatch(method, p)) ?? null);
+      } catch (error) {
+        throw Error(readableError(error));
+      }
+    },
+    async close() {
+      if (stopping) return;
+      stopping = true;
+      try {
+        for (const stop of watches.values()) stop();
+        watches.clear();
+        await command('shutdown', {});
+      } finally {
+        env.close();
+      }
+    },
+  };
+}

@@ -1,7 +1,7 @@
 import { runTool } from './studio.mjs';
 import { draftTargets, dispatchDraft, workspaceTarget } from './draft-routing.mjs';
 // Authenticated owner-only raw endpoints. All device RPC arguments are selected
-// here; a renderer cannot forward arbitrary worker commands.
+// here; a renderer cannot forward arbitrary runtime commands.
 // Qoder is reached through its web service only; the local Qoder CLI is not offered.
 const LOCAL_ONLY = new Set(['qoder']);
 export function registerPreferences(ctx, source) {

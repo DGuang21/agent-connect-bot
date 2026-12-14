@@ -67,10 +67,3 @@ DSH 实际已有 26 个原生 checkpoint，其中 18 个有正用量，互斥桶
 核验版本 `ff0a51a3713eb13f9b63f9ad2034858c85d9cf61`。它有自己的代理计量数据库，也会解析 Codex JSONL、Kimi 日志、DSH zstd 会话日志补历史；并非所有数字都来自客户端原生统计接口。其归一化、替换累计值和去重思路可参考，日志导入与代理采集未复制到本项目。
 
 依据：[Codex 日志导入器](https://github.com/farion1231/cc-switch/blob/ff0a51a3713eb13f9b63f9ad2034858c85d9cf61/src-tauri/src/services/session_usage_codex.rs)、[Kimi 导入器](https://github.com/farion1231/cc-switch/blob/ff0a51a3713eb13f9b63f9ad2034858c85d9cf61/src-tauri/src/services/session_usage_kimi.rs)、[DSH 导入器](https://github.com/farion1231/cc-switch/blob/ff0a51a3713eb13f9b63f9ad2034858c85d9cf61/src-tauri/src/services/session_usage_dsh.rs)。
-
-## 验收
-
-- 最新 70 项 TS 测试、typecheck、lint、原生统计 / desktop selftest、Release 构建和 codesign 校验通过。
-- 原生 selftest 覆盖 DSH 互斥桶、版本拒绝、继承 fork 排除、摘要指纹，以及 ACP / 原生明细去重；TS 覆盖原生通知被动采集、空值/错误分类、缺失缓存不当零、ACP 两种缓存口径。
-- 本机只读摘要实测 804 条记录、2 个来源、无错误，约 282 ms。运行中的 Codex / Hermes 有可读摘要；Kimi 明确显示无全局汇总。DSH 未独立运行，不加入当前统计。
-- 已更新 `/Users/daguang/Applications/Agent Connect.app` 并重启。安装版统计页最终显示 m1 的 391 个、mbp m3 的 39 个会话索引均可读，来源明确标记“个人套餐接口可读 · 返回额度占比，未提供 Token 拆分”；本机也显示实际抽样状态。已知费用与中点估算仍分清，不把缺失输入/输出/缓存伪造为真实数值。

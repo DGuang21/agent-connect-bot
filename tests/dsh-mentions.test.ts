@@ -74,7 +74,10 @@ test('native DSH mention exposes only paired online matches and confirms one bat
   assert.equal(f.approvals.length, 0);
   await f.input('@Agent 并行检查');
   assert.equal(f.writes.length, 0);
-  const result = JSON.parse(await f.run('send', [a, b]));
+  const result = JSON.parse(await f.run('send', [a, { ...b, model: 'slax/claude-opus-5.5', effort: 'high' }]));
+  assert.equal(f.writes[1].model, 'slax/claude-opus-5.5');
+  assert.equal(f.writes[1].effort, 'high');
+  assert.match(f.approvals[0].reason, /claude-opus-5.5/);
   assert.equal(f.approvals.length, 1);
   assert.match(f.approvals[0].reason, /审查项目 A/);
   assert.equal(f.writes.length, 2);

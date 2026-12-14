@@ -9,12 +9,12 @@ import { color } from './theme';
 
 // Opened by the agent-connect://connect deep link from the system camera.
 export default function Connect() {
-  const { ticket = '' } = useLocalSearchParams<{ ticket?: string; server?: string }>(), { pair } = useRelay();
-  const started = useRef(''), [error, setError] = useState('');
+  const { ticket = '', '#': secret = '' } = useLocalSearchParams<{ ticket?: string; '#'?: string }>(), { pair } = useRelay();
+  const started = useRef<string | null>(null), [error, setError] = useState('');
   useEffect(() => {
     if (started.current === ticket) return; started.current = ticket;
-    void pair(pairingLink(ticket)).then(() => router.dismissAll(), e => setError(errorMessage(e)));
-  }, [ticket, pair]);
+    void pair(pairingLink(ticket, secret)).then(() => router.dismissAll(), e => setError(errorMessage(e)));
+  }, [ticket, secret, pair]);
   return <View style={{ flex: 1, backgroundColor: color.grouped }}>
     <Stack.Screen options={{ title: '连接 Mac' }} />
     <Empty busy={!error} icon="warning" title={error ? '无法完成配对' : '正在连接你的 Mac'} detail={error || '正在验证配对信息，对话随后自动同步。'}>

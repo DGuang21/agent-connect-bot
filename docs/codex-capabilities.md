@@ -2,7 +2,7 @@
 
 对照对象：codex-cli 0.155.1 的 app-server 协议。我们在 `initialize` 时声明了 `experimentalApi: true`，所以以实验版 schema 为准（`codex app-server generate-json-schema --experimental`）：ClientRequest 164 个，ServerRequest 11 个，ServerNotification 82 个。稳定版 schema 只有 110 个 ClientRequest，里面没有 `thread/rollback`、`collaborationMode/list` 和 review 的 `delivery: detached`，但实验连接仍然接受它们。
 
-代码位置：协议映射在 `src/core/codex.ts`，传输层在 `src/core/codex-stream.ts`，审批卡片在 `native/macos/ChatView.swift` 的 `ApprovalCard`。
+代码位置：协议映射在 `src/core/codex.ts`，传输层在 `src/core/codex-stream.ts`，审批通过 `dsh-plugin/controls.ts` 和 `dsh-plugin/client.jsx` 接入 DSH。
 
 ## 服务端请求（ServerRequest）
 
@@ -17,12 +17,12 @@
 | `item/tool/requestUserInput` | 服务端请求 | 是 | `answer` | 问题卡片，含"其他"自由输入 |
 | `mcpServer/elicitation/request` | 服务端请求 | 部分（新增） | `codexInteraction`、`elicitationAccept` | 所有模式都能展示、拒绝（decline）和取消（cancel）。`url` 模式（仅 http/https）可以打开链接后点"已完成"接受；字段为空的表单可以接受。带字段的表单和 `openai/userVerification` 需要到 Codex 桌面端处理 |
 | `execCommandApproval`、`applyPatchApproval` | 服务端请求（旧版） | 是（新增） | `answer` | 映射为 `approved`、`approved_for_session`、`denied`、`abort` |
-| `item/tool/call` | 服务端请求 | 自动回复（新增，仅本机） | `codexAutomaticReply` | 我们没有注册动态工具，回复 `success: false` |
+| `item/tool/call` | 服务端请求 | 远程实验支持 | `CodexClient.observeUsage`、`RemoteTools` | 仅在启用协作的新远程线程注册 `agent_connect`。本机未注册工具返回失败 |
 | `currentTime/read` | 服务端请求（实验） | 自动回复（新增，仅本机） | `codexAutomaticReply` | 回复本机 Unix 秒 |
 | `account/chatgptAuthTokens/refresh` | 服务端请求 | 自动拒绝（新增，仅本机） | `codexAutomaticReply` | 我们不托管主机的登录令牌 |
 | `attestation/generate` | 服务端请求 | 自动拒绝（新增，仅本机） | `codexAutomaticReply` | 初始化时没有声明 `requestAttestation`，正常情况下不会收到 |
 
-自动回复只发在本机 `codex-local` 连接上，因为那个 app-server 进程是本应用独占的。远程主机经 chatgpt.com 中转，Codex 桌面端可能同时在线，所以这些请求留给桌面端回复，避免抢答或回错。
+本机私有连接会应答未注册的工具。共享远程连接只处理本插件的 `agent_connect` 动态工具，其他工具调用由相应客户端处理。
 
 ## 通知（ServerNotification）
 
@@ -87,4 +87,3 @@
 - 旧版 `execCommandApproval`、`applyPatchApproval` 审批。
 - 本机连接自动回复 `item/tool/call`、`currentTime/read`、`account/chatgptAuthTokens/refresh`、`attestation/generate` 和未知请求。
 - 通知：`item/fileChange/outputDelta`、`item/fileChange/patchUpdated`、`item/mcpToolCall/progress`、`item/reasoning/summaryPartAdded`、`thread/settings/updated`、`model/rerouted`、`warning`、`guardianWarning`、MCP 启动失败、`thread/archived`、`thread/deleted`。`error` 和 `turn.error` 改为在时间线中显示。
-- Swift `ApprovalCard` 读取以下可选字段：`title`、`session_scope`、`can_approve`、`approve_label`、`remember_label`、`remember_detail`、`link`、`permissions_text`。新增"允许并记住"按钮和"在浏览器中打开"链接。
