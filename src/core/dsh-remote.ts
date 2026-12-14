@@ -4,6 +4,8 @@ import type { StdioRPC } from './stdio';
 import { dshHistory } from './dsh-history';
 import type { UsageRecord } from './usage';
 
+type Reading = { sessionId: string; completedTurn: number; readTurn: number; manualUnread: boolean };
+const isUnread = (r: Reading) => r.manualUnread || r.completedTurn > r.readTurn;
 type Config = { url: string; name: string };
 type IO = { load(): Promise<Config | null>; save(value: Config | null): Promise<void>; connect(): Promise<StdioRPC>; uuid(): string };
 type State = { records: Map<number, any>; cursor: number; before: number; hasMore: boolean; live?: { id: string; turn: number; text: string; reasoning: string; index: number; blocks: Map<number, { type: string; text: string }> }; publish?: () => void };
@@ -18,6 +20,8 @@ export class DSHRemoteClient implements ChatAgent {
   private archiveIds = new Set<string>();
   private stops = new Set<() => void>();
   private generation = 0;
+  private readings?: Map<string, Reading>;
+  onReading?: (device: string, session: string, unread: boolean, manual: boolean) => void;
   onUsage?: (records: UsageRecord[]) => void;
   get authorized() { return !!this.config; }
   get publicConfig() { return this.config ? { configured: true, name: this.config.name, origin: new URL(this.config.url).origin } : { configured: false }; }
@@ -38,7 +42,12 @@ export class DSHRemoteClient implements ChatAgent {
       const url = this.config.url, generation = this.generation;
       const pending = this.io.connect().then(async rpc => {
         if (generation !== this.generation) { rpc.close(); throw new Error('连接已取消'); }
-        rpc.subscribeClose(() => { if (this.connection === pending) this.connection = undefined; });
+        rpc.subscribeClose(() => {
+          if (this.connection === pending) { this.connection = undefined; this.readings = undefined; }
+        });
+        rpc.subscribe?.(m => {
+          if (this.connection === pending && m.method === 'sessionStatus') this.receiveReading(m.params);
+        });
         try { await rpc.rpc('configure', { url }); return rpc; } catch (e) { rpc.close(); throw e; }
       }).catch(e => { if (this.connection === pending) this.connection = undefined; throw e; });
       this.connection = pending;
@@ -65,10 +74,34 @@ export class DSHRemoteClient implements ChatAgent {
       if (index?.ids) this.archiveIds = new Set(index.ids);
       this.rows = list.items || [];
       return { devices: [{ device_id: this.deviceID, alias: this.config.name, status: 'online' }] };
-    } catch { return { devices: [] }; }
+    } catch (error) {
+      if (this.config && this.rows.length && !/401|403|失效|登录|授权/.test(String(error)))
+        return { devices: [{ device_id: this.deviceID, alias: this.config.name, status: 'offline' }] };
+      return { devices: [] };
+    }
+  }
+  private receiveReading(value: any) {
+    if (value?.type === 'disconnected') { this.readings = undefined; return; }
+    if (value?.type === 'baseline' && Array.isArray(value.items)) this.readings = new Map();
+    const states = this.readings;
+    if (!states) return;
+    for (const state of value.type === 'baseline' ? value.items : [value.state]) {
+      if (typeof state?.sessionId !== 'string' || state.sessionId.startsWith('agent-connect-')
+          || !Number.isSafeInteger(state.completedTurn) || !Number.isSafeInteger(state.readTurn)) continue;
+      states.set(state.sessionId, state);
+      this.onReading?.(this.deviceID, state.sessionId, isUnread(state), !!state.manualUnread);
+    }
+  }
+  async setRead(device: string, session: string, read: boolean) {
+    if (!this.readings || device !== this.deviceID || session.startsWith('agent-connect-')) return false;
+    const state = this.readings.get(session);
+    const action = read ? { type: 'read', throughTurn: state?.completedTurn ?? 0 } : { type: 'unread' };
+    await (await this.connect()).rpc('call', { endpoint: 'sessionStatus/mark', args: { sessionId: session, action } });
+    return true;
   }
   private session(row: any): Session {
-    return { id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
+    const state = this.readings?.get(row.sessionId);
+    return { ...(state && { unread: isUnread(state), manualUnread: state.manualUnread }), id: row.sessionId, title: row.projections?.values?.title || 'DSH · ' + row.sessionId.slice(0, 8), cwd: row.cwd || '', updated_at: new Date(row.updatedAt || Date.now()).toISOString(), activity: row.running ? 'turn' : 'idle' };
   }
   async sessions(_device: string) { this.emitUsage(this.rows); return { items: this.rows.filter(r => !this.archiveIds.has(r.sessionId)).map(row => this.session(row)), has_more: false }; }
   async archivePage(_device: string) {
@@ -216,5 +249,5 @@ export class DSHRemoteClient implements ChatAgent {
     s.before = Math.min(...s.records.keys()); s.hasMore = page.hasMore === true; s.publish?.();
     return dshHistory({ ...page, records: [...s.records.values()].sort((a, b) => a.seq - b.seq).map(event => ({ type: 'event', event })) });
   }
-  suspend() { this.generation++; for (const stop of [...this.stops]) stop(); void this.connection?.then(rpc => rpc.close()).catch(() => {}); this.connection = undefined; }
+  suspend() { this.generation++; this.readings = undefined; for (const stop of [...this.stops]) stop(); void this.connection?.then(rpc => rpc.close()).catch(() => {}); this.connection = undefined; }
 }

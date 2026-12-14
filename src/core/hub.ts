@@ -1,4 +1,4 @@
-import type { Device, Frame, Item, Session } from './kimi';
+import { interrupted, type Device, type Frame, type Item, type Session } from './kimi';
 import { classifyFailure } from './request-governor';
 
 export const providers = [
@@ -26,8 +26,8 @@ export type HubAdapter = {
   /** The listing reads files on this Mac, so it stays accurate while the agent itself is off. */
   readonly listsOffline?: boolean;
 };
-export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; loading: boolean; error?: string; syncedAt?: string };
-export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean };
+export type HubDevice = { id: string; provider: ProviderID; remoteId: string; name: string; status: string; access: 'ready' | 'pairing-required' | 'unknown'; offlineCache?: boolean; reconnecting?: boolean; loading: boolean; error?: string; syncedAt?: string };
+export type HubSession = { id: string; remoteId: string; provider: ProviderID; deviceId: string; title: string; preview: string; cwd: string; updatedAt: string; userMessageAt?: string; isRunning: boolean; needsAttention: boolean; cached: boolean; unread?: boolean; manualUnread?: boolean; readVersion?: number; completionId?: string; completionFailed?: boolean };
 export type HubAccount = { id: ProviderID; connected: boolean; authorized: boolean; error?: string };
 export type HubSnapshot = { accounts: HubAccount[]; devices: HubDevice[]; sessions: HubSession[]; hasMore: boolean; refreshing: boolean };
 const errorText = (e: unknown) => e instanceof Error ? e.message.replace(/^initialize 超时.*$/, '连接超时，请确认主机在线并已完成配对') : '连接失败，请重试';
@@ -71,21 +71,31 @@ export class AgentHub {
   // login, revoked access). Periodic refreshes skip them until a user action.
   private authBlocked = new Map<ProviderID, number>();
   private generations = new Map<ProviderID, number>();
+  // A dropped socket is visible immediately, without removing the device
+  // from discovery or shutting down the watcher that reconnects it.
+  private disconnected = new Set<string>();
+  connection(id: string, connected: boolean) {
+    if (!this.devices.has(id) || connected === !this.disconnected.has(id)) return;
+    if (connected) this.disconnected.delete(id); else this.disconnected.add(id);
+    this.emit();
+  }
   private refreshing = false;
   private refreshTask?: Promise<void>;
   constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void,
     private enabled: (id: ProviderID) => boolean = () => true) {}
   snapshot(): HubSnapshot {
+    const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache)
+      .map(d => d.status === 'online' && this.disconnected.has(d.id) ? { ...d, status: 'offline', reconnecting: true } : d);
     const visible = [...this.sessions.values()].filter(s => {
       const d = this.devices.get(s.deviceId);
-      return d && (d.access === 'ready' || d.offlineCache) && (s.provider !== 'deepseek' || d.status === 'online');
+      return d && (d.access === 'ready' || d.offlineCache) && (s.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
     });
     // A Codex thread id is a global UUID. When this Mac is also paired as a remote
     // host, the same thread arrives from the relay and from the local app-server;
     // keep the local row while the local Codex is online.
     const local = new Set(visible.filter(s => s.provider === 'codex-local' && this.devices.get(s.deviceId)?.status === 'online').map(s => s.remoteId));
     const sessions = visible.filter(s => s.provider !== 'codex' || !local.has(s.remoteId));
-    return { accounts: [...this.accounts.values()], devices: [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online'), sessions: sessions.sort(byUserMessage), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
+    return { accounts: [...this.accounts.values()], devices, sessions: sessions.sort(byUserMessage), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {
@@ -142,7 +152,8 @@ export class AgentHub {
             const id = identity(account.id, d.device_id); found.add(id);
             const access = account.id !== 'codex' || d.pairing === 'paired' ? 'ready' : d.pairing === 'unknown' ? 'unknown' : 'pairing-required';
             const prior = this.devices.get(id);
-            const offlineCache = access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache);
+            const offlineCache = (access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache))
+              || (account.id === 'deepseek' && d.status === 'offline' && prior?.access === 'ready');
             const reconnected = prior?.status === 'offline' && d.status === 'online' && access === 'ready';
             if (reconnected || (access === 'ready' && account.id === 'codex' && this.failures.get(id)?.retryAt === Infinity))
               this.failures.delete(id);
@@ -155,6 +166,7 @@ export class AgentHub {
           const missed = new Set(unavailable?.map(d => identity(account.id, d.device_id)));
           for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) {
             d.status = 'offline';
+            if (account.id === 'deepseek') d.offlineCache = false;
             this.emptyListings.delete(d.id);
             if (account.id === 'codex') {
               // A successful but partial /environments response can omit the
@@ -172,8 +184,10 @@ export class AgentHub {
         } catch (e) {
           if (generation !== this.generations.get(account.id)) return;
           account.error = errorText(e);
-          const fatal = classifyFailure(e).kind === 'fatal';
+          const failure = classifyFailure(e).kind, fatal = failure === 'fatal';
           if (fatal) this.authBlocked.set(account.id, Date.now());
+          if (account.id !== 'codex' && failure === 'retry')
+            for (const d of this.devices.values()) if (d.provider === account.id && d.access === 'ready') d.status = 'offline';
           if (account.id === 'codex') for (const d of this.devices.values()) {
             if (d.provider !== account.id || (d.access !== 'ready' && !d.offlineCache)) continue;
             this.emptyListings.delete(d.id);
@@ -197,9 +211,16 @@ export class AgentHub {
     if (!this.accounts.get(device.provider)?.authorized) { device.error = '需要完成设备验证与配对'; this.emit(); return; }
     this.loadingDevices.add(id); device.loading = true; device.error = undefined; this.emit();
     try {
+      // A receipt or completion can arrive on the live socket while the list is in flight.
+      const versions = new Map([...this.sessions].filter(([,s]) => s.deviceId === id).map(([key,s]) => [key,s.readVersion]));
       const page = await this.adapters[device.provider]!.sessions(device.remoteId, cursor);
       if (generation !== this.generations.get(device.provider) || this.devices.get(id) !== device || device.access !== 'ready' || !this.listable(id)) return;
-      for (const session of page.items) this.upsert(device, session, false);
+      for (const session of page.items) {
+        const key = identity(device.provider, device.remoteId, session.id);
+        const current = this.sessions.get(key);
+        const newer = current && versions.get(key) !== current.readVersion;
+        this.upsert(device, newer ? { ...session, unread: current.unread, manualUnread: current.manualUnread } : session, false);
+      }
       if (!cursor) {
         const codex = device.provider === 'codex' || device.provider === 'codex-local';
         // A restarting app-server can return one empty thread/list. Wait for
@@ -226,6 +247,7 @@ export class AgentHub {
     finally { device.loading = false; this.loadingDevices.delete(id); this.emit(); }
   }
   async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
+  online(id: string) { return this.devices.get(id)?.status === 'online' && !this.disconnected.has(id); }
   findDevice(id: string) { return this.devices.get(id); }
   findSession(id: string) { return this.sessions.get(id); }
   device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
@@ -233,8 +255,18 @@ export class AgentHub {
   upsert(device: HubDevice, session: Session, emit = true) {
     const value = sessionMetadata(device, session);
     const id = value.id;
-    value.unread = session.unread ?? this.sessions.get(id)?.unread;
     const previous = this.sessions.get(id);
+    // Providers without a receipt API can still signal a background completion.
+    // A cold list or a replayed transcript alone is never a completion.
+    const finished = previous?.isRunning && session.activity != null && !value.isRunning && !value.needsAttention
+      && !['interrupted', 'cancelled', 'canceled', 'aborted', 'stopped'].includes(session.activity);
+    value.unread = session.unread ?? (finished ? true : previous?.unread);
+    value.manualUnread = value.unread ? session.manualUnread ?? previous?.manualUnread : undefined;
+    value.completionId = previous?.completionId;
+    value.completionFailed = value.unread ? previous?.completionFailed : undefined;
+    const changed = (finished && session.unread === undefined) || value.unread !== previous?.unread
+      || value.manualUnread !== previous?.manualUnread;
+    value.readVersion = changed ? (previous?.readVersion ?? 0) + 1 : previous?.readVersion;
     value.userMessageAt = previous?.userMessageAt || previous?.updatedAt || value.updatedAt;
     if (previous && (Object.keys(value) as (keyof HubSession)[]).every(key => value[key] === previous[key])) return previous;
     this.sessions.set(id, value); if (emit) this.emit(); return value;
@@ -300,10 +332,35 @@ export class AgentHub {
       if (complete || (newestFirst && items.length > 0 && Number.isFinite(at) && at >= oldest)) this.sessions.delete(id);
     }
   }
-  setRead(id: string, read: boolean) { const row = this.sessions.get(id); if (row && row.unread !== !read) { row.unread = !read; this.emit(); } }
+  setRead(id: string, read: boolean, manual = false) {
+    const row = this.sessions.get(id);
+    if (!row || (row.unread === !read && (!manual || row.manualUnread || read))) return;
+    this.sessions.set(id, { ...row, unread: !read, manualUnread: !read && manual ? true : undefined,
+      completionFailed: read ? undefined : row.completionFailed, readVersion: (row.readVersion ?? 0) + 1 });
+    this.emit();
+  }
+  // A single main turn can reach the device watcher, the desktop and multiple
+  // phones. Replaying any of them must never re-light an acknowledged turn.
+  observeReading(id: string, frame: Frame) {
+    if (frame.history_replay || (frame.agent_id && frame.agent_id !== 'main')) return;
+    if (frame.type === 'read_state' && typeof frame.unread === 'boolean') {
+      this.setRead(id, !frame.unread);
+      return;
+    }
+    const t = frame.turn;
+    if (frame.type !== 'turn.ended' || !t?.turn_id || interrupted(t) || t.kind === 'system') return;
+    // Claude uses a per-session synthetic ID for its terminal event.
+    const turn = t.turn_id.startsWith('run:') ? t.turn_id + ':' + t.ordinal : t.turn_id;
+    const failed = t.status === 'failed' || t.outcome === 'failed';
+    const row = this.sessions.get(id);
+    if (!row || turn === row.completionId) return;
+    this.sessions.set(id, { ...row, unread: true, completionId: turn,
+      completionFailed: failed || undefined, readVersion: (row.readVersion ?? 0) + 1 });
+    this.emit();
+  }
   forget(provider: ProviderID) {
     this.generations.set(provider, (this.generations.get(provider) || 0) + 1);
-    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
+    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.disconnected.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
     for (const s of this.sessions.values()) if (s.provider === provider) this.sessions.delete(s.id);
     this.authBlocked.delete(provider);
     if (this.enabled(provider)) this.accounts.set(provider, { id: provider, connected: false, authorized: false });

@@ -8,9 +8,10 @@ export class BackgroundConnections {
   private entries = new Map<string, { stop?: () => void; status: string }>();
   constructor(private client: (device: HubDevice) => ChatAgent,
     private frame: (device: HubDevice, frame: Frame) => void,
-    private connected?: (device: HubDevice) => void) {}
+    private connected?: (device: HubDevice) => void,
+    private availability?: (device: HubDevice, online: boolean) => void) {}
   reconcile(devices: HubDevice[]) {
-    const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && d.status === 'online');
+    const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && (d.status === 'online' || d.reconnecting));
     const allowed = new Set(ready.map(d => d.id));
     for (const [id, entry] of this.entries) if (!allowed.has(id)) { this.entries.delete(id); entry.stop?.(); }
     for (const device of ready) {
@@ -23,6 +24,7 @@ export class BackgroundConnections {
           if (this.entries.get(device.id) !== entry) return;
           const ready = status === '已连接' && entry.status !== status;
           entry.status = status;
+          if (status !== '正在连接') this.availability?.(device, status === '已连接');
           if (ready) this.connected?.(device);
         });
     }

@@ -92,12 +92,39 @@ test('Codex read revisions update in device subscriptions and while a chat is lo
     return {};
   } };
   const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  const notices: any[] = [];
+  client.onReading = (device, frame) => notices.push([device, frame]);
   let stopDevice = () => {}, stopChat = () => {};
   await new Promise<void>(resolve => { stopDevice = client.watch('local', undefined, () => {}, status => { if (status === '已连接') resolve(); }); });
   changed('background'); await client.setRead('local', 's', true);
   assert.equal(writes[0].expectedRevision, 'background');
+  for (const listener of listeners) listener({ method: 'turn/completed', params: { threadId: 'other', turn: { id: 'done', status: 'completed' } } });
+  assert.deepEqual(notices.map(([device, f]) => [device, f.type, f.session_id]), [
+    ['local', 'read_state', 's'], ['local', 'turn.ended', 'other'],
+  ]);
   await new Promise<void>(resolve => { stopChat = client.watch('local', 's', () => {}, status => { if (status === '已连接') resolve(); }); });
   await client.setRead('local', 's', true); assert.equal(writes[1].expectedRevision, 'during-load');
   await client.setRead('local', 's', true); assert.equal(writes.length, 2);
   stopDevice(); stopChat();
+});
+
+test('Codex reconnect applies only offline marks for the same device and the same receipt', async () => {
+  let revision = 'seen';
+  const writes: any[] = [];
+  const stream: any = { subscribe: () => () => {}, subscribeClose: () => () => {}, rpc: async (method: string, p: any) => {
+    if (method === 'thread/list') return { data: [{ id: 's', updatedAt: 10 }], readStates: { s: { revision, firstUnread: { type: 'turn' } } } };
+    assert.equal(method, 'thread/readState/update');
+    writes.push(p); return { readState: { revision: 'acked', firstUnread: null } };
+  } };
+  const client = new CodexClient({} as any, { available: async () => true, connect: async () => stream });
+  await client.sessions('one');
+  client.deferRead('one','s',true);
+  await client.sessions('two');
+  assert.equal(writes.length, 0);
+  assert.equal((await client.sessions('one')).items[0].unread,false);
+  assert.equal(writes[0].expectedRevision,'seen');
+  client.deferRead('one','s',true);
+  revision='new';
+  assert.equal((await client.sessions('one')).items[0].unread,true);
+  assert.equal(writes.length,1);
 });

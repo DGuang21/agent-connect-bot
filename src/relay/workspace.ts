@@ -2,6 +2,7 @@ import { noCapabilities, type AgentCapabilities, type Attachment, type ChatAgent
 import type { AgentHub, HubSnapshot } from '../core/hub';
 import { emptyConversation, interrupted, reduceFrame, retainReplies, type Turn, type Conversation, type Frame } from '../core/kimi';
 import { InteractionState, checkedAsyncReply, questionsFor } from '../core/questions';
+import { codexWindow } from '../core/codex-history';
 import { ChatSync, SnapshotSync } from './sync';
 import { previewTurns } from './preview';
 import { leadingThrottle } from '../core/throttle';
@@ -138,12 +139,13 @@ export class RelayWorkspace {
     const update = leadingThrottle(() => { if (current()) this.publish(peer, r); }, 40, Date.now, r);
     // Keep provisional data out of the live reducer. A stale cache read must
     // not replace a newer snapshot, revive a prompt, or follow another peer.
-    let prior: Turn[] | undefined, readDone = !this.cache;
+    let prior: Turn[] | undefined = previous?.turns, readDone = !this.cache;
     const restore = () => {
       if (!r.ready || !prior?.length) return;
-      const turns = retainReplies(r.conversation.turns, prior);
+      const live = retainReplies(r.conversation.turns, prior, r.codex);
+      const turns = r.codex ? codexWindow(live, prior, r.conversation.hasMore) : live;
       prior = undefined;
-      if (turns.some((turn, i) => turn !== r.conversation.turns[i])) {
+      if (turns.length !== r.conversation.turns.length || turns.some((turn, i) => turn !== r.conversation.turns[i])) {
         r.conversation = { ...r.conversation, turns };
         update();
       }
@@ -160,7 +162,7 @@ export class RelayWorkspace {
       if (!current()) return;
       const turns = cached?.turns;
       fillSettings(cached);
-      prior = turns; readDone = true;
+      prior = prior ?? turns; readDone = true;
       if (r.ready) {
         restore();
         this.cache?.save(key, r);
@@ -178,13 +180,14 @@ export class RelayWorkspace {
       if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
       if (frame.session_id !== s.remoteId) return;
       if (frame.type === 'item.started' || frame.type === 'turn.started') this.hub.observePrompt(key, frame);
+      if (frame.type === 'turn.ended' || frame.type === 'read_state') this.hub.observeReading(key, frame);
       r.conversation = reduceFrame(r.conversation, frame);
       if (frame.type === 'turns') {
         const first = !r.ready;
         r.ready = true; r.preview = undefined; restore();
         if (first && readDone) this.cache?.save(key, r);
       }
-      if ((frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) ||
+      if ((frame.type === 'turn.ended' && (r.ready || interrupted(frame.turn))) || (r.codex && r.ready && frame.type === 'turn.started') ||
           (r.ready && frame.type === 'model')) this.cache?.save(key, r);
       if (frame.type === 'turn.started' || frame.type === 'turn.ended' || frame.type === 'interaction') this.hub.activity(key, r.conversation.turns.some(t => t.status === 'running'), r.conversation.interactions.length > 0);
       if (r.ready || frame.type === 'turns.failed') update();
@@ -224,11 +227,14 @@ export class RelayWorkspace {
       }
       case 'sessionAction': case 'readState': case 'mcpStatus': case 'artifact': {
         const key = str('key'), row = this.hub.session(key), d = this.hub.device(row.deviceId);
-        if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备尚未连接');
+        const offlineRead = method === 'readState' && (d.access === 'ready' || d.offlineCache);
+        if (!offlineRead && (d.access !== 'ready' || d.status !== 'online')) throw new Error('设备尚未连接');
         if (!this.bridge) throw new Error('Client 尚未开放此操作');
         if (method === 'sessionAction') { const action = str('action', 20); if (!['archive', 'delete', 'fork', 'rename'].includes(action)) throw new Error('会话操作无效'); return this.bridge(method, { key, action, value: action === 'rename' ? str('value', 200) : undefined }); }
         if (method === 'artifact') return this.bridge(method, { key, path: str('path') });
-        return this.bridge(method, { key, read: p.read !== false });
+        if (p.readVersion !== undefined && (!Number.isSafeInteger(p.readVersion) || p.readVersion < 0))
+          throw new Error('会话已读版本无效');
+        return this.bridge(method, { key, read: p.read !== false, readVersion: p.readVersion });
       }
       case 'refresh': void this.hub.refresh(true); return null;
       case 'more': await this.hub.loadMore(); return null;
@@ -301,7 +307,10 @@ export class RelayWorkspace {
         await client.steer(d.remoteId, s.remoteId, text, str('messageId', 100));
         this.hub.userSent(key, submittedAt);
       }
-      if (method === 'stop') await client.abort(d.remoteId, s.remoteId);
+      if (method === 'stop') {
+        if (r.codex && r.ready && r.conversation.turns.length) this.cache?.save(key, r);
+        await client.abort(d.remoteId, s.remoteId);
+      }
       if (method === 'answer') {
         const id = str('interaction', 256);
         const pending = r.conversation.interactions.find(i => i.interaction_id === id);

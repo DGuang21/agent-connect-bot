@@ -453,6 +453,13 @@
   height: 16px;
   border-radius: 4px;
 }
+.ac-row-offline {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: .76;
+}
 /* Keep the scheduled-task clock in the shared idle seat when present. */
 [data-ac-agent-mark] {
   display: block;

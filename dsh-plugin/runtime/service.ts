@@ -49,6 +49,8 @@ const codexIO: CodexIO = {
 const remote = { kimi: new KimiClient(kimiIO), codex: new CodexClient(codexIO) };
 let activeCodex: CodexClient | CodexAccounts = remote.codex;
 const dsh = new DSHRemoteClient({ load: () => base.load('dsh-remote'), save: value => base.save('dsh-remote', value), connect: () => processRPC('deepseek-remote'), uuid: base.uuid });
+dsh.onReading = (device, session, unread, manual) =>
+  hub.setRead(JSON.stringify(['deepseek', device, session]), !unread, manual);
 dsh.onUsage = records => emit('usageRecords', { records });
 const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
   ...remote,
@@ -68,6 +70,11 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
 };
 for (const client of Object.values(clients)) shareConversations(client);
 for (const provider of ['codex', 'codex-local'] as const) {
+  (clients[provider] as CodexClient).onReading = (device, frame) => {
+    const key = JSON.stringify([provider, device, frame.session_id]);
+    hub.observeReading(key, frame);
+    if (frame.type === 'turn.ended') hub.activity(key, false, false);
+  };
   (clients[provider] as CodexClient).onUsage = (device, frame) => {
     const agentID = JSON.stringify([provider, device]), known = hub.findDevice(agentID);
     const records = recordsFromFrame({ provider, session: frame.session_id!, agentID, agentName: known?.name || (provider === 'codex-local' ? '本机 · Codex' : '远程 Codex'), channel: provider === 'codex-local' ? '本机 Agent' : '远程 Agent' }, frame);
@@ -85,6 +92,11 @@ export function releaseCodexReader(key: string) {
   if (!entry || pool.observed(key) || entry.conversation.interactions.length) return;
   const { client, session, device } = entry;
   if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
+  if (entry.loaded && entry.conversation.turns.length && cacheWrites.has(key)) {
+    clearTimeout(cacheWrites.get(key));
+    cacheWrites.delete(key);
+    saveTranscript(key, entry);
+  }
   pool.close(key);
 }
 // Each write stores the whole conversation, so streaming turns are coalesced
@@ -105,7 +117,8 @@ function cacheConversation(entry: PooledConversation, settled = false) {
 // Workspace diffs are fetched only on demand and cached briefly per conversation.
 const workspaceDiffs = new Map<string, { value: { sha: string; diff: string }; until: number }>();
 const pool = new ConversationPool((entry, frame) => {
-  if (frame?.type === 'turn.ended' && interrupted(frame.turn)) {
+  if ((frame?.type === 'turn.ended' && interrupted(frame.turn)) ||
+      (frame?.type === 'turn.started' && entry.loaded && entry.conversation.turns.length > 1)) {
     // The reader can be released immediately on switch. Persist its last
     // streamed answer now instead of losing the deferred write on close.
     clearTimeout(cacheWrites.get(entry.key));
@@ -125,8 +138,7 @@ const pool = new ConversationPool((entry, frame) => {
     }
   }
   if (frame?.type === 'item.started' || frame?.type === 'turn.started') hub.observePrompt(entry.key, frame);
-  if (frame?.type === 'read_state') hub.setRead(entry.key, !frame.unread);
-  if (frame?.type === 'turn.ended') hub.setRead(entry.key, false);
+  if (frame?.type === 'turn.ended' || frame?.type === 'read_state') hub.observeReading(entry.key, frame);
   if (frame?.type === 'turn.ended' || frame?.type === 'turn.diff') workspaceDiffs.delete(entry.key);
   if (frame?.type === 'session' && frame.session) {
     const row = hub.findSession(entry.key);
@@ -171,6 +183,12 @@ const quotaStore = new QuotaStore(d => clients[d.provider].quota?.(d.remoteId), 
 const background = new BackgroundConnections(d => clients[d.provider], (device, frame) => {
   if ((frame.type === 'item.started' || frame.type === 'turn.started') && frame.session_id)
     hub.observePrompt(JSON.stringify([device.provider, device.remoteId, frame.session_id]), frame);
+  if (frame.session_id && (!frame.agent_id || frame.agent_id === 'main')) {
+    const key = JSON.stringify([device.provider, device.remoteId, frame.session_id]);
+    hub.observeReading(key, frame);
+    if (!frame.history_replay && frame.type === 'turn.started') hub.activity(key, true);
+    if (!frame.history_replay && frame.type === 'turn.ended') hub.activity(key, false, false);
+  }
   if (frame.type === 'threadStatus') {
     hub.activity(JSON.stringify([device.provider,device.remoteId,frame.session_id]), frame.running, frame.pending);
   }
@@ -190,7 +208,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
       optionsAt.set(device.id,Date.now());
     }
   }).catch(() => {});
-});
+}, (device, online) => hub.connection(device.id, online));
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');
@@ -519,8 +537,19 @@ async function command(method: string, p: any) {
     case 'readState': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), read = p.read !== false;
       if (p.refresh) await hub.loadDevice(d.id);
-      const synced = await clients[d.provider].setRead?.(d.remoteId, row.remoteId, read) || false;
-      hub.setRead(row.id, read); return { synced };
+      const version = row.readVersion ?? 0;
+      if (p.readVersion !== undefined && p.readVersion !== version) return { synced: false, stale: true };
+      if (version !== (hub.findSession(row.id)?.readVersion ?? 0)) return { synced: false, stale: true };
+      const online = hub.online(d.id) && d.access === 'ready';
+      const client = clients[d.provider];
+      if (!online && (d.access === 'ready' || d.offlineCache)
+          && (client instanceof CodexClient || client instanceof CodexAccounts))
+        client.deferRead(d.remoteId, row.remoteId, read);
+      const synced = online && !!await client.setRead?.(d.remoteId, row.remoteId, read);
+      const current = hub.findSession(row.id);
+      if (current && ((current.readVersion ?? 0) === version || current.unread === !read)) hub.setRead(row.id, read, !read);
+      desktopSnapshots.flush();
+      return { synced };
     }
     case 'sessionAction': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider], action = p.action as SessionAction;
@@ -574,6 +603,7 @@ async function command(method: string, p: any) {
       summariesReady = false;
       if (!(activeCodex instanceof CodexAccounts)) {
         activeCodex = new CodexAccounts(codexIO, base);
+        activeCodex.onReading = remote.codex.onReading;
         activeCodex.onUsage = remote.codex.onUsage;
         activeCodex.onRemoteTool = remote.codex.onRemoteTool;
         clients.codex = shareConversations(activeCodex);
@@ -690,7 +720,13 @@ async function command(method: string, p: any) {
       }
       return null;
     }
-    case 'stop': { remoteTools.end(p.key); textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key); const e = open(p.key); await e.client.abort(e.device, e.session); return null; }
+    case 'stop': {
+      remoteTools.end(p.key); textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);
+      const e = open(p.key);
+      if (e.loaded && e.conversation.turns.length) saveTranscript(e.key, e);
+      await e.client.abort(e.device, e.session);
+      return null;
+    }
     case 'steer': {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
       if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
@@ -708,6 +744,10 @@ async function command(method: string, p: any) {
     case 'rollback': {
       const e = await pool.ready(open(p.key)); if (!e.client.rollback) throw new Error('该 Agent 不支持回退对话');
       await e.client.rollback(e.device, e.session, Number(p.turns) || 1);
+      // Never use a pre-rollback cache to fill gaps in a later page.
+      clearTimeout(cacheWrites.get(p.key));
+      cacheWrites.delete(p.key);
+      await platformCall('conversationCacheRemove', { keys: [p.key] });
       // History changed server-side: reload the authoritative turns once.
       { const row = hub.session(p.key), device = hub.device(row.deviceId); pool.open(row.id, clients[row.provider], device.remoteId, row.remoteId, row.cwd, true); }
       return null;

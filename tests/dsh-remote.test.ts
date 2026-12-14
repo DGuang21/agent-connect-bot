@@ -25,14 +25,18 @@ function fixture(config: any = { name: 'test DSH', url: 'http://127.0.0.1:3333/?
   return { client, writes, stream, rows, connections: () => connections, fail: () => { fail = true; } };
 }
 
-test('DSH never starts a client unless an existing remote service is configured; hides offline and stale local entries', async () => {
+test('DSH never starts a client unless an existing remote service is configured; keeps only previously verified rows on transient failure', async () => {
   const f = fixture(null); assert.equal(await f.client.restore(), false); assert.deepEqual(await f.client.devices(), { devices: [] }); assert.equal(f.connections(), 0);
   const g = fixture(), hub = new AgentHub({ deepseek: g.client }, () => {});
   hub.seed({ devices: [{ id: 'old', provider: 'deepseek', remoteId: 'localhost', name: 'old', status: 'online', access: 'ready', loading: false }] });
   assert.equal(hub.snapshot().devices.length, 0);
   await hub.restore(); await hub.refresh(); assert.equal(hub.snapshot().sessions.length, 1);
   assert.equal(g.connections(), 1); assert.equal(g.writes.some(w => w.params.endpoint === 'session/follow'), false);
-  g.fail(); await hub.refresh(); assert.equal(hub.snapshot().devices.length, 0); assert.equal(hub.snapshot().sessions.length, 0); g.client.suspend();
+  g.fail(); await hub.refresh();
+  assert.equal(hub.snapshot().devices[0].status, 'offline');
+  assert.equal(hub.snapshot().sessions[0].remoteId, 's');
+  await g.client.configure(null); hub.forget('deepseek');
+  assert.equal(hub.snapshot().sessions.length, 0); g.client.suspend();
 });
 test('DSH uses native list projections for usage, skips inherited forks, and never opens history for statistics', async () => {
   const f = fixture(); await f.client.restore(); let records: any[] = []; f.client.onUsage = r => { records = r; };
@@ -120,4 +124,39 @@ test('DSH 0.3 adapts only the list argument and separates workspace archives fro
   await client.unarchive('host', 'old');
   assert.deepEqual(await client.archived(), []);
   assert.deepEqual(methods, ['session/list', 'session/list', 'session/list', 'workspace/unarchiveSession']);
+});
+
+test('remote DSH shares one metadata socket, forwards native reading changes and marks only the observed turn', async t => {
+  const calls:any[] = [];
+  const server=createServer(async(req,res)=>{
+    if(req.method==='GET'){res.end();return;}
+    let body=''; for await (const chunk of req) body+=chunk;
+    const m=JSON.parse(body);calls.push(m);
+    res.end(JSON.stringify({rpcId:m.rpcId,result:{ok:true,value:{items:[{sessionId:'s',updatedAt:10}]}}}));
+  });
+  const ws=new WebSocketServer({server});
+  const state={sessionId:'s',completedTurn:8,readTurn:6,manualUnread:false};
+  let publish!:(value:any)=>void;
+  ws.on('connection',socket=>socket.on('message',raw=>{
+    const m=JSON.parse(String(raw));calls.push(m);
+    const send=(value:any)=>socket.send(JSON.stringify({type:'item',streamId:m.streamId,value}));
+    if(m.endpoint==='sessionStatus/follow'){publish=send;send({type:'baseline',items:[state]});}
+    if(m.endpoint==='workspace/follow')send({type:'archived',archivedSessionIds:[]});
+  }));
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  const url='http://127.0.0.1:'+(server.address() as any).port+'/';
+  const client=new DSHRemoteClient({load:async()=>({url,name:'dsh'}),save:async()=>{},connect:async()=>new StdioRPC(remoteTransport()),uuid:()=> 'id'});
+  t.after(()=>{client.suspend();for(const socket of ws.clients)socket.terminate();ws.close();server.close();});
+  const updates:any[]=[];
+  client.onReading=(device,id,unread)=>updates.push([device,id,unread]);
+  await client.restore();await client.devices();await pause();
+  assert.equal((await client.sessions(url)).items[0].unread,true);
+  assert.equal(await client.setRead(url,'s',true),true);
+  assert.deepEqual(calls.find(c=>c.method==='sessionStatus/mark').payload.args,{sessionId:'s',action:{type:'read',throughTurn:8}});
+  publish({type:'changed',state:{...state,readTurn:8}});
+  publish({type:'changed',state:{...state,sessionId:'agent-connect-loop'}});
+  await pause();
+  assert.deepEqual(updates,[[url,'s',true],[url,'s',false]]);
+  assert.equal(ws.clients.size,1);
+  assert.equal(calls.some(m=>m.endpoint==='session/follow'),false);
 });

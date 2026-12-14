@@ -1,3 +1,4 @@
+import { AgentReading } from './read-state.mjs';
 import { installMentions } from './native-mentions.mjs';
 import { mentionContext } from './mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
@@ -141,6 +142,7 @@ export class SessionSource {
   queues = new Map();
   inboxSeqs = new Map();
   projectionListeners = new Set();
+  reading = new AgentReading(this);
   threads = new Map();
   insightCache = new Map();
   controls = new Map();
@@ -324,6 +326,10 @@ export class SessionSource {
                 this.touch(id, promptChange(before, conversation.turns));
               }
               if (data.received) thread.received = true;
+              if (thread.received && (data.patch?.reset || data.patch?.order || data.patch?.turns?.some(t => t.head || t.turn))) {
+                const row = this.rows.get(id)?.row;
+                if (row?.unread) this.reading.update(id, row, thread.history);
+              }
               this.flushQueue(id);
               if (data.features) this.changed(id);
               if (frames.length || initialized !== thread.history.initialized || previous !== thread.history.generation)
@@ -397,16 +403,19 @@ export class SessionSource {
       const updatedAt = Math.max(previous?.updatedAt ?? stamp(row.userMessageAt || row.updatedAt),
         stamp(row.userMessageAt));
       const cwd = row.cwd || '/';
+      const running = device.status === 'online' && !!row.isRunning;
       const reader = this.threads.get(id);
       if (reader && previous && !previous.agentAvailable && device.status === 'online' && !this.recovering && this.runtime) {
         reader.received = false;
         reader.watch = this.runtime.call('watch',{key:row.id});
         void reader.watch.catch(()=>{});
       }
+      if (!old || old.row.unread !== row.unread || old.row.readVersion !== row.readVersion)
+        this.reading.update(id, row, reader?.received ? reader.history : undefined);
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
           previous.cwd === cwd &&
-          previous.running === !!row.isRunning && previous.agentAvailable === (device.status === 'online')) {
+          previous.running === running && previous.agentAvailable === (device.status === 'online')) {
         old.row = row;
         if (updatedAt > previous.updatedAt) {
           changed = true;
@@ -421,7 +430,7 @@ export class SessionSource {
         sessionId: id,
         cwd,
         updatedAt,
-        running: !!row.isRunning,
+        running,
         blank: false,
         agentAvailable: device.status === 'online',
         projections: {
@@ -444,6 +453,7 @@ export class SessionSource {
     for (const id of this.rows.keys())
       if (!next.has(id)) {
         changed = true;
+        this.reading.update(id);
         this.rowIds.delete(this.rows.get(id).row.id);
         this.inboxSeqs.delete(id);
         if (!this.archives.pending.has(id) && !this.archives.rows.has(id)) this.ctx.emit('api-session/removed', id);
@@ -704,6 +714,15 @@ export class SessionSource {
 
 export function apply(ctx) {
   const source = new SessionSource(ctx);
+  ctx.inject(['sessionStatus'], (c) => {
+    c.provide('agentConnectReading', {
+      native: c.sessionStatus,
+      routes: {
+        mark: source.reading.mark.bind(source.reading),
+        follow: source.reading.follow.bind(source.reading),
+      },
+    });
+  });
   const nativePrompt = installMentions(ctx, source);
   installWorkspace(ctx, source);
   ctx.inject(['forgePanel', 'forge', 'forgeSession', 'sessions'], (forgeCtx) => {

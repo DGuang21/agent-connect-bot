@@ -83,3 +83,80 @@ test('DSH commits each response in its own step before later matches reach the r
     }
   }
 });
+
+const codexPage = (turns: Turn[], has_more = false) => ({ type: 'turns', provider: 'codex', agent_id: 'main', turns, has_more });
+test('Codex reconnect retains every streamed answer across tools, the next question and a cold cache reopen', () => {
+  const intro = { ...answer, id: 'first', text: '我先检查记录' };
+  const tool = { type: 'commandExecution', id: 'tool', command: 'pwd', status: 'completed' };
+  const live = turn('inProgress', [user, intro, tool, answer]);
+  let c = reduceFrame(emptyConversation(), codexPage([live]));
+  c = reduceFrame(c, { type: 'turn.ended', turn: turn('interrupted', [user, tool]) });
+  const next = { ...turn('inProgress', [user]), turn_id: 'next', ordinal: 1 };
+  c = reduceFrame(c, { type: 'turn.started', turn: next });
+  c = reduceFrame(JSON.parse(JSON.stringify(c)), codexPage([stopped, next]));
+  const h = history();
+  h.update({ received: true, patch: { reset: c } });
+  assert.deepEqual(h.records.filter((r: any) => r.type === 'assistant/message').map((r: any) => r.data.message.content[0].text), [intro.text, answer.text]);
+  assert.equal(c.turns.filter(t => t.status === 'running').length, 1);
+});
+
+test('a transient empty Codex read and a missing interrupted turn do not erase the visible conversation', () => {
+  const next = { ...turn('inProgress', [user]), turn_id: 'next', ordinal: 1 };
+  let c = reduceFrame(partial, { type: 'turn.ended', turn: stopped });
+  c = reduceFrame(c, codexPage([]));
+  assert.equal(c.turns[0]?.items.at(-1)?.text, answer.text);
+  c = reduceFrame(c, codexPage([{ ...next, ordinal: 0 }]));
+  assert.deepEqual(c.turns.map(t => t.turn_id), ['t', 'next']);
+  assert.ok(c.turns[0].ordinal < c.turns[1].ordinal);
+  c = reduceFrame(c, codexPage([stopped, next]));
+  assert.deepEqual(c.turns.map(t => t.turn_id), ['t', 'next']);
+  assert.equal(c.turns[0].items.at(-1)?.text, answer.text);
+  c = reduceFrame(c, { type: 'turns.removed', turn_ids: ['t'] });
+  assert.deepEqual(c.turns.map(t => t.turn_id), ['next']);
+});
+
+test('a new Codex prompt before the stop notification settles the previous partial answer once', () => {
+  const next = { ...turn('inProgress', [user]), turn_id: 'next', ordinal: 1 };
+  let c = reduceFrame(partial, { type: 'turn.started', turn: next });
+  assert.equal(c.turns.filter(t => t.status === 'running').length, 1);
+  c = reduceFrame(c, codexPage([turn('completed', [user]), next]));
+  assert.equal(c.turns[0].items.at(-1)?.text, answer.text);
+  c = reduceFrame(c, { type: 'turn.ended', turn: stopped });
+  assert.equal(c.turns[0].items.filter(i => i.type === 'assistant_message').length, 1);
+});
+
+test('a sparse Codex stop event does not close the DSH follow stream before the next reply', () => {
+  const intro = { ...answer, id: 'intro', text: 'before' };
+  const tool = { type: 'commandExecution', id: 'cmd', status: 'completed', command: 'pwd' };
+  const h = history(), sync = new ChatSync();
+  let c = reduceFrame(emptyConversation(), codexPage([turn('inProgress',[user, intro, tool, answer])]));
+  h.update({received:true,patch:sync.next(c)});
+  c = reduceFrame(c, {type:'turn.started',turn:{...turn('inProgress',[user]),turn_id:'n',ordinal:1}});
+  c = reduceFrame(c, {type:'turn.ended', turn:stopped});
+  c = reduceFrame(c, {type:'turn.ended', turn:{...turn('completed',[user,{...answer,text:'after'}]),turn_id:'n',ordinal:1}});
+  const events = h.update({received:true,patch:sync.next(c)});
+  assert.equal(h.generation,0);
+  assert.deepEqual(events.filter((e:any) => e.event?.type === 'assistant/message').map((e:any)=> e.event.data.message.content[0].text),[answer.text,'after']);
+});
+
+test('Codex can start another prompt when the reconnect window reset its ordinal to zero', () => {
+  const before = { ...stopped, turn_id: 'older', ordinal: 8 };
+  const recent = { ...partial.turns[0], ordinal: 9 };
+  const c = reduceFrame({...partial, turns:[before, recent]}, codexPage([]));
+  const next = reduceFrame(c, {type:'turn.started',turn:{...turn('inProgress',[user]),turn_id:'next'}});
+  assert.deepEqual(next.turns.map(t=>t.ordinal),[8,9,10]);
+  assert.equal(next.turns[1].outcome,'interrupted');
+  assert.equal(next.turns[1].items.at(-1)?.text,answer.text);
+});
+
+test('a missing stopped suffix stays between its predecessor and a newer prompt', () => {
+  const first = { ...turn('completed', [user]), turn_id: 'first' };
+  const last = { ...turn('inProgress', [user]), turn_id: 'last', ordinal: 1 };
+  const stoppedText = { ...stopped, items: partial.turns[0].items, ordinal: 1 };
+  let c = reduceFrame(emptyConversation(), codexPage([first, stoppedText]));
+  c = reduceFrame(c, codexPage([first]));
+  assert.deepEqual(c.turns.map(t => t.turn_id), ['first', 't']);
+  c = reduceFrame(c, codexPage([first, last]));
+  assert.deepEqual(c.turns.map(t => t.turn_id), ['first', 't', 'last']);
+  assert.equal(c.turns[1].items.at(-1)?.text, answer.text);
+});

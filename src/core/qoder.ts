@@ -179,7 +179,7 @@ export class QoderClient implements ChatAgent {
   }
   private row(value: any): Session {
     const ctx = value.session_context || {}, meta = value.external_metadata || {}, title = String(value.title || '').trim();
-    return { id: value.session_id, title: title && !/^qodercli:/i.test(title) ? title : 'Qoder 对话', cwd: ctx.cwd || ctx.project_name || '', last_prompt: '', updated_at: iso(value.last_end_turn_at ?? value.updated_at ?? value.created_at) || new Date().toISOString(), activity: runningStatus(value) ? 'turn' : value.session_status, pending_interaction: meta.pending_action || meta.pendingAction || value.pending_action || value.pendingAction ? 'approval' : undefined, unread: value.unread === true };
+    return { id: value.session_id, title: title && !/^qodercli:/i.test(title) ? title : 'Qoder 对话', cwd: ctx.cwd || ctx.project_name || '', last_prompt: '', updated_at: iso(value.last_end_turn_at ?? value.updated_at ?? value.created_at) || new Date().toISOString(), activity: runningStatus(value) ? 'turn' : value.session_status, pending_interaction: meta.pending_action || meta.pendingAction || value.pending_action || value.pendingAction ? 'approval' : undefined, unread: typeof value.unread === 'boolean' ? value.unread : undefined };
   }
   private add(session: Session, fresh = false): State {
     let s = this.states.get(session.id);

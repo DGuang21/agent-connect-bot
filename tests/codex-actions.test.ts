@@ -267,3 +267,45 @@ test('archived Codex pages and restore use only metadata RPCs and exclude childr
   assert.equal((await client.unarchive('localhost', 'a')).title, 'restored');
   assert.deepEqual(calls.map(c => c.method), ['thread/list', 'thread/list', 'thread/unarchive']);
 });
+
+test('cached turns before a sliding Codex page do not strand its older cursor', async () => {
+  const data = (ns:number[]) => ns.map(n=>({id:String(n),status:'completed',items:[]}));
+  const f = local({
+    'thread/read':()=>({thread:{}}),
+    'thread/turns/list':p=>p.cursor ? {data:data([3,2,1])} : {data:data([5,4]),nextCursor:'older'},
+  });
+  f.client.useOnDemandThreads();
+  let stop=()=>{};
+  let c=reduceFrame(emptyConversation(),{type:'turns',turns:data([2,3,4]).map((t,ordinal)=>({turn_id:t.id,ordinal,items:[]})),has_more:true});
+  await new Promise<void>(resolve=>{stop=f.client.watch('localhost','thread',frame=>{c=reduceFrame(c,frame);},s=>{if(s==='已连接')resolve();});});
+  try {
+    assert.deepEqual(c.turns.map(t=>t.turn_id),['2','3','4','5']);
+    const older=await f.client.older('localhost','thread','main',c.turns[0].ordinal);
+    assert.deepEqual(older.turns.map(t=>t.turn_id),['1']);
+    assert.equal(older.has_more,false);
+    assert.equal(f.calls.some(c=>c.method==='thread/resume'),false);
+  } finally {stop();}
+});
+
+test('turns that arrive while the first Codex page is in flight survive without replaying persisted deltas', async () => {
+  let respond!:(page:any)=>void;
+  let started!:()=>void;
+  const reading=new Promise<void>(r=>{started=r;});
+  const f=local({'thread/read':()=>({thread:{}}),'thread/turns/list':()=>new Promise(resolve=>{respond=resolve;started();})});
+  f.client.useOnDemandThreads();
+  let c=emptyConversation(), stop=()=>{};
+  const connected=new Promise<void>(resolve=>{stop=f.client.watch('localhost','thread',frame=>{c=reduceFrame(c,frame);},s=>{if(s==='已连接')resolve();});});
+  try {
+    await reading;
+    const notify=(method:string,p:any)=>f.emit({method,params:{threadId:'thread',...p}});
+    for (const id of ['persisted','absent']) {
+      notify('turn/started',{turn:{id,status:'inProgress',items:[]}});
+      notify('item/started',{turnId:id,item:{type:'agentMessage',id:'answer',text:''}});
+      notify('item/agentMessage/delta',{turnId:id,itemId:'answer',delta:'visible'});
+      notify('turn/completed',{turn:{id,status:'interrupted',items:[]}});
+    }
+    respond({data:[{id:'persisted',status:'interrupted',items:[{type:'agentMessage',id:'answer',text:'visible'}]}]});
+    await connected;
+    assert.deepEqual(c.turns.map(t=>[t.turn_id,t.items[0]?.text,t.outcome]),[['persisted','visible','interrupted'],['absent','visible','interrupted']]);
+  } finally {stop();}
+});

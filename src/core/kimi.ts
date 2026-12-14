@@ -1,3 +1,4 @@
+import { codexWindow, retainCodexText, superseded } from './codex-history';
 import { fileBytes, mediaSuffix } from './media';
 import { HostGates, RateLimitError, retryAfterMs } from './request-governor';
 import { readAccountQuota, kimiQuotaAccount, kimiQuota } from './quota';
@@ -8,7 +9,7 @@ import { type AgentCapabilities, type SendOptions, type DeviceOptions, type Sess
 type FileUpload = { name: string; data: string; boundary: string; mime: string };
 export type Tokens = { accessToken: string; refreshToken: string; expiresAt: number; deviceId: string };
 export type Device = { device_id: string; alias: string; status: string; platform?: string; pairing?: 'paired' | 'unpaired' | 'unknown'; pairingError?: string; checkFailed?: boolean };
-export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean };
+export type Session = { id: string; title: string; cwd?: string; metadata?: { cwd?: string }; last_prompt?: string; updated_at: string; activity?: string; pending_interaction?: string; workspace_id?: string; unread?: boolean; manualUnread?: boolean };
 export type Frame = Record<string, any>;
 export type Item = { item_id: string; type: string; text?: string; name?: string; input_text?: string; output?: string; status?: string; [key: string]: any };
 export type Turn = { turn_id: string; ordinal: number; items: Item[]; status?: string; [key: string]: any };
@@ -119,6 +120,7 @@ function keepReply(next: Turn, previous?: Turn): Turn {
   if (!previous || next === previous) return next;
   const stopped = interrupted(next) || (interrupted(previous) && next.status === 'ended');
   if (!stopped && !(next.status === 'running' && previous.status === 'running')) return next;
+  if (next.items_complete !== undefined) return retainCodexText(next, previous);
   const reply = (i: Item) => i.type === 'assistant_message' && !i.questions?.length && i.delivery !== 'async';
   const previousAnswers = previous.items.filter(reply), last = previousAnswers.at(-1);
   if (!last?.text?.trim()) return next;
@@ -138,10 +140,13 @@ function keepReply(next: Turn, previous?: Turn): Turn {
   return { ...next, items: [...next.items, last] };
 }
 
-export function retainReplies(turns: Turn[], prior: Turn[]) {
+export function retainReplies(turns: Turn[], prior: Turn[], codex = false) {
   if (!prior.length || !turns.length) return turns;
   const byId = new Map(prior.map(t => [t.turn_id, t]));
-  return turns.map(t => keepReply(t, byId.get(t.turn_id)));
+  return turns.map(t => {
+    const old = byId.get(t.turn_id);
+    return codex && old && old !== t ? retainCodexText(t, old) : keepReply(t, old);
+  });
 }
 export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   if ((frame.type === 'model' && (!frame.agent_id || frame.agent_id === 'main')) || (frame.type === 'agent' && frame.agent_id === 'main')) {
@@ -182,18 +187,32 @@ export function reduceFrame(state: Conversation, frame: Frame): Conversation {
   if (frame.type === 'turn.diff') return { ...state, diffs: { ...state.diffs, [frame.turn_id]: frame.diff || '' } };
   if (frame.type === 'interaction') return { ...state, interactions: [...state.interactions.filter(x => x.interaction_id !== frame.interaction_id), ...(frame.status === 'pending' ? [frame] : [])] };
   if (frame.type === 'turns') {
-    const turns = retainReplies(frame.turns, state.turns);
-    return { ...state, turns: frame.history_replay === false ? [...new Map([...state.turns, ...turns].map(t => [t.turn_id, t])).values()] : turns, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
+    const codex = frame.provider === 'codex';
+    if (codex && !frame.turns.length && state.turns.length) return state;
+    const incoming = retainReplies(frame.turns, state.turns, codex);
+    const turns = codex && frame.history_replay !== false ? codexWindow(incoming, state.turns, frame.has_more) : incoming;
+    const merged = frame.history_replay === false ? [...new Map([...state.turns, ...turns].map(t => [t.turn_id, t])).values()] : turns;
+    const settled = codex ? merged.map((t, i) => i < merged.length - 1 ? superseded(t) : t) : merged;
+    return { ...state, turns: settled, hasMore: frame.has_more, agentId: frame.agent_id, error: undefined };
   }
   if (frame.type === 'turns.removed') return { ...state, turns: state.turns.filter(t => !(frame.turn_ids || []).includes(t.turn_id)) };
   if (frame.type === 'turn.started' || frame.type === 'turn.ended') {
     const old = state.turns.find(t => t.turn_id === frame.turn.turn_id);
-    // Codex completion notifications can contain only the final answer. Merge
-    // those summaries by item ID so prior user messages and tools survive.
-    const items = frame.turn.items_complete === false
+    const codex = frame.turn.items_complete !== undefined;
+    // An empty reconnect page may have reset the transport's ordinal counter.
+    // Keep late stops on their original turn even if the next prompt arrived.
+    const ordinal = codex ? old?.ordinal ?? Math.max(frame.turn.ordinal, (state.turns.at(-1)?.ordinal ?? -1) + 1)
+      : frame.turn.ordinal;
+    // Even a "full" completion can omit previously emitted tool steps. A
+    // terminal notification closes the live turn, it is not a deletion.
+    const items = frame.turn.items_complete === false || (codex && old && frame.type === 'turn.ended')
       ? [...new Map([...(old?.items || []), ...(frame.turn.items || [])].map(item => [item.item_id, item])).values()]
       : frame.turn.items?.length ? frame.turn.items : old?.items || [];
-    return { ...state, turns: [...state.turns.filter(t => t !== old), keepReply({ ...frame.turn, items }, old)].sort((a, b) => a.ordinal - b.ordinal) };
+    const earlier = state.turns.filter(t => t !== old).map(t =>
+      codex && t.ordinal < ordinal ? superseded(t) : t);
+    const next = { ...frame.turn, ordinal, items };
+    const received = codex && old && frame.type === 'turn.ended' ? retainCodexText(next, old) : keepReply(next, old);
+    return { ...state, turns: [...earlier, received].sort((a, b) => a.ordinal - b.ordinal) };
   }
   if (!frame.type?.startsWith('item.')) return state;
   return { ...state, turns: state.turns.map(turn => {

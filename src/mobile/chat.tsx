@@ -1,5 +1,5 @@
 import { memo, useCallback, useImperativeHandle, type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
+import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View, type TextInputInstance } from 'react-native';
 import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -50,7 +50,34 @@ function Chat({ chat }: { chat: string }) {
   const connected = online && selected && !offline && chatStatus === '已连接';
   const available = !!session;
   useEffect(() => { if (focused && available && !selected) void select(chat).catch(() => {}); }, [chat, available, focused, selected, select]);
-  useEffect(() => { if (focused && session?.unread && connected) void request('readState', { key: chat, read: true }).catch(() => {}); }, [focused, session?.unread, connected, chat, request]);
+  const [active, setActive] = useState(AppState.currentState === 'active');
+  const entered = useRef(true);
+  const completed = useRelayState(s => {
+    if (s.key !== chat) return false;
+    const last = s.conversation.turns.at(-1);
+    if (!last) return !!session?.manualUnread;
+    if (last.status === 'running') return false;
+    // The list patch can beat the final transcript patch across the relay.
+    const id = session?.completionId;
+    return !id || id.startsWith('run:') || last.turn_id === id || s.conversation.turns.some(t => t.turn_id === id);
+  });
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', status => setActive(status === 'active'));
+    const blur = Platform.OS === 'android' && AppState.addEventListener('blur', () => setActive(false));
+    const focus = Platform.OS === 'android' && AppState.addEventListener('focus', () => setActive(AppState.currentState === 'active'));
+    return () => { sub.remove(); if (blur) blur.remove(); if (focus) focus.remove(); };
+  }, []);
+  useEffect(() => {
+    if (!focused || !active || !connected || !session || AppState.currentState !== 'active') return;
+    if (!session.unread) { entered.current = false; return; }
+    if (!completed || (session.manualUnread && !entered.current)) return;
+    const frame = requestAnimationFrame(() => {
+      if (AppState.currentState !== 'active') return;
+      entered.current = false;
+      void request('readState', { key: chat, read: true, readVersion: session.readVersion ?? 0 }).catch(() => {});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, active, connected, completed, session, chat, request]);
   const reuse = useCallback((text: string, quote: boolean) => {
     const next = [drafts.get(chat), quote ? text.split('\n').map(l => '> ' + l).join('\n') + '\n' : text].filter(Boolean).join('\n\n');
     drafts.set(prev => ({ ...prev, [chat]: next }));

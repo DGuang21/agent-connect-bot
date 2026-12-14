@@ -11,6 +11,7 @@ export function remoteTransport() {
     'workspace/unarchiveSession',
     'workspace/archiveSession',
     'session/list',
+    'sessionStatus/mark',
     'session/page',
     'session/create',
     'session/prompt',
@@ -90,7 +91,7 @@ export function remoteTransport() {
       handshakeTimeout: 5000,
       maxPayload: 24 * 1024 * 1024,
     });
-    const streamId = randomUUID();
+    const streamId = randomUUID(), reading = randomUUID();
     sockets.set(streamId, socket);
     link.archiveSocket = socket;
     link.index = new Promise((resolve, reject) => {
@@ -101,20 +102,30 @@ export function remoteTransport() {
         if (link.archiveSocket === socket) {
           link.index = undefined;
           link.archiveSocket = undefined;
+          output({ method: 'sessionStatus', params: { type: 'disconnected' } });
         }
         socket.terminate();
         reject(Error('远程 DSH 归档列表暂不可用'));
       }
-      socket.on('open', () =>
-        socket.send(
-          JSON.stringify({ type: 'open', streamId, endpoint: 'workspace/follow', payload: { args: {} } }),
-        ),
-      );
+      socket.on('open', () => {
+        // Older hosts can reject the optional status stream. Keep the archive
+        // stream independent and never wait for status to load the list.
+        for (const [id, endpoint] of [[streamId, 'workspace/follow'], [reading, 'sessionStatus/follow']])
+          socket.send(JSON.stringify({ type: 'open', streamId: id, endpoint, payload: { args: {} } }));
+      });
       socket.on('error', close);
       socket.on('close', close);
       socket.on('message', (raw) => {
         try {
           const frame = JSON.parse(String(raw));
+          if (link.archiveSocket !== socket || link.signal.aborted) return;
+          if (frame.streamId === reading) {
+            if (frame.type === 'item') output({ method: 'sessionStatus', params: frame.value });
+            if (['error', 'end', 'closed'].includes(frame.type))
+              output({ method: 'sessionStatus', params: { type: 'disconnected' } });
+            return;
+          }
+          if (frame.streamId !== streamId) return;
           if (['error', 'end', 'closed'].includes(frame.type)) return close();
           if (frame.type !== 'item') return;
           const change = frame.value;

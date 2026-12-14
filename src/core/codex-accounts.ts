@@ -22,6 +22,7 @@ export class CodexAccounts {
   private loginClient: CodexClient;
   private saving = false;
   onRemoteTool?: CodexClient['onRemoteTool'];
+  onReading?: CodexClient['onReading'];
   onUsage?: CodexClient['onUsage'];
 
   constructor(private io: CodexIO, private store: Storage) {
@@ -34,6 +35,7 @@ export class CodexAccounts {
     });
     client.useOnDemandThreads();
     client.onRemoteTool = (env, thread, args) => this.onRemoteTool?.(this.deviceId(id, env), thread, args) ?? Promise.reject(Error('协作工具未启用'));
+    client.onReading = (env, frame) => this.onReading?.(this.deviceId(id, env), frame);
     client.onUsage = (env, frame) => this.onUsage?.(this.deviceId(id, env), frame);
     return { id, client };
   }
@@ -191,6 +193,7 @@ export class CodexAccounts {
   older = this.route(c => c.older);
   capabilities = this.route(c => c.capabilities);
   setRead = this.route(c => c.setRead);
+  deferRead = this.route(c => c.deferRead);
   goal = this.route(c => c.goal);
   review = this.route(c => c.review);
   rollback = this.route(c => c.rollback);

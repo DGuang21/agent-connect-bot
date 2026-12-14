@@ -2,7 +2,7 @@
 // controller still owns every DSH operation outside the plugin's session IDs.
 export const inject = ['agentConnect'];
 function install(ctx, namespace, { native, routes }) {
-  const serviceKey = namespace + 'Controller';
+  const serviceKey = namespace === 'sessionStatus' ? namespace : namespace + 'Controller';
   // Inherit the Cordis service binding so each call sees its own ctx.invocation.
   // A plain object or an arrow method loses the caller's identity on DSH 0.3.
   const endpoint = Object.create(native);
@@ -32,6 +32,7 @@ function install(ctx, namespace, { native, routes }) {
 }
 
 export function apply(ctx) {
+  ctx.inject?.(['agentConnectReading'], c => install(c, 'sessionStatus', c.agentConnectReading));
   ctx.provide('workspaceChanges', ctx.agentConnect.changes);
   const originalFiles = ctx.agentConnect.files;
   ctx.provide(

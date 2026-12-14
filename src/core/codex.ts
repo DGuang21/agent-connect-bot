@@ -1,3 +1,4 @@
+import { replayCodexEvents } from './codex-history';
 import { remoteTool } from './remote-tools';
 import { readAccountQuota, codexQuotaAccount, codexQuota } from './quota';
 import { codexConsumerUsageURL, consumerUsageRequest, parseConsumerUsage } from './codex-account-usage';
@@ -259,7 +260,7 @@ export class CodexClient {
     for (const id of this.credentials?.pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired');
     return !!this.credentials;
   }
-  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.connectionGeneration++; for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
+  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.connectionGeneration++; this.readStates.clear(); this.deferredRead.clear(); for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
   wake() { for (const stream of this.liveStreams) if (stream instanceof CodexRemoteStream) stream.wake(); }
   async logout() { this.generation++; this.suspend(); this.approvals.clear(); this.deviceAccess.clear(); this.usageDetails.clear(); this.consumerUsageCache.clear(); this.credentials = null; await this.io.save(null); }
   private async json(url: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -475,6 +476,7 @@ export class CodexClient {
   }
   private closeDevice(device: string) { const connection = this.connections.get(device); this.connections.delete(device); void connection?.then(stream => { stream.close(); this.liveStreams.delete(stream); }).catch(() => {}); }
   onRemoteTool?: (device: string, thread: string, args: unknown) => Promise<unknown>;
+  onReading?: (device: string, frame: Frame) => void;
   onUsage?: (device: string, frame: Frame) => void;
   private observeUsage(device: string, stream: AppStream) {
     const generation = this.connectionGeneration;
@@ -490,6 +492,14 @@ export class CodexClient {
         };
         void this.onRemoteTool(device, p.threadId, p.arguments)
           .then(result => reply(true, JSON.stringify(result)), error => reply(false, String(error))).catch(() => {});
+      }
+      if (generation === this.connectionGeneration && message.method === 'thread/readState/changed' && p?.threadId && p.readState) {
+        this.readStates.set(device + ':' + p.threadId, p.readState);
+        this.onReading?.(device, { type: 'read_state', session_id: p.threadId, unread: p.readState.firstUnread != null });
+      }
+      if (generation === this.connectionGeneration && message.method === 'turn/completed' && p?.threadId && p.turn?.id) {
+        this.onReading?.(device, { type: 'turn.ended', session_id: p.threadId,
+          turn: { turn_id: p.turn.id, status: p.turn.status, outcome: p.turn.status } });
       }
       if (subscriptions && p?.threadId) subscriptions.event(stream, message.method, p.threadId, p.status?.type);
       if (generation === this.connectionGeneration && message.method === 'thread/tokenUsage/updated' && typeof p?.threadId === 'string' && p.tokenUsage?.total) {
@@ -543,10 +553,33 @@ export class CodexClient {
     return promise;
   }
   async sessions(device: string, cursor?: string) {
+    const before = new Map(this.readStates);
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 50, sortKey: 'updated_at', ...(cursor ? { cursor } : {}) });
     if (this.readers.size) for (const t of page.data) this.readers.get(this.threadKey(device, t.id))?.refresh(t.updatedAt, t.status?.type === 'active');
-    for (const [id, state] of Object.entries(page.readStates || {})) this.readStates.set(device + ':' + id, state);
-    return { items: page.data.filter((t:any)=>!subagent(t)).map((t: any) => ({ ...codexSession(t), ...(page.readStates?.[t.id] ? { unread: page.readStates[t.id].firstUnread != null } : {}) })), has_more: !!page.nextCursor, next_page_token: page.nextCursor };
+    const threads = page.data.filter((t: any) => !subagent(t));
+    const writes: Promise<unknown>[] = [];
+    for (const t of threads) {
+      const key = device + ':' + t.id;
+      if (this.readStates.get(key) === before.get(key)) {
+        const receipt = page.readStates?.[t.id];
+        if (receipt) this.readStates.set(key, receipt);
+        else this.readStates.delete(key);
+      }
+      // Offline changes are conditional on the exact receipt the person saw.
+      // Never retry a conflict or acknowledge activity that arrived meanwhile.
+      const deferred = this.deferredRead.get(key);
+      if (deferred) {
+        this.deferredRead.delete(key);
+        if (deferred.revision === this.readStates.get(key)?.revision)
+          writes.push(this.setRead(device, t.id, deferred.read));
+      }
+    }
+    if (writes.length) await Promise.allSettled(writes);
+    const items = threads.map((t: any) => {
+      const state = this.readStates.get(device + ':' + t.id);
+      return { ...codexSession(t), ...(state && { unread: state.firstUnread != null }) };
+    });
+    return { items, has_more: !!page.nextCursor, next_page_token: page.nextCursor };
   }
   async archived(device: string) {
     const page = await (await this.stream(device)).rpc('thread/list', { limit: 100, sortKey: 'updated_at', archived: true });
@@ -562,6 +595,11 @@ export class CodexClient {
     return codexSession(thread);
   }
   private readStates = new Map<string, any>();
+  private deferredRead = new Map<string, { revision: string; read: boolean }>();
+  deferRead(device: string, session: string, read: boolean) {
+    const key = device + ':' + session, state = this.readStates.get(key);
+    if (state?.revision) this.deferredRead.set(key, { revision: state.revision, read });
+  }
   private dispatchConfigs = new Map<string, MCPServer[]>();
   configureDispatch(session: string, servers: MCPServer[]) { if (!this.local) throw new Error('仅支持本机主 Agent'); this.dispatchConfigs.set(session, servers); }
   private dispatchConfig(servers?: MCPServer[]) { return servers?.length ? { mcp_servers: Object.fromEntries(servers.map(s => [s.name, { url: s.url, http_headers: Object.fromEntries(s.headers.map(h => [h.name, h.value])) }])) } : undefined; }
@@ -595,10 +633,12 @@ export class CodexClient {
   }
   async setRead(device: string, session: string, read: boolean) {
     const key = device + ':' + session, state = this.readStates.get(key);
+    this.deferredRead.delete(key);
     if (!state?.revision) return false;
     if (read && state.firstUnread === null) return true;
     const result = await (await this.stream(device)).rpc('thread/readState/update', { threadId: session, expectedRevision: state.revision, operation: { type: read ? 'read' : 'unread' } });
-    this.readStates.set(key, result.readState); return true;
+    if (this.readStates.get(key) === state) this.readStates.set(key, result.readState);
+    return true;
   }
   async createSession(device: string, cwd: string, options?: CreateOptions) {
     const stream = await this.stream(device);
@@ -879,11 +919,27 @@ export class CodexClient {
   }
   async older(device: string, session: string, _agent: string, ordinal: number): Promise<{ turns: Turn[]; has_more: boolean }> {
     const key = this.threadKey(device, session);
-    const cursor = this.historyPages.get(key)?.get(ordinal); if (!cursor) return { turns: [], has_more: false };
-    const page = await (await this.stream(device)).rpc('thread/turns/list', { threadId: session, cursor, limit: 8, sortDirection: 'desc', itemsView: 'full' });
-    this.rememberPage(key, ordinal - page.data.length, page.nextCursor);
-    // Keep the initial page anchor so reopening a view does not consume another view's cursor.
-    return { turns: page.data.slice().reverse().map((t: any, i: number) => codexTurn(t, ordinal - page.data.length + i)), has_more: !!page.nextCursor };
+    const pages = this.historyPages.get(key);
+    // A cache hit can retain part of the page immediately before the fresh
+    // cursor. Seek from the closest known anchor and skip that overlap.
+    let anchor = pages?.has(ordinal) ? ordinal : Math.min(...[...(pages?.keys() ?? [])].filter(n => n > ordinal));
+    while (pages && anchor - ordinal <= 32) {
+      const cursor = pages.get(anchor);
+      if (!cursor) break;
+      const page = await (await this.stream(device)).rpc('thread/turns/list', {
+        threadId: session, cursor, limit: 8 + anchor - ordinal, sortDirection: 'desc', itemsView: 'full',
+      });
+      if (this.historyPages.get(key) !== pages || !page.data.length) break;
+      const skip = anchor - ordinal;
+      anchor -= page.data.length;
+      this.rememberPage(key, anchor, page.nextCursor);
+      if (page.data.length > skip) {
+        const turns = page.data.slice(skip).reverse().map((t: any, i: number) => codexTurn(t, anchor + i));
+        return { turns, has_more: !!page.nextCursor };
+      }
+      if (!page.nextCursor || page.nextCursor === cursor) break;
+    }
+    return { turns: [], has_more: false };
   }
   watch(device: string, session: string | undefined, onFrame: (frame: Frame) => void, onStatus: (status: string) => void) {
     const key = this.threadKey(device, session ?? '');
@@ -926,8 +982,7 @@ export class CodexClient {
           // thread. Apply them even during bootstrap so a subsequent read
           // receipt never uses the stale revision from thread/list.
           if (method === 'thread/readState/changed' && p.threadId && p.readState) {
-            this.readStates.set(device + ':' + p.threadId, p.readState);
-            if (session === p.threadId) onFrame({ session_id: session, agent_id: 'main', type: 'read_state', unread: p.readState.firstUnread != null });
+            if (!session || session === p.threadId) onFrame({ session_id: p.threadId, agent_id: 'main', type: 'read_state', unread: p.readState.firstUnread != null });
             return;
           }
           if ((method === 'thread/archived' || method === 'thread/deleted') && p.threadId && (session === undefined || session === p.threadId)) onFrame({ type: 'session', change: method === 'thread/archived' ? 'archived' : 'deleted', session: { id: p.threadId } });
@@ -955,7 +1010,14 @@ export class CodexClient {
           if (method === 'warning' || method === 'guardianWarning') notice(`warning:${latestTurn}:${p.message}`, method === 'guardianWarning' ? '安全提醒' : '提醒', p.message || '');
           if (method === 'mcpServer/startupStatus/updated' && p.status === 'failed') notice('mcp:' + p.name, 'MCP 启动失败', p.name, p.error || '');
           if (method === 'error') notice('error:' + p.turnId, p.willRetry ? '正在重试' : '错误', p.error?.message || 'Codex 执行出错', p.error?.additionalDetails || '');
-          if (method === 'turn/started' || method === 'turn/completed') { latestTurn = p.turn.id; if (!ordinals.has(p.turn.id)) ordinals.set(p.turn.id, ++ordinal); const turn = codexTurn(p.turn, ordinals.get(p.turn.id)!); if (method === 'turn/started') this.activeTurns.set(key, p.turn.id); else this.activeTurns.delete(key); onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn }); }
+          if (method === 'turn/started' || method === 'turn/completed') {
+            if (!ordinals.has(p.turn.id)) ordinals.set(p.turn.id, ++ordinal);
+            const turn = codexTurn(p.turn, ordinals.get(p.turn.id)!);
+            if (method === 'turn/started') this.activeTurns.set(key, p.turn.id);
+            else if (this.activeTurns.get(key) === p.turn.id) this.activeTurns.delete(key);
+            latestTurn = this.activeTurns.get(key) || p.turn.id;
+            onFrame({ ...base, type: method === 'turn/started' ? 'turn.started' : 'turn.ended', turn });
+          }
           if (method === 'item/started' || method === 'item/completed') onFrame({ ...base, type: method === 'item/started' ? 'item.started' : 'item.ended', turn_id: p.turnId, item: codexItem(p.item) });
           if (['item/agentMessage/delta', 'item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/commandExecution/outputDelta', 'item/fileChange/outputDelta', 'item/plan/delta'].includes(method)) onFrame({ ...base, type: 'item.delta', turn_id: p.turnId, item_id: p.itemId, field: method.includes('outputDelta') ? 'output' : 'text', delta: p.delta });
           if (message.id != null && codexInteractive.has(method)) {
@@ -983,9 +1045,16 @@ export class CodexClient {
           // Recent turns can contain large image/tool payloads. Keep bootstrap
           // bounded; older turns remain available through the native cursor.
           const readPage = () => stream.rpc('thread/turns/list', { threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'full' });
+          const receiptKey = device + ':' + session, before = this.readStates.get(receiptKey);
           const [page, metadata] = await Promise.all([
             fresh ? { data: [], nextCursor: null } : readPage(),
-            !fresh && this.subscriptions ? stream.rpc('thread/read', { threadId: session, includeTurns: false }).then(r => r.thread).catch(() => undefined) : undefined,
+            !fresh && this.subscriptions ? stream.rpc('thread/read', { threadId: session, includeTurns: false }).then(r => {
+              if (!stopped && !stream.isClosed && r.readState && this.readStates.get(receiptKey) === before) {
+                this.readStates.set(receiptKey, r.readState);
+                this.onReading?.(device, { type: 'read_state', session_id: session, unread: r.readState.firstUnread != null });
+              }
+              return r.thread;
+            }).catch(() => undefined) : undefined,
           ]);
           if (stopped || stream.isClosed) { unsubscribe(); unclose?.(); return; }
           const settings = metadata?.threadSettings ?? metadata;
@@ -996,12 +1065,15 @@ export class CodexClient {
             reportSettings({ model, effort: settings?.effort || settings?.reasoningEffort ||
               (latest?.model === model ? latest.reasoningEffort : undefined) });
           }
-          const turns: Turn[] = page.data.slice().reverse().map(codexTurn); ordinal = turns.length;
+          const turns: Turn[] = page.data.slice().reverse().map(codexTurn);
+          ordinal = turns.length - 1;
           ordinals.clear(); for (const turn of turns) ordinals.set(turn.turn_id, turn.ordinal);
-          this.historyPages.delete(key);
-          this.rememberPage(key, 0, page.nextCursor);
+          if (turns.length || fresh) {
+            this.historyPages.delete(key);
+            this.rememberPage(key, 0, page.nextCursor);
+          }
           const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(key, active.turn_id); else this.activeTurns.delete(key); latestTurn = turns.at(-1)?.turn_id;
-          onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
+          onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
           if (this.subscriptions) {
             // Only reconnect a turn previously started here. An external turn
             // is followed through stored history without taking its writer.
@@ -1025,7 +1097,7 @@ export class CodexClient {
               const live = recent.find(t => t.status === 'running');
               if (live) this.activeTurns.set(key, live.turn_id);
               else this.activeTurns.delete(key);
-              onFrame({ type: 'turns', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
+              onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
               return !!live;
             });
             this.readers.set(key, reader);
@@ -1035,9 +1107,8 @@ export class CodexClient {
             };
             if (active || metadata?.status?.type === 'active') reader.refresh(0, true);
           } else void stream.rpc('thread/goal/get', { threadId: session }).then(result => { if (!stopped) onFrame({ type: 'goal', session_id: session, goal: result.goal }); }).catch(() => {});
-          // The response is authoritative for notifications received before it. Only
-          // pending server requests need replay; replaying old deltas duplicates text.
-          loading = false; for (const m of queued) if (m.id != null || ['serverRequest/resolved', 'thread/tokenUsage/updated', 'turn/plan/updated', 'thread/goal/updated', 'thread/goal/cleared', 'turn/diff/updated'].includes(m.method)) handle(m);
+          loading = false;
+          replayCodexEvents(turns, queued, handle);
         }
         if (session && !this.subscriptions) {
           this.readOnly.set(session, readOnly);

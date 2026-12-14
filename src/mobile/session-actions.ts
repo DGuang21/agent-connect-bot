@@ -15,7 +15,8 @@ export function forgetDeviceActions() { cache.clear(); }
 export function runSessionAction(request: (method: string, params: any) => Promise<any>, s: HubSession, action: RowAction, report: (title: string, e: unknown) => void, after?: (action: RowAction, result: any) => void) {
   const go = async (value?: string) => {
     try {
-      const result = action === 'read' ? await request('readState', { key: s.id, read: !!s.unread }) : await request('sessionAction', { key: s.id, action, value });
+      const result = action === 'read' ? await request('readState', { key: s.id, read: !!s.unread, readVersion: s.readVersion ?? 0 }) : await request('sessionAction', { key: s.id, action, value });
+      if (action === 'read' && result?.stale) throw Error('对话有新消息，请查看后再标记');
       if (action === 'fork' && (!result?.id || result.id === s.id)) throw Error('Agent 没有返回独立的新对话');
       success();
       if (after) after(action, result);

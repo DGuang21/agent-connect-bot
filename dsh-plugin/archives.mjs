@@ -25,10 +25,16 @@ export class RemoteArchives {
     const previous = this.online;
     this.online = online;
     let changed = false;
-    for (const [id, { row }] of this.rows) {
+    for (const [id, { row, summary }] of this.rows) {
       if (!devices.has(row.deviceId) || this.source.rows.has(id)) {
         this.rows.delete(id);
         if (!this.source.rows.has(id)) this.source.ctx.emit('api-session/removed', id);
+        changed = true;
+      } else if (previous.has(row.deviceId) !== online.has(row.deviceId)) {
+        const values = { ...summary.projections.values, agentConnectOrigin: originOf(row, devices.get(row.deviceId)) };
+        const updated = { ...summary, projections: { ...summary.projections, values } };
+        this.rows.set(id, { row, summary: updated });
+        this.source.ctx.emit('api-session/added', updated);
         changed = true;
       }
     }

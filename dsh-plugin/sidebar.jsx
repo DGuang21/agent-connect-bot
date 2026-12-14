@@ -5,6 +5,13 @@ import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
+// Independent from the leading seat: a cached conversation can be both
+// offline and unread, including when the group already shows the Agent icon.
+function OfflineMark({ sessionId, useSessions }) {
+  const offline = useSessions(list => rowOrigin(list, sessionId)?.online === false);
+  return offline ? <span className="ac-row-offline" title="设备离线，显示缓存对话">离线</span> : null;
+}
+
 function AgentMark({ sessionId, useSessions, useShowRowMarks }) {
   const visible = useShowRowMarks(value => value);
   if (!visible || !sessionId.startsWith('agent-connect-')) return null;
@@ -39,6 +46,10 @@ function GroupMarks({ useSessions, useWorkspaces }) {
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
   registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />);
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
+  const trailing = 'sidebar.session.row.trailing';
+  ctx.slots.inject(trailing, () => ctx.slots.register({
+    name: trailing, id: 'agent-connect.offline', order: 20,
+  }, OfflineMark));
   // Only the idle leading seat. DSH replaces it with its own status when
   // needed. Share one layout subscription across all visible rows.
   const name = 'sidebar.session.row.leading';

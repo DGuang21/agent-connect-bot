@@ -28,6 +28,10 @@ test('remote archive filters load on demand, deduplicate pages and retain only a
   await s.archives.refresh();
   s.updateIndex({ sessions: [], devices: [{ ...device, status: 'offline', offlineCache: true }] });
   assert.equal(s.archives.rows.size, 2);
+  const online = () => s.archives.rows.get(sessionId('key')).summary.projections.values.agentConnectOrigin.online;
+  assert.equal(online(), false);
+  s.updateIndex(snapshot);
+  assert.equal(online(), true);
   s.updateIndex({ sessions: [], devices: [] });
   assert.equal(s.archives.rows.size, 0);
 });

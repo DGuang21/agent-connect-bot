@@ -6,9 +6,9 @@ import { AgentIcon } from './agent-icon';
 import type { SessionRowProps } from './session-row-types';
 
 // One SwiftUI row: system typography, swipe actions and a context menu.
-export const SessionRow = memo(function SessionRow({ session: s, device, actions, open, act, onAppear }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ session: s, device, offline, actions, open, act, onAppear }: SessionRowProps) {
   const secondary = foregroundStyle({ type: 'hierarchical', style: 'secondary' });
-  const status = s.needsAttention || s.isRunning
+  const status = !offline && (s.needsAttention || s.isRunning)
     ? <Text modifiers={[font({ size: 12, weight: 'medium' }), foregroundStyle(s.needsAttention ? 'orange' : 'blue'), lineLimit(1)]}>{s.needsAttention ? '待处理' : '进行中'}</Text>
     : s.unread ? <Image systemName="circle.fill" size={9} color="blue" /> : null;
   const row = <Button onPress={() => open(s)} modifiers={[buttonStyle('plain')]}>
@@ -25,6 +25,7 @@ export const SessionRow = memo(function SessionRow({ session: s, device, actions
           <Image systemName="folder" size={11} color="secondary" />
           <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>{`${projectName(s.cwd)} · ${device || agentName(s.provider)}`}</Text>
           <Spacer />
+          {offline && <Text modifiers={[font({ size: 12 }), secondary, lineLimit(1)]}>离线</Text>}
           {status}
         </HStack>
       </VStack>
@@ -49,5 +50,5 @@ export const SessionRow = memo(function SessionRow({ session: s, device, actions
       {actions.includes('archive') ? <Button systemImage="archivebox" label="归档" onPress={() => act(s, 'archive')} modifiers={[tint('indigo')]} /> : <></>}
     </SwipeActions.Actions>
   </SwipeActions>;
-}, (a, b) => a.session === b.session && a.device === b.device && a.actions === b.actions && a.onAppear === b.onAppear && a.open === b.open && a.act === b.act);
+}, (a, b) => a.session === b.session && a.device === b.device && a.offline === b.offline && a.actions === b.actions && a.onAppear === b.onAppear && a.open === b.open && a.act === b.act);
 export type { SessionRowProps };

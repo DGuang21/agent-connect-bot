@@ -478,6 +478,7 @@ const commands = new Set([
   'more',
   'create',
   'sessionAction',
+  'readState',
   'login',
   'desktopLogin',
   'verify',

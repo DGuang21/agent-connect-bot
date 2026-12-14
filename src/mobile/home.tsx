@@ -36,7 +36,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const snapshot = useRelayState(s => s.snapshot, (a, b) => !focused || a === b), online = useRelayState(s => s.connected && s.online);
   const prefs = useListPreferences(hostId), [search, setSearch] = useState(''), [refreshing, setRefreshing] = useState(false);
   const [actions, setActions] = useState<Record<string, readonly SessionAction[]>>({});
-  const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, deviceName(d.name)])), [snapshot.devices]);
+  const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, { name: deviceName(d.name), offline: d.status !== 'online' || d.access !== 'ready' }])), [snapshot.devices]);
   const project = useMemo(() => createSectionView(), []);
   const query = useDeferredValue(search);
   const sections = useMemo(() => project(snapshot, { scope: prefs.scope, running: prefs.running, unread: prefs.unread, search: query }, prefs.grouping), [project, snapshot, prefs.scope, prefs.running, prefs.unread, prefs.grouping, query]);
@@ -65,7 +65,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     void request('more').catch(() => {}).finally(() => { loadingMore.current = false; });
   }, [snapshot.hasMore, online, request]);
   const renderSession = useCallback((item: HubSession) => (
-    <SessionRow session={item} device={devices.get(item.deviceId) || ''} actions={actions[item.deviceId] || noActions}
+    <SessionRow session={item} device={devices.get(item.deviceId)?.name || ''} offline={!!devices.get(item.deviceId)?.offline} actions={actions[item.deviceId] || noActions}
       open={open} act={act} onAppear={item === sections.at(-1)?.data.at(-1) ? more : undefined} />
   ), [devices, actions, open, act, sections, more]);
   const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';

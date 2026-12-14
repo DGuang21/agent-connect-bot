@@ -6,7 +6,7 @@ import { RelayWorkspace, shareConversations } from '../src/relay/workspace';
 import { parsePairingLink, pairingLink, relayServer, RelayTransport, type RelaySocket } from '../src/relay/protocol';
 import type { Frame } from '../src/core/kimi';
 
-function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5]) {
+function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParameters<typeof RelayWorkspace>[5], bridge?: ConstructorParameters<typeof RelayWorkspace>[3]) {
   let subscriptions = 0, closed = 0, pages = 0, sent = 0;
   const streams = new Map<string, (frame: Frame) => void>();
   const agent: ChatAgent & HubAdapter = {
@@ -21,7 +21,7 @@ function fixture(provider: 'kimi' | 'codex' = 'kimi', cache?: ConstructorParamet
   const events: { peer: string; event: string; data: any }[] = [];
   let workspace: RelayWorkspace;
   const hub = new AgentHub({ [provider]: agent }, snapshot => workspace?.snapshot(snapshot));
-  workspace = new RelayWorkspace(hub, () => agent, (peer, event, data) => events.push({ peer, event, data }), undefined, undefined, cache);
+  workspace = new RelayWorkspace(hub, () => agent, (peer, event, data) => events.push({ peer, event, data }), bridge, undefined, cache);
   return { agent, hub, workspace, events, streams, counts: () => ({ subscriptions, closed, pages, sent }) };
 }
 
@@ -218,4 +218,25 @@ test('a phone joining an open desktop conversation receives the live model befor
   assert.equal(f.counts().subscriptions, 1);
   assert.equal(f.counts().sent, 0);
   f.workspace.leave('phone'); stop();
+});
+
+test('phone-only completions and manual receipts propagate to every reader with their original version', async () => {
+  const calls: any[] = [];
+  const f = fixture('codex', undefined, async (method, params) => { calls.push([method, params]); });
+  await f.hub.restore(); await f.hub.refresh();
+  const row = f.hub.snapshot().sessions[0], key = row.id;
+  f.workspace.join('one'); f.workspace.join('two');
+  await f.workspace.command('one', 'select', { key });
+  f.streams.get(row.remoteId)!({ type: 'turn.ended', session_id: row.remoteId, agent_id: 'main',
+    turn: { turn_id: 'turn', items: [], status: 'ended', ordinal: 0, outcome: 'completed' } });
+  const readVersion = f.hub.session(key).readVersion;
+  assert.equal(readVersion, 1);
+  const other = () => f.events.filter(e => e.peer === 'two' && e.event === 'snapshot').at(-1)?.data.sessions.find((s: any) => s.id === key);
+  assert.equal(other().unread, true);
+  await f.workspace.command('two', 'readState', { key, read: true, readVersion });
+  assert.deepEqual(calls, [['readState', { key, read: true, readVersion }]]);
+  await assert.rejects(f.workspace.command('two', 'readState', { key, readVersion: -1 }), /版本/);
+  f.hub.setRead(key, true);
+  assert.equal(other().unread, false);
+  f.workspace.leave('one'); f.workspace.leave('two');
 });
