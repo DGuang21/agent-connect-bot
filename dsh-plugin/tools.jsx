@@ -245,7 +245,7 @@ function Transcript({ sid, run, quote, child, provider, ctx, mine = false, task 
               !parent &&
               !task &&
               i.done &&
-              provider?.startsWith('codex') &&
+              (provider?.startsWith('codex') || provider === 'kimi') &&
               arr[index + 1]?.turn !== i.turn && (
                 <button onClick={() => run('fork', { turn: i.turn }, true)}>从此处分叉</button>
               )}
@@ -737,7 +737,7 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
   const run = async (action, extra = {}, navigate = false) => {
     if (lock.current) return;
     lock.current = true;
-    setBusy(true);
+    setBusy(action);
     report('');
     try {
       const value = await rpc('tools', {
@@ -777,7 +777,8 @@ export function StudioPane({ sessionId: sid, ctx, kind }) {
           {error}
         </div>
       )}
-      <fieldset disabled={busy}>
+      {busy === 'fork' && <p role="status">正在创建分叉…</p>}
+      <fieldset disabled={!!busy}>
         <Body {...{ sid, ctx, kind, run, open, quote, provider }} />
       </fieldset>
     </section>

@@ -506,9 +506,30 @@ export class KimiClient {
     })().catch(error => { this.management.delete(device); throw error; }));
     return this.management.get(device)!;
   }
+  async lastCompletedTurn(device: string, session: string): Promise<string> {
+    const page = await this.request<{ turns: Turn[] }>(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/agents/main/turns?page_size=12`));
+    const turn = [...(page.turns || [])].sort((a,b) => b.ordinal - a.ordinal)
+      .find(t => t.kind !== 'system' && t.status === 'ended');
+    if (!turn) throw Error('还没有已结束的轮次可以分叉');
+    if (!Number.isSafeInteger(turn.turn_number) || turn.turn_number < 0)
+      throw Error('当前 Kimi 未提供轮次编号，请在任务结束后分叉完整会话');
+    return String(turn.turn_number);
+  }
   async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
-    if (!(await this.deviceOptions(device)).actions.includes(action)) throw new Error('当前 Kimi 主机没有提供此会话操作');
-    const result = await this.request(this.path(device, '/api/v1/sessions/' + encodeURIComponent(session) + (action === 'rename' ? '/profile' : ':' + action)), action === 'rename' ? { title: value } : {});
+    const schema = await this.schema(device);
+    const supported = action === 'rename' ? schema.paths?.['/api/v1/sessions/{session_id}/profile']?.post
+      : kimiSessionActions(schema).has(action);
+    if (!supported) throw new Error('当前 Kimi 主机没有提供此会话操作');
+    let body: Record<string, unknown> = action === 'rename' ? { title: value } : {};
+    if (action === 'fork' && value !== undefined) {
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw Error('无效的 Kimi 分叉轮次');
+      const input = schema.paths?.['/api/v1/sessions/{session_id}:fork']?.post?.requestBody?.content?.['application/json']?.schema;
+      const props = input?.$ref ? schema.components?.schemas?.[input.$ref.split('/').pop()]?.properties : input?.properties;
+      if (!props?.turn_index) throw Error('当前 Kimi 版本只支持完整分叉，请在任务结束后从会话菜单操作');
+      body = { turn_index: Number(value) };
+    }
+    const path = '/api/v1/sessions/' + encodeURIComponent(session) + (action === 'rename' ? '/profile' : ':' + action);
+    const result = await this.request(this.path(device, path), body);
     if (action === 'fork') return result.session || result;
   }
   async createWorkspace(device: string, path: string) {

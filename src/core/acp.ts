@@ -1,5 +1,5 @@
 import { noCapabilities, textAttachments, type AgentCapabilities, type ChatAgent, type CreateOptions,
-  type DeviceOptions, type MCPServer, type ModelOption, type SendOptions } from './agent';
+  type DeviceOptions, type SessionAction, type MCPServer, type ModelOption, type SendOptions } from './agent';
 import { embeddedImages } from './media';
 import type { HubAdapter } from './hub';
 import type { Frame, Item, Session, Turn } from './kimi';
@@ -108,7 +108,27 @@ export class ACPClient implements ChatAgent, HubAdapter {
   }
   async deviceOptions(): Promise<DeviceOptions> {
     await this.connect();
-    return { models: this.models, actions: [], workspace: true, dispatch: !!this.caps.mcpCapabilities?.http };
+    return { models: this.models, actions: this.caps.sessionCapabilities?.fork ? ['fork'] : [],
+      workspace: true, dispatch: !!this.caps.mcpCapabilities?.http };
+  }
+  async sessionAction(_device: string, session: string, action: SessionAction, value?: string) {
+    if (action !== 'fork' || value !== undefined) throw Error('本机 ACP 只支持完整分叉');
+    const parent = this.catalog.get(session);
+    if (!parent?.cwd) throw Error('本机会话尚未同步，请刷新设备列表');
+    const rpc = await this.connect();
+    if (!this.caps.sessionCapabilities?.fork) throw Error('当前本机 Agent 未提供分叉功能');
+    if (this.busy(session)) throw Error('请等本机任务结束后再分叉完整会话');
+    const result = await rpc.rpc('session/fork', { sessionId: session, cwd: parent.cwd, mcpServers: [] }, 40000)
+      .catch(e => { throw Error(e.sessionInUse ? '原会话正由另一个 Kimi Code 窗口使用，请在该窗口中分叉或先释放会话' : diagnostic(e)); });
+    const id = result?.sessionId;
+    if (typeof id !== 'string' || !id || id === session) throw Error('本机 Agent 没有返回独立的分叉会话');
+    const row = { id, cwd: parent.cwd, title: (parent.title || '新对话') + '（分叉）', updated_at: now() };
+    this.catalog.set(id, row);
+    // ACP has opened the child but has not replayed its history. Release
+    // that handle and let the usual reader load it when DSH opens the row.
+    if (this.caps.sessionCapabilities?.close)
+      await rpc.rpc('session/close', { sessionId: id }, 5000).catch(() => {});
+    return row;
   }
   configureDispatch(id: string, servers: MCPServer[]) { this.servers.set(id, servers); }
   private state(row: Session) {

@@ -17,6 +17,8 @@ export const dispatchInstructions = 'You are the selected lead Agent in Agent Co
 export interface ChatAgent {
   createSession(device: string, cwd: string, options?: CreateOptions): Promise<Session>;
   deviceOptions?(device: string, refresh?: boolean): Promise<DeviceOptions>;
+  /** Provider-native inclusive cutoff for branching a running conversation without mutating it. */
+  lastCompletedTurn?(device: string, session: string): Promise<string>;
   sessionAction?(device: string, session: string, action: SessionAction, value?: string): Promise<Session | void>;
   setRead?(device: string, session: string, read: boolean): Promise<boolean>;
   createWorkspace?(device: string, path: string): Promise<void>;

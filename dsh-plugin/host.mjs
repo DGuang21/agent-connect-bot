@@ -580,27 +580,53 @@ export class SessionSource {
     }
     if (changed) this.invalidateGroups();
   }
-  async fork(id, { atSeq, turn } = {}) {
+  forks = new Map();
+  fork(id, options = {}) {
+    const existing = this.forks.get(id);
+    if (existing) {
+      if (existing.atSeq === options.atSeq && existing.turn === options.turn) return existing.task;
+      return Promise.reject(Error('该会话正在分叉，请等待本次操作完成'));
+    }
+    const task = this.createFork(id, options).finally(() => this.forks.delete(id));
+    this.forks.set(id, { ...options, task });
+    return task;
+  }
+  async createFork(id, { atSeq, turn }) {
     const entry = this.rows.get(id);
     if (!entry || !entry.summary.agentAvailable) throw Error('会话离线，连接后才能分叉');
     const { row } = entry;
+    const history = this.threads.get(id)?.history;
     if (atSeq !== undefined) {
-      const history = this.threads.get(id)?.history;
       turn = history?.keys[atSeq - history.base]?.turnId;
-      if (!turn || !history.closed.has(turn)) throw Error('请从已完成的轮次分叉');
-      if (!['codex', 'codex-local'].includes(row.provider)) {
+      if (!turn) throw Error('请从已完成的轮次分叉');
+    }
+    if (turn !== undefined) {
+      const original = history?.turns().find(t => t.turn_id === turn);
+      if (!turn || !original || original.status === 'running' || !history.closed.has(turn))
+        throw Error('请从已完成的轮次分叉');
+      if (row.provider === 'kimi') {
+        // Kimi indexes daemon turns by turn_number. DSH seq and the UI
+        // ordinal both change with pagination and are not valid indices.
+        const index = original.turn_number;
+        if (Number.isSafeInteger(index) && index >= 0) turn = String(index);
+        else if (!row.isRunning && history.keys.at(-1)?.turnId === turn) turn = undefined;
+        else throw Error('该轮缺少 Kimi 的分叉编号，请更新远程 Kimi 或分叉完整对话');
+      } else if (!['codex', 'codex-local'].includes(row.provider)) {
         if (history.keys.at(-1)?.turnId !== turn) throw Error('该 Agent 只支持分叉完整对话');
         turn = undefined;
       }
     }
-    if (turn && !['codex', 'codex-local'].includes(row.provider)) throw Error('该 Agent 只支持分叉完整对话');
     const child = await this.call('sessionAction', { key: row.id, action: 'fork', ...(turn && { value: turn }) });
-    if (!child?.id || child.id === row.id || child.deviceId !== row.deviceId)
+    if (!child?.id || !child.remoteId || child.id === row.id || child.remoteId === row.remoteId || child.deviceId !== row.deviceId)
       throw Error('Agent 没有返回同一设备上的独立分叉会话');
     const childId = sessionId(child.id);
     // The runtime coalesces snapshots. Publish the child before DSH immediately
     // opens and renames it, without ever issuing a second fork request.
-    if (!this.rows.has(childId)) this.updateIndex(await this.call('index'));
+    if (!this.rows.has(childId)) {
+      // The fork response is already a validated HubSession. A separate
+      // device refresh may lag it, time out, or race another new session.
+      this.updateIndex({ ...this.index, sessions: [child, ...this.index.sessions.filter(r => r.id !== child.id)] });
+    }
     if (!this.rows.has(childId)) throw Error('已创建分叉，设备列表尚未同步，请刷新会话列表');
     return { sessionId: childId };
   }

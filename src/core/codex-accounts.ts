@@ -201,6 +201,7 @@ export class CodexAccounts {
   review = this.route(c => c.review);
   rollback = this.route(c => c.rollback);
   compact = this.route(c => c.compact);
+  lastCompletedTurn = this.route(c => c.lastCompletedTurn);
   sessionAction = this.route(c => c.sessionAction);
   createSession = this.route(c => c.createSession);
   createWorkspace = this.route(c => c.createWorkspace);

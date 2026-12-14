@@ -1280,3 +1280,31 @@ test('DSH merges catalog invalidations during reload and disposes its pending re
   await wait();
   assert.equal(calls, 2);
 });
+
+test('Kimi forks use the daemon turn_number, publish the returned child and coalesce a double click', async () => {
+  const source = new SessionSource({ emit() {} });
+  source.updateIndex(snapshot);
+  let calls = 0;
+  source.call = async (method: string, params: any) => {
+    if (method === 'watch' || method === 'unwatch') return null;
+    assert.equal(method, 'sessionAction');
+    assert.deepEqual(params, { key: row.id, action: 'fork', value: '0' });
+    calls++;
+    return { ...row, id: 'copy', remoteId: 'copy-remote' };
+  };
+  const id = sessionId(row.id), lease = source.acquire(id);
+  await lease.thread.watch;
+  try {
+    const h = lease.thread.history;
+    const turns = [{ ...turn(12), turn_number: 0 }, { ...turn(13, 'next', '', 'running'), turn_number: 1 }];
+    h.update(baseline(turns, true));
+    const atSeq = h.base + h.records.findIndex((event: any) => event.type === 'turn/end');
+    const first = source.fork(id, { atSeq });
+    assert.equal(first, source.fork(id, { atSeq }));
+    const child = await first;
+    assert.equal(calls, 1);
+    assert.equal(source.rows.get(child.sessionId).row.remoteId, 'copy-remote');
+    await assert.rejects(source.fork(id, { turn: '13' }), /已完成/);
+    await assert.rejects(source.fork(id, { turn: 'missing' }), /已完成/);
+  } finally { lease.done(); source.close(); }
+});

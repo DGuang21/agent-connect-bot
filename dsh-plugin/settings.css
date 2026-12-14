@@ -705,3 +705,15 @@
   height: 100% !important;
 }
 .ac-viewed-image button[data-variant="single"] img { object-fit: contain }
+
+.ac-fork-notice {
+  position: fixed; z-index: 2000; left: 50%; top: 44px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 9px; max-width: min(520px, 88vw);
+  padding: 10px 14px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1);
+  font-size: 13px; box-shadow: 0 6px 20px #0002; overflow-wrap: anywhere; pointer-events: auto;
+}
+.ac-fork-notice button { background:none; color:inherit; font-size:17px; border:0; cursor:pointer }
+.ac-fork-spin { width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:ac-fork-spin .8s linear infinite }
+@keyframes ac-fork-spin { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion:reduce) { .ac-fork-spin { animation:none } }

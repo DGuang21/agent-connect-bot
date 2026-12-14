@@ -4,7 +4,7 @@ import { ACPClient } from '../src/core/acp';
 import { StdioRPC, type ProcessTransport } from '../src/core/stdio';
 import { ConversationPool } from '../src/core/conversation-pool';
 
-function fixture(t: TestContext, fullAccess?: () => boolean) {
+function fixture(t: TestContext, fullAccess?: () => boolean, fork = false) {
   const calls: any[] = [];
   let transport: ProcessTransport, serial = 0;
   const update = (sessionId: string, update: object) =>
@@ -24,8 +24,10 @@ function fixture(t: TestContext, fullAccess?: () => boolean) {
         if (!method || id == null || method === 'session/prompt') return;
         let result: any;
         if (method === 'initialize') result = {protocolVersion:1, agentCapabilities:{
-          loadSession:true, promptCapabilities:{image:true}, sessionCapabilities:{list:{}, close:{}} }};
+          loadSession:true, promptCapabilities:{image:true}, sessionCapabilities:{list:{}, close:{}, ...(fork && { fork:{} })} }};
         if (method === 'session/list') result = {sessions:[{sessionId:'s', cwd:'/repo', title:'existing'}], nextCursor:params.cursor ? null : 'next'};
+        if (method === 'session/fork') result = {sessionId:'copy', ...config()};
+        if (method === 'session/close') result = {};
         if (method === 'session/new') result = {sessionId:'fresh', ...config()};
         if (method === 'session/load') {
           chunk('question', true, params.sessionId);
@@ -131,4 +133,23 @@ test('ACP restores a cached view across a CLI disconnect without replaying the p
   assert.equal(e.status,'已连接');
   assert.equal(f.by('session/load').length,2);
   assert.equal(f.by('session/prompt').length,1);
+});
+
+test('ACP branches only when advertised and replays the child without loading the parent', async t => {
+  const f = fixture(t, undefined, true);
+  await f.client.sessions('localhost');
+  assert.deepEqual((await f.client.deviceOptions()).actions, ['fork']);
+  await assert.rejects(f.client.sessionAction('localhost', 's', 'fork', '0'), /完整分叉/);
+  const fork = await f.client.sessionAction('localhost', 's', 'fork');
+  assert.equal(fork.id, 'copy');
+  assert.deepEqual(f.by('session/fork').map(c => c.params), [{sessionId:'s', cwd:'/repo', mcpServers:[]}]);
+  assert.deepEqual(f.by('session/close').map(c => c.params.sessionId), ['copy']);
+  assert.equal(f.by('session/load').length, 0);
+  const child = await f.open('copy');
+  assert.equal(child.conversation.turns[0].items[1].text, 'answer');
+  assert.deepEqual(f.by('session/load').map(c => c.params.sessionId), ['copy']);
+  const other = fixture(t);
+  await other.client.sessions('localhost');
+  await assert.rejects(other.client.sessionAction('localhost', 's', 'fork'), /未提供/);
+  assert.equal(other.by('session/fork').length, 0);
 });

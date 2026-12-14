@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import { trackFork } from './fork-progress.mjs';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import { AgentAccess, AgentChoice } from './new-conversation.jsx';
 import { registerNewConversation } from './draft-client.mjs';
 import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
@@ -46,6 +47,16 @@ function GroupMarks({ useSessions, useWorkspaces }) {
   return <style>{rules}</style>;
 }
 
+function ForkNotice({ store }) {
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  if (!state) return null;
+  return <div className="ac-fork-notice" role={state.error ? 'alert' : 'status'}>
+    {!state.error && !state.done && <span aria-hidden="true" className="ac-fork-spin" />}
+    <span>{state.message}</span>
+    {state.error && <button aria-label="关闭分叉提示" onClick={() => store.set(null)}>×</button>}
+  </div>;
+}
+
 // DSH owns the list, focus, ordering, status and row actions.
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
   registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />);
@@ -83,18 +94,21 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
       name, id: 'agent-connect.mark', order: 20, inject: rowHooks,
     }, AgentMark);
   });
-  if (ctx.sessions.fork) extend(ctx, ctx.sessions, 'fork', original => async request => {
-    if (!request.sessionId?.startsWith('agent-connect-') || request.origin === 'side') return original(request);
-    // DSH's sidebar command creates a copy but normally keeps the parent selected.
-    // Open it on creation, even if an optional title update later fails.
-    return original({
-      ...request,
-      onCreated(child) {
-        request.onCreated?.(child);
-        if (request.atSeq === undefined) ctx.uiWorkspace.openSession(child);
-      },
-    });
-  });
+  const notice = storeFactory(null);
+  let hide;
+  function publish(value) {
+    if ((value.done || value.error) && notice.getSnapshot()?.key !== value.key) return;
+    clearTimeout(hide);
+    notice.set(value);
+    if (value.done || value.error) hide = setTimeout(() => notice.set(null), value.error ? 10000 : 1800);
+  }
+  ctx.effect(() => () => clearTimeout(hide));
+  if (ctx.sessions.fork) extend(ctx, ctx.sessions, 'fork',
+    original => trackFork(request => {
+      // Local ACP can create a child but has no independent rename command.
+      const provider = rowOrigin(ctx.sessions.list.getSnapshot(), request.sessionId)?.provider;
+      return original(provider === 'kimi-local' || provider === 'opencode' ? { ...request, increaseTitle: false } : request);
+    }, child => ctx.uiWorkspace.openSession(child), publish));
   const state = storeFactory(null);
   let revision = 0;
   let pending = Promise.resolve();
@@ -116,6 +130,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'agent-connect.sidebar',
   }, props => <>
+    <ForkNotice store={notice} />
     <GroupMarks {...props} />
     <SidebarMenu state={state} select={selectFromMenu} />
   </>));

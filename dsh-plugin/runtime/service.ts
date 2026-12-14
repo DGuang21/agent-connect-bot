@@ -582,11 +582,23 @@ async function command(method: string, p: any) {
     }
     case 'sessionAction': {
       const row = hub.session(p.key), d = hub.device(row.deviceId), client = clients[d.provider], action = p.action as SessionAction;
-      if (d.provider === 'codex' && (d.access !== 'ready' || d.status !== 'online')) throw Error('Codex 已离线，恢复连接后才能管理会话');
-      const options = deviceOptionCache.get(d.id) || await deviceOptions(d.id);
-      if (!options.actions.includes(action) || !client.sessionAction) throw new Error('该 Agent 未提供此操作');
-      if (row.isRunning && action !== 'rename') throw new Error('请先停止当前任务，再管理此会话');
-      const result = await client.sessionAction(d.remoteId, row.remoteId, action, p.value);
+      const branchProvider = ['codex', 'codex-local', 'kimi'].includes(d.provider);
+      if (branchProvider && (d.access !== 'ready' || d.status !== 'online'))
+        throw Error('设备离线，恢复连接后才能管理会话');
+      // Fork and its optional rename are independent of model discovery.
+      // Codex provides both directly. Kimi verifies its actual action schema.
+      const direct = branchProvider && (action === 'fork' || action === 'rename');
+      if (!client.sessionAction || (!direct && !(deviceOptionCache.get(d.id) || await deviceOptions(d.id)).actions.includes(action)))
+        throw new Error('该 Agent 未提供此操作');
+      let value = p.value;
+      if (row.isRunning && action !== 'rename') {
+        if (action !== 'fork' || !client.lastCompletedTurn) throw new Error('请先停止当前任务，再管理此会话');
+        // Sidebar forks may have no open reader. Do not resume the source or
+        // let an in-progress prompt leak into the new conversation.
+        value ??= await client.lastCompletedTurn(d.remoteId, row.remoteId);
+        if (!value) throw Error('还没有已结束的轮次可以分叉');
+      }
+      const result = await client.sessionAction(d.remoteId, row.remoteId, action, value);
       if (action === 'fork') {
         if (!result?.id || result.id === row.remoteId) throw Error('Agent 没有返回独立的新对话');
         const current = hub.findDevice(row.deviceId);

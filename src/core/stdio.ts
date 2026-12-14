@@ -16,8 +16,15 @@ export class StdioRPC implements AppStream {
   constructor(private transport: ProcessTransport) {
     transport.onMessage = message => {
       const pending = this.pending.get(message.id);
-      if (pending && !message.method) { this.pending.delete(message.id); clearTimeout(pending.timer); if (message.error) pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code: message.error.code })); else pending.resolve(message.result); }
-      else for (const listener of this.listeners) listener(message);
+      if (pending && !message.method) {
+        this.pending.delete(message.id);
+        clearTimeout(pending.timer);
+        if (message.error) {
+          const { code, data } = message.error;
+          const busy = typeof data?.details === 'string' && data.details.includes('session is in use by another Kimi Code');
+          pending.reject(Object.assign(new Error(message.error.message || 'Agent 请求失败'), { code, ...(busy && { sessionInUse: true }) }));
+        } else pending.resolve(message.result);
+      } else for (const listener of this.listeners) listener(message);
     };
     transport.onClose = message => this.finish(new Error(message));
   }

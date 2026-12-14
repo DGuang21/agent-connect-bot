@@ -627,6 +627,15 @@ export class CodexClient {
     return { actions: ['archive', 'delete', 'fork', 'rename'], models: codexModels(result.data), ...(fallback ? { defaults: { model: fallback.model, ...(fallback.defaultReasoningEffort ? { effort: fallback.defaultReasoningEffort } : {}) } } : {}), workspace: true, dispatch: true };
   }
   async createWorkspace(device: string, path: string) { await (await this.stream(device)).rpc('fs/createDirectory', { path, recursive: true }); }
+  async lastCompletedTurn(device: string, session: string): Promise<string> {
+    const stream = await this.stream(device);
+    const page = await stream.rpc('thread/turns/list', {
+      threadId: session, limit: 6, sortDirection: 'desc', itemsView: 'summary',
+    });
+    const turn = page.data?.find((t: any) => t.id && ['completed', 'interrupted', 'failed'].includes(t.status));
+    if (!turn) throw Error('还没有已结束的轮次可以分叉');
+    return turn.id;
+  }
   async sessionAction(device: string, session: string, action: SessionAction, value?: string) {
     const stream = await this.stream(device);
     const result = await stream.rpc(action === 'rename' ? 'thread/name/set' : 'thread/' + action, {
