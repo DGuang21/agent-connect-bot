@@ -83,7 +83,7 @@ export function kimiSessionActions(schema: any): Set<string> {
 /** Session file actions (`fs:git_status`, `fs:diff`, ...) share one dispatcher route. */
 function kimiFsActions(schema: any) {
   const route = schema?.paths?.['/api/v1/sessions/{session_id}/{tail}']?.post;
-  return !!route && (route.operationId === 'fsAction' || /git_status/.test(route.description || '') && /\bdiff\b/.test(route.description || ''));
+  return /\bgit_status\b/.test(route?.description || '') && /\bdiff\b/.test(route?.description || '');
 }
 /** MCP rows from `/mcp/servers`, `/mcp/auth-statuses` and the session tool list (`/tools`). */
 export function kimiMcpRows(servers: any[], auth: any[] = [], tools?: any[]) {
@@ -483,7 +483,7 @@ export class KimiClient {
     const [skills, models, schema] = await Promise.allSettled([this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/skills`)), this.listModels(device), this.schema(device)]);
     const api = schema.status === 'fulfilled' ? schema.value : {}, body = api.paths?.['/api/v1/sessions/{session_id}/prompts']?.post?.requestBody?.content?.['application/json']?.schema;
     const prompt = body?.$ref ? api.components?.schemas?.[body.$ref.split('/').pop()]?.properties : body?.properties;
-    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? models.value : [] };
+    return { permissions: kimiPermissions(api), images: true, binaryFiles: !!api.paths?.['/api/v1/files']?.post, files: true, plan: !!prompt?.plan_mode, goal: !!prompt?.goal_objective, steer: !!api.paths?.['/api/v1/sessions/{session_id}/steer']?.post, rollback: kimiSessionActions(api).has('undo'), compact: kimiSessionActions(api).has('compact'), workspaceFiles: !!api.paths?.['/api/v1/workspace/fs:list']?.post, workspaceDiff: kimiFsActions(api), modes: [], skills: skills.status === 'fulfilled' ? (skills.value.skills || []) : [], models: models.status === 'fulfilled' ? models.value : [] };
   }
   /** Host-wide defaults (`/api/v1/config`) that a new conversation starts with. */
   private async hostDefaults(device: string, schema: any): Promise<ActiveSettings> {
@@ -612,7 +612,9 @@ export class KimiClient {
     if (!kimiFsActions(await this.schema(device))) throw new Error('当前 Kimi 主机没有提供工作区改动');
     const fs = (action: string, body: unknown) => this.request(this.path(device, `/api/v1/sessions/${encodeURIComponent(session)}/fs:${action}`), body).catch(error => { throw kimiActionError(error); });
     const status = await fs('git_status', { root: cwd, include_pull_request: forge });
-    const changed = Object.entries((status?.entries || {}) as Record<string, string>).filter(([, state]) => !['clean', 'ignored'].includes(state)).map(([path]) => path).sort();
+    if (!status?.entries || typeof status.entries !== 'object' || Array.isArray(status.entries))
+      throw Error('当前 Kimi 主机未返回 Git 工作区状态');
+    const changed = Object.entries(status.entries as Record<string, string>).filter(([, state]) => !['clean', 'ignored'].includes(state)).map(([path]) => path).sort();
     const paths = changed.slice(0, 60), incomplete: string[] = [];
     const diffs: string[] = new Array(paths.length).fill('');
     let next = 0;

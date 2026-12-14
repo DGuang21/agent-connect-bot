@@ -343,3 +343,14 @@ test('MCP status merges server config, login state and tools loaded in the sessi
   assert.deepEqual(await client.mcpStatus('host', 's 1'), [{ name: 'x', status: '已配置', tools: 0 }]);
   assert.ok(calls.some(c => c.url.endsWith('/api/v1/tools?session_id=s%201')));
 });
+
+test('a Kimi fs dispatcher alone does not grant diff or file listing', async () => {
+  const { client } = restFixture({ paths: {
+    '/api/v1/sessions/{session_id}/{tail}': { post: { operationId: 'fsAction', description: 'Supported actions: read, list' } },
+  } }, () => ({}));
+  await client.restore();
+  const caps = await client.capabilities('host', 'sess');
+  assert.equal(caps.workspaceFiles, false);
+  assert.equal(caps.workspaceDiff, false);
+  await assert.rejects(client.workspaceDiff('host', '/repo', 'sess'), /没有提供工作区改动/);
+});

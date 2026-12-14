@@ -53,6 +53,10 @@ export class RemoteForge {
   async read(id, refresh = false) {
     await this.source.start();
     const row = this.row(id);
+    const empty = { repository: null, readiness: null, urls: [] };
+    // Project only wire data from this checkout. A local GitHub login and
+    // a matching branch do not establish a remote pull request.
+    if (!row.cwd?.startsWith('/') || row.cwd === '/') return empty;
     const cached = this.cache.get(id);
     if (cached && (!refresh || cached.pending) && cached.key === row.cwd && cached.until > Date.now())
       return cached.result;
@@ -60,25 +64,15 @@ export class RemoteForge {
     entry.result = (async () => {
       try {
         const git = await this.source.call('workspaceDiff', { key: row.id, forge: true, refresh });
-        const ref =
-          typeof git.pullRequest === 'string' && this.ctx.forge.changeRequestFromUrl(git.pullRequest);
-        const repository =
-          (typeof git.remote === 'string' && this.ctx.forge.repositoryFromRemote(git.remote)) ||
-          ref?.repository ||
-          null;
-        const signal = AbortSignal.timeout(12000);
-        const [readiness, refs] = await Promise.all([
-          repository ? this.ctx.forge.readiness(repository, signal).catch(() => null) : null,
-          ref
-            ? [ref]
-            : repository && git.branch
-              ? this.ctx.forge.findByHead(repository, git.branch, signal).catch(() => [])
-              : [],
-        ]);
-        return { git, repository, readiness, urls: refs.map((r) => this.ctx.forge.changeRequestUrl(r)) };
+        if (!git?.sha || typeof git.diff !== 'string') return empty;
+        const ref = typeof git.pullRequest === 'string' && this.ctx.forge.changeRequestFromUrl(git.pullRequest);
+        if (!ref) return { ...empty, git };
+        const repository = ref.repository;
+        const readiness = await this.ctx.forge.readiness(repository, AbortSignal.timeout(12000)).catch(() => null);
+        return { git, repository, readiness, urls: [this.ctx.forge.changeRequestUrl(ref)] };
       } catch (e) {
         entry.until = Date.now() + 5000;
-        return { error: e.message, repository: null, readiness: null, urls: [] };
+        return { ...empty, error: e.message };
       } finally {
         entry.pending = false;
       }
@@ -165,14 +159,14 @@ export class RemoteForge {
                   commit: git.commit || null,
                 },
               }
-            : { state: 'failed', message: data.error },
+            : { state: 'none' },
           repository: data.repository,
           readiness: data.readiness,
           worktree,
           changeRequests: entries.map((e) => ({ ...e, snapshot: e.update?.snapshot ?? null })),
           local: git
             ? {
-                base: git.sha || 'HEAD',
+                base: git.sha,
                 files: files.map(({ path, additions, deletions, binary }) => ({
                   path,
                   additions,
@@ -204,7 +198,7 @@ export class RemoteForge {
     }
     const git = data.git;
     if (method === 'localDiff') {
-      if (!git) throw Error(data.error);
+      if (!git) throw Error(data.error || '远端未提供 Git 改动');
       const scope = args[0];
       const kimi = this.row(id).provider === 'kimi';
       if (scope.kind === 'branch' && (scope.base || scope.commits || kimi))

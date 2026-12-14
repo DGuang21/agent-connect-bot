@@ -33,3 +33,32 @@ export function watchCatalog(ctx) {
     clearTimeout(timer);
   });
 }
+
+// DSH can reconnect the gateway before a hot-reloaded plugin registers its
+// HTTP routes. Check one read-only route before fanning out to open tabs.
+// The session list remains the source of truth for which bindings survive.
+export function reconnect(ctx, sidebar, ready, delays = [400, 800, 1600, 3200]) {
+  let timer, controller;
+  function cancel() {
+    clearTimeout(timer);
+    controller?.abort();
+  }
+  ctx.on('connection/reset', () => {
+    cancel();
+    controller = new AbortController();
+    const { signal } = controller;
+    function schedule(index) {
+      timer = setTimeout(async () => {
+        try {
+          await sidebar(signal);
+        } catch {
+          if (!signal.aborted && index + 1 < delays.length) schedule(index + 1);
+          return;
+        }
+        if (!signal.aborted) ready();
+      }, delays[index]);
+    }
+    schedule(0);
+  });
+  ctx.effect(() => cancel);
+}

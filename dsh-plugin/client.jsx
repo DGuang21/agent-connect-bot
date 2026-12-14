@@ -1,6 +1,11 @@
+import { extend, recoverModelSeat } from './service-extension.mjs';
+import { registerNewConversation } from './draft-client.mjs';
+import { AgentAccess, AgentChoice } from './new-conversation.jsx';
+import { rpc } from './requests.jsx';
+import { guideRules } from './workspace-access.mjs';
 import { imageNode } from './image-node.mjs';
 import Question from './question.jsx';
-import { watchCatalog } from './catalog-refresh.mjs';
+import { watchCatalog, reconnect } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
 import balanceStyles from './balance.css';
 import insightStyles from './insights.css';
@@ -60,21 +65,6 @@ const noQuestion = store(null);
 function QuestionDock({ questions }) {
   const pending = useSyncExternalStore(questions.subscribe, questions.getSnapshot);
   return pending ? <Question key={pending.key} pending={pending} /> : null;
-}
-// DSH's desktop contributions capture these service objects at activation. Delegate
-// ordinary session IDs and restore the exact method when the plugin unloads.
-function extend(ctx, target, key, wrap) {
-  const descriptor = Object.getOwnPropertyDescriptor(target, key),
-    original = target[key];
-  const replacement = wrap(original.bind(target));
-  ctx.effect(() => {
-    Object.defineProperty(target, key, { configurable: true, writable: true, value: replacement });
-    return () => {
-      if (target[key] !== replacement) return;
-      if (descriptor) Object.defineProperty(target, key, descriptor);
-      else delete target[key];
-    };
-  });
 }
 function approvalDescription(r) {
   const input =
@@ -180,7 +170,6 @@ export function apply(ctx) {
     document.head.appendChild(style);
     return () => style.remove();
   });
-  registerDesktopSettings(ctx, store, extend);
   registerInsights(ctx);
   const bindings = new Map(),
     pending = new Map(),
@@ -195,6 +184,13 @@ export function apply(ctx) {
       selection = store(undefined),
       questions = store(null);
     const life = new AbortController();
+    const guide = document.createElement('style');
+    const restrictGuide = access => {
+      const rules = guideRules(id, access);
+      if (guide.textContent !== rules) guide.textContent = rules;
+    };
+    restrictGuide({});
+    document.head.appendChild(guide);
     let inflight,
       dirty = false,
       request,
@@ -281,13 +277,19 @@ export function apply(ctx) {
           if (life.signal.aborted) return;
           if (JSON.stringify(selection.getSnapshot()?.next) !== JSON.stringify(f.selected))
             selection.set({ next: f.selected, lastUsed: null });
-          if (JSON.stringify(catalog.getSnapshot().value) !== JSON.stringify(f.catalog))
+          const previous = catalog.getSnapshot();
+          if (previous.status !== 'ready' || JSON.stringify(previous.value) !== JSON.stringify(f.catalog))
             catalog.set({ status: 'ready', value: f.catalog, error: null });
+          entry.workspace = f.workspace;
+          restrictGuide(f.workspace || {});
           update(f);
         } while (dirty && !life.signal.aborted);
       })()
         .catch((e) => {
-          if (!life.signal.aborted) catalog.set({ value: null, status: 'error', error: e.message });
+          if (life.signal.aborted) return;
+          entry.workspace = undefined;
+          restrictGuide({});
+          catalog.set({ value: catalog.getSnapshot().value, status: 'error', error: e.message });
         })
         .finally(() => {
           inflight = undefined;
@@ -324,6 +326,7 @@ export function apply(ctx) {
       release() {
         if (life.signal.aborted) return;
         life.abort();
+        guide.remove();
         clear();
         directory.dispose();
         if (bindings.get(id) === entry) bindings.delete(id);
@@ -340,10 +343,18 @@ export function apply(ctx) {
       return {};
     },
   });
-  extend(ctx, ctx.modelDirectories, 'directoryFor', (original) => (id) => {
-    const binding = owned(id) && ctx.sessions.binding(id);
-    return binding ? attach(binding).directory : original(id);
+  registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />, id => {
+    const binding = ctx.sessions.binding(id);
+    return binding ? attach(binding).directory : undefined;
   });
+  recoverModelSeat(ctx.slots, React.createElement);
+  if (ctx.sidebarRight.openTabFromTarget) extend(ctx, ctx.sidebarRight, 'openTabFromTarget',
+    original => (kind, target) => {
+      const id = target?.sessionId;
+      if (owned(id) && ['terminal', 'files'].includes(kind) && !bindings.get(id)?.workspace?.[kind]) return;
+      return original(kind, target);
+    });
+  const refreshSidebar = registerDesktopSettings(ctx, store, extend);
   extend(
     ctx,
     ctx.commandUi.directory,
@@ -419,8 +430,11 @@ export function apply(ctx) {
       void entry.refresh();
     }
   });
-  ctx.on('connection/reset', () => {
-    for (const entry of bindings.values()) void entry.refresh();
+  reconnect(ctx, refreshSidebar, () => {
+    const { byId } = ctx.sessions.list.getSnapshot();
+    for (const [id, entry] of bindings) {
+      if (byId[id] && ctx.sessions.binding(id) === entry.binding) void entry.refresh();
+    }
   });
   ctx.slots.inject('conversation.chat.user.before', () =>
     ctx.slots.register(

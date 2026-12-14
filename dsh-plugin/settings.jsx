@@ -553,7 +553,7 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   });
   registerStudio(ctx);
   registerBalance(ctx, names);
-  registerSidebar(ctx, extend, rpc, storeFactory);
+  const refreshSidebar = registerSidebar(ctx, extend, rpc, storeFactory);
   const pages = [
     ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
@@ -576,4 +576,5 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
       ),
     );
   }
+  return refreshSidebar;
 }

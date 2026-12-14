@@ -46,6 +46,7 @@ function features(key: string) {
     online: device.status === 'online',
     readOnly: caps?.readOnly,
     models,
+    workspaceFiles: !!caps?.workspaceFiles,
     workspaceDiff: !!caps?.workspaceDiff && !!row.cwd,
     files: !!caps?.files,
     images: !!caps?.images,

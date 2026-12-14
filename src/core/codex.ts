@@ -845,9 +845,9 @@ export class CodexClient {
     return { stream, meta };
   }
   async directory(device: string, cwd: string, path: string) {
-    const { stream, meta } = await this.workspacePath(device, cwd, path);
+    const { meta } = await this.workspacePath(device, cwd, path);
     if (!meta.isDirectory) throw Error('不是文件夹');
-    const result = await stream.rpc('fs/readDirectory', { path });
+    const result = await this.optional<{ entries: any[] }>(device, 'fs/readDirectory', { path });
     return { entries: result.entries.slice(0, 2000).map((e: any) => ({
       name: e.fileName, type: e.isDirectory ? 'directory' : e.isFile ? 'file' : 'other',
     })), truncated: result.entries.length > 2000 };
@@ -878,13 +878,13 @@ export class CodexClient {
       // The DSH composer needs only the model catalog. Skills, collaboration
       // modes and goals belong to the standalone client's controls.
       return { files: true, binaryFiles: true, images: true, skills: [], modes: [], models: await this.listModels(stream).catch(() => []),
-        plan: false, goal: false, workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
+        plan: false, goal: false, workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote') };
     }
     const [skills, modes, models, goal] = await Promise.allSettled([stream.rpc('skills/list', { cwds: [cwd] }), stream.rpc('collaborationMode/list', {}), this.listModels(stream), stream.rpc('thread/goal/get', { threadId: session })]);
     return { permissions: [{ id: "untrusted", name: "始终询问", detail: "只自动运行可信的只读命令，其余都先问你" }, { id: "on-request", name: "必要时询问", detail: "由 Codex 判断何时需要你的确认" }, { id: "never", name: "完全自动", detail: "从不请求审批，失败直接返回给 Codex" }, { id: codexFullAccess, name: "完全访问", detail: "从不审批，并关闭沙箱：可读写任意文件、访问网络" }], images: true, binaryFiles: true, files: true, skills: skills.status === 'fulfilled' ? (skills.value.data || []).flatMap((r: any) => r.skills || []).filter((s: any) => s.enabled !== false).map((s: any) => ({ name: s.name, description: s.description || '', path: s.path })) : [],
       modes: modes.status === 'fulfilled' ? (modes.value.data || []).map((m: any) => ({ id: m.mode || m.name, name: m.name || m.mode })) : [], models: models.status === 'fulfilled' ? models.value : [],
       plan: modes.status === 'fulfilled' && (modes.value.data || []).some((m: any) => m.mode === 'plan'), goal: goal.status === 'fulfilled',
-      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
+      review: !this.unsupported.get(device)?.has('review/start'), steer: !this.unsupported.get(device)?.has('turn/steer'), rollback: !this.unsupported.get(device)?.has('thread/rollback'), workspaceFiles: !this.unsupported.get(device)?.has('fs/readDirectory'), workspaceDiff: !this.unsupported.get(device)?.has('gitDiffToRemote'), compact: !this.unsupported.get(device)?.has('thread/compact/start'), ...(this.readOnly.get(session) ? { readOnly: codexActiveWriterStatus } : {}) };
   }
   private readOnly = new Map<string, boolean>();
   // A method rejected as unknown is hidden for the rest of this connection.
@@ -957,9 +957,10 @@ export class CodexClient {
   }
   async workspaceDiff(device: string, cwd: string, session?: string, forge = false) {
     const result: any = await this.optional(device, 'gitDiffToRemote', { cwd }, 30000);
+    if (!result?.sha || typeof result.diff !== 'string') throw Error('Codex 未返回 Git 基准和差异');
     const thread = forge && session ? await (await this.stream(device)).rpc('thread/read', { threadId: session, includeTurns: false }).catch(() => undefined) : undefined;
     const git = thread?.thread?.gitInfo;
-    return { ...(forge && { branch: git?.branch, remote: git?.originUrl, commit: git?.sha }), sha: String(result?.sha || ''), diff: typeof result?.diff === 'string' ? result.diff : '' };
+    return { ...(forge && { branch: git?.branch, remote: git?.originUrl, commit: git?.sha }), sha: String(result.sha), diff: result.diff };
   }
   async goal(device: string, session: string, objective?: string) { return (await this.stream(device)).rpc(objective ? 'thread/goal/set' : 'thread/goal/get', { threadId: session, ...(objective ? { objective } : {}) }); }
   async abort(device: string, threadId: string) { const turnId = this.activeTurns.get(this.threadKey(device, threadId)); if (!turnId) throw new Error('没有正在运行的任务，请刷新状态'); return (await this.stream(device)).rpc('turn/interrupt', { threadId, turnId }); }

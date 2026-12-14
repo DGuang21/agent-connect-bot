@@ -1,4 +1,5 @@
 import { catalogGroups, modelProvider } from './draft-models.mjs';
+import { workspaceAccess } from './workspace-access.mjs';
 import { originOf } from './origin.mjs';
 import { createHash } from 'node:crypto';
 import { approvalIdentity, validateModel } from './controls.ts';
@@ -106,6 +107,7 @@ export function describe(source, id, f) {
     selected,
     ...(origin && { origin }),
     ...(f.files && { files: true }),
+    workspace: workspaceAccess(row, f.online && origin, f.workspaceFiles),
     workspaceDiff: f.online && f.workspaceDiff === true,
     selectable: f.online && !f.readOnly && models.length > 0,
     catalog: {

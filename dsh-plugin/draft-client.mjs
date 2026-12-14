@@ -7,7 +7,7 @@ function currentSession(ctx) {
   return Object.values(ctx.sessions.list.getSnapshot().byId).find((s) => s.retainedBy?.mainView);
 }
 
-export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAccess) {
+export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAccess, importedDirectory) {
   const drafts = new Map();
   const catalogs = draftCatalogs(rpc);
   const destinations = new Map();
@@ -111,9 +111,12 @@ export function registerNewConversation(ctx, extend, rpc, AgentChoice, renderAcc
     return draft;
   }
 
+  // One resolver for the native trigger and /model. Never stack a second
+  // wrapper over the draft resolver: Cordis may release effects in either order.
   if (ctx.modelDirectories) extend(ctx, ctx.modelDirectories, 'directoryFor', original => id => {
+    if (imported(id)) return importedDirectory?.(id) ?? original(id);
     const local = original(id);
-    if (imported(id) || !ctx.sessions.list.getSnapshot().byId[id]?.blank) return local;
+    if (!ctx.sessions.list.getSnapshot().byId[id]?.blank) return local;
     const draft = draftOf(id);
     if (local !== draft.local) {
       draft.local = local;

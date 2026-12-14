@@ -529,42 +529,7 @@ function Handoff({ run, cap }) {
     </>
   );
 }
-function Artifact({ ctx, sid }) {
-  const [path, setPath] = useState(''),
-    [error, setError] = useState('');
-  const read = () => {
-    try {
-      const target = path
-        .trim()
-        .replace(/^sandbox:/, '')
-        .replace(/[:#]L?\d+(?:[-:]\d+)?$/, '');
-      const address = target.split('/').map(encodeURIComponent).join('/');
-      ctx.sidebarRight.openResource('dsh-resource://file/session/' + encodeURIComponent(sid) + '/' + address);
-    } catch (e) {
-      setError(e.message);
-    }
-  };
-  return (
-    <>
-      <strong>项目文件预览</strong>
-      <div className="ac-bar">
-        <input
-          placeholder="项目中的文件路径"
-          value={path}
-          onChange={(e) => {
-            setPath(e.target.value);
-            setError('');
-          }}
-        />
-        <button disabled={!path.trim()} onClick={read}>
-          打开预览
-        </button>
-      </div>
-      {error && <small role="alert">{error}</small>}
-    </>
-  );
-}
-function Controls({ cap, run, ctx, sid }) {
+function Controls({ cap, run, sid }) {
   const [c, set] = useState(cap.controls || {}),
     [target, type] = useState('uncommittedChanges'),
     [arg, setArg] = useState(''),
@@ -693,7 +658,6 @@ function Controls({ cap, run, ctx, sid }) {
           </button>
         </>
       )}
-      {cap.provider !== 'deepseek' && <Artifact ctx={ctx} sid={sid} />}
       <strong>管理对话</strong>
       {cap.rollback && (
         <div className="ac-bar">

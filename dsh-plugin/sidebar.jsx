@@ -1,7 +1,5 @@
 import { trackFork } from './fork-progress.mjs';
 import React, { useMemo, useSyncExternalStore } from 'react';
-import { AgentAccess, AgentChoice } from './new-conversation.jsx';
-import { registerNewConversation } from './draft-client.mjs';
 import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
@@ -59,7 +57,6 @@ function ForkNotice({ store }) {
 
 // DSH owns the list, focus, ordering, status and row actions.
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
-  registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />);
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
   const visible = storeFactory(false);
   const rowHooks = () => ({ hooks: { showRowMarks: visible } });
@@ -112,21 +109,21 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   const state = storeFactory(null);
   let revision = 0;
   let pending = Promise.resolve();
-  async function select(mode, activate = true) {
+  async function select(mode, activate = true, signal) {
     const current = ++revision;
     // Apply rapid choices in order: the host persists them and broadcasts
     // workspace changes independently of the response to this client.
-    const request = pending.then(() => rpc('sidebarView', mode ? { mode } : {}));
+    const request = pending.then(() => rpc('sidebarView', mode ? { mode } : {}, signal));
     pending = request.catch(() => {});
     const view = await request;
-    if (current !== revision) return;
+    if (signal?.aborted || current !== revision) return;
     state.set(view);
     if (mode && activate) nativeView()?.actions.setGroupBy('workspace');
   }
   const refresh = () => void select().catch(() => {});
   const selectFromMenu = mode => select(mode, false).catch(refresh);
   refresh();
-  ctx.on('connection/reset', refresh);
+
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'agent-connect.sidebar',
   }, props => <>
@@ -149,4 +146,5 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
       })),
     }],
   }));
+  return signal => select(undefined, false, signal);
 }
