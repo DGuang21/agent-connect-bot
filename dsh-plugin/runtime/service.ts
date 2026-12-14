@@ -158,7 +158,7 @@ const hub = new AgentHub(clients, snapshot => {
   if (!snapshot.devices.some(d => d.provider === 'deepseek' && d.status === 'online')) emit('usageSources', { provider: 'deepseek', replace: true, sources: [] });
   // Running sessions change updatedAt on every activity; persist the summary at most every 10 s.
   if (summariesReady) pendingSummary = snapshot;
-  if (!cacheTimer) cacheTimer = setTimeout(() => { cacheTimer = undefined; const value = pendingSummary; pendingSummary = undefined; if (value) { summarySavedAt = Date.now(); void platformCall('cacheSave', { devices: value.devices, sessions: value.sessions.slice(0, 3000) }); } }, Date.now() - summarySavedAt > 10000 ? 1500 : 10000 - (Date.now() - summarySavedAt));
+  if (!cacheTimer) cacheTimer = setTimeout(() => { cacheTimer = undefined; const value = pendingSummary; pendingSummary = undefined; if (value) { summarySavedAt = Date.now(); void platformCall('cacheSave', hub.cacheIndex(value)); } }, Date.now() - summarySavedAt > 10000 ? 1500 : 10000 - (Date.now() - summarySavedAt));
   const allowed = new Set(snapshot.sessions.map(s => s.id)); pool.reconcile(allowed);
   pool.retain(new Set(snapshot.sessions.filter(s => s.isRunning || s.needsAttention).map(s => s.id)));
   if (warmingEnabled) { background.reconcile(snapshot.devices); }
@@ -625,7 +625,10 @@ async function command(method: string, p: any) {
       }
       warmingEnabled = !p.localOnly;
       void platformCall('conversationCacheTouch', { keys: [] }).catch(() => {});
-      void hub.refresh().then(() => { emit('dshReady',{}); });
+      void hub.refresh().then(() => {
+        desktopSnapshots.flush();
+        emit('dshReady',{});
+      });
       clearInterval(refreshTimer);
       refreshTimer = setInterval(() => { void hub.refresh(); void platformCall('conversationCacheTouch', { keys: pool.connectedKeys() }).catch(() => {}); }, 60000);
       return { providers };
@@ -730,6 +733,8 @@ async function command(method: string, p: any) {
     }
     case 'steer': {
       const e = await pool.ready(open(p.key)); if (!e.client.steer) throw new Error('该 Agent 不支持运行中追加指令');
+      if (!e.conversation.turns.some(t => t.status === 'running'))
+        throw Object.assign(Error('当前一轮已经结束'), { code: 'turn-inactive' });
       if (p.options?.attachments?.length && !['codex', 'codex-local', 'kimi'].includes(hub.session(p.key).provider)) throw Error('该 Agent 追加指令仅支持文本');
       const submittedAt = p.submittedAt ?? Date.now();
       textDispatch.userSent(p.key); dispatchJournal.cancelWaits(p.key);
@@ -792,7 +797,7 @@ async function command(method: string, p: any) {
       await platformCall('conversationCacheRemove', { keys }).catch(() => {});
       emit('usageSources', { provider, replace: true, sources: [] }); return null;
     }
-    case 'shutdown': if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await platformCall('cacheSave', { devices: pendingSummary.devices, sessions: pendingSummary.sessions.slice(0, 3000) }).catch(() => {}); pendingSummary = undefined; }
+    case 'shutdown': if (pendingSummary) { clearTimeout(cacheTimer); cacheTimer = undefined; await platformCall('cacheSave', hub.cacheIndex(pendingSummary)).catch(() => {}); pendingSummary = undefined; }
       for (const key of [...cacheWrites.keys()]) { const e = pool.get(key); if (e?.loaded) await platformCall('conversationCacheWrite', { key, value: { conversation: e.conversation, capabilities: e.capabilities } }).catch(() => {}); }
       await persistDispatch().catch(e => emit('fatal',{message:e.message})); warmingEnabled = false; background.closeAll(); relay.shutdown(); clearInterval(refreshTimer); for (const timer of cacheWrites.values()) clearTimeout(timer); cacheWrites.clear(); pool.closeAll();
       {

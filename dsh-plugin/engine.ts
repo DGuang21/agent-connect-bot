@@ -395,7 +395,8 @@ async function dispatch(method: string, params: any) {
   watches.set(key, close);
   let lastFeatures = '',
     lastStatus = '',
-    lastReceived = false;
+    lastReceived = false,
+    lastLive = false;
   function publish() {
     timer = undefined;
     const current = hub.findSession(key);
@@ -405,13 +406,18 @@ async function dispatch(method: string, params: any) {
     const next = features(key),
       signature = JSON.stringify(next);
     const patch = sync.next(conversation);
-    if (!patch && signature === lastFeatures && lastStatus === status && lastReceived === received) return;
+    // Hydrating a cached transcript is enough to paint it, but its last
+    // "running" flag cannot tell us whether the Agent still accepts steering.
+    const live = target.status === 'online' && status === '已连接' && pool.get(key)?.loaded === true;
+    if (!patch && signature === lastFeatures && lastStatus === status && lastReceived === received && lastLive === live) return;
     lastStatus = status;
     lastReceived = received;
+    lastLive = live;
     emit('dshChat', {
       key,
       status,
       received,
+      live,
       patch,
       ...(signature !== lastFeatures && { features: next }),
     });
@@ -507,6 +513,7 @@ export function activate(onEvent: (kind: string, data: any) => void, system: (ar
         if (method === 'phoneState') return env.phoneInfo();
         return structuredClone((await dispatch(method, p)) ?? null);
       } catch (error) {
+        if (method === 'steer' && (error as {code?: string})?.code === 'turn-inactive') throw error;
         throw Error(readableError(error));
       }
     },

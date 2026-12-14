@@ -379,3 +379,37 @@ test('cached local Codex resolves to offline after probing the executable and re
   assert.equal(hub.snapshot().devices[0].status, 'online');
   assert.equal(hub.snapshot().accounts[0].connected, true);
 });
+
+test('an unreadable account store preserves disk rows privately; retry restores only paired Codex history', async () => {
+  const initial = new AgentHub({ codex: adapter() }, () => {});
+  await initial.restore(); await initial.refresh();
+  let readable = false;
+  const cold = new AgentHub({ codex: adapter({
+    retryRestore: true,
+    restore: async () => { if (!readable) throw Error('store unavailable'); return true; },
+    canReadOffline: () => true,
+    devices: async () => ({ devices: [] }),
+  }) }, () => {});
+  cold.seed(initial.snapshot());
+  await cold.restore(); await cold.refresh();
+  assert.equal(cold.snapshot().sessions.length, 0);
+  assert.equal(cold.cacheIndex(cold.snapshot()).sessions.length, 1);
+  readable = true;
+  await cold.refresh();
+  assert.equal(cold.snapshot().sessions.length, 1);
+  cold.forget('codex');
+  assert.equal(cold.cacheIndex(cold.snapshot()).sessions.length, 0);
+});
+
+test('partial legacy records cannot take down the whole cold sidebar', async () => {
+  const initial = new AgentHub({ kimi: adapter() }, () => {});
+  await initial.restore(); await initial.refresh();
+  const { devices, sessions } = initial.snapshot();
+  const cold = new AgentHub({ kimi: adapter() }, () => {});
+  cold.seed({ devices: [null, ...devices], sessions: [null, ...sessions,
+    { ...sessions[0], id: 'old', title: {}, cwd: {}, updatedAt: null, userMessageAt: 1234 },
+    { ...sessions[0], id: 'mismatched', provider: 'codex' },
+  ] } as any);
+  assert.deepEqual(cold.snapshot().sessions.map(s => s.id), [sessions[0].id, 'old']);
+  assert.equal(cold.snapshot().sessions[1].title, '');
+});

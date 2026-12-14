@@ -837,8 +837,12 @@ export class CodexClient {
   }
   // Steering requires the active turn id; a mismatch fails instead of misdirecting.
   async steer(device: string, session: string, text: string, messageId: string, options?: SendOptions) {
-    const expectedTurnId = this.activeTurns.get(this.threadKey(device, session)); if (!expectedTurnId) throw new Error('当前没有正在运行的任务，请直接发送消息');
+    const key = this.threadKey(device, session);
+    const expectedTurnId = this.activeTurns.get(key);
+    const inactive = () => Object.assign(Error('当前没有正在运行的任务，请直接发送消息'), { code: 'turn-inactive' });
+    if (!expectedTurnId) throw inactive();
     const input = await this.messageInput(await this.stream(device), session, text, options);
+    if (this.activeTurns.get(key) !== expectedTurnId) throw inactive();
     return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input });
   }
   // Only rewrites conversation history; files changed by the agent are untouched.

@@ -17,6 +17,9 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 // IDs. Additional accounts get independent device keys, pairings and streams.
 // Only the original environment ID is ever sent upstream.
 export class CodexAccounts {
+  // Re-read saved accounts after a startup storage error. A signed-out
+  // account returns false (no error) and never enters this retry path.
+  readonly retryRestore = true;
   private accounts = new Map<string, Account>();
   private initialized?: Promise<void>;
   private loginClient: CodexClient;

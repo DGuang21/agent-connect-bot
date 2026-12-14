@@ -1088,3 +1088,156 @@ test('a pending device omits the optional DSH projection field without suppressi
     assert.equal(summary(row.id).agentAvailable, true);
   }
 });
+
+test('cold DSH list callers share boot and a restored window waits for its own row', async (t) => {
+  const calls: string[] = [];
+  let event: any;
+  const source = new SessionSource({ emit() {} }, ((notify: any) => {
+    event = notify;
+    return {
+      call: async (method: string) => {
+        calls.push(method);
+        if (method === 'index') return { ...snapshot, sessions: [] };
+      }, close() {},
+    };
+  }) as any);
+  t.after(() => source.close());
+  const lists = Promise.all([source.waitForIndex(), source.waitForIndex()]);
+  const id = sessionId(row.id);
+  const controller = new AbortController();
+  const follow = source.follow({ address: { sessionId: id } }, controller.signal);
+  const opening = follow.next();
+  await source.start();
+  assert.deepEqual(calls, ['boot', 'index']);
+  assert.equal(source.indexWaiters.size, 3);
+  event('snapshot', { ...snapshot, sessions: [{ ...row, id: 'other' }] });
+  await lists;
+  assert.equal(source.indexWaiters.size, 1);
+  assert.ok(!calls.includes('watch'));
+  event('snapshot', snapshot);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(calls, ['boot', 'index', 'watch']);
+  event('dshChat', { key: row.id, ...baseline([turn(0)]) });
+  assert.equal((await opening).done, false);
+  controller.abort();
+  await follow.return(undefined);
+  assert.equal(source.indexWaiters.size, 0);
+});
+
+test('empty discovery, cancelled requests and a failed runtime all release native list reads', async () => {
+  let event: any;
+  const source = new SessionSource({ emit() {} }, ((notify: any) => {
+    event = notify;
+    return { call: async () => ({ devices: [], sessions: [] }), close() {} };
+  }) as any);
+  const controller = new AbortController();
+  const first = source.waitForIndex(undefined, controller.signal);
+  const second = source.waitForIndex();
+  controller.abort();
+  await first;
+  assert.equal(source.indexWaiters.size, 1);
+  event('dshReady');
+  await second;
+  assert.equal(source.indexWaiters.size, 0);
+  source.close();
+  const failed = new SessionSource({ emit() {} }, () => { throw Error('native binding missing'); });
+  await failed.waitForIndex();
+  assert.equal(failed.indexWaiters.size, 0);
+  failed.close();
+});
+
+const queuedSteer = async (t: import('node:test').TestContext, steer: () => Promise<void>) => {
+  const writes: string[] = [];
+  const source = new SessionSource({ emit() {} }, () => ({
+    async call(method: string, params: any) {
+      if (method === 'index') return { ...snapshot, sessions: [{ ...row, isRunning: true }] };
+      if (method === 'steer' || method === 'send') writes.push(method + ':' + params.messageId);
+      if (method === 'steer') await steer();
+    }, close() {},
+  }) as any);
+  t.after(() => source.close());
+  await source.start();
+  const id = sessionId(row.id);
+  const prompt = { sessionId: id, requestId: 'q', mode: 'queue', content: [{ type: 'text', text: 'one' }] };
+  await source.write('prompt', prompt);
+  const itemId = source.inbox(id)['next-turn'][0].id;
+  const update = () => source.updateQueue({ sessionId: id, itemId, action: { kind: 'steer' } });
+  return { source, id, itemId, writes, update, prompt };
+};
+
+test('repeated DSH steer while a turn ends cannot also drain the same prompt', async t => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { source, id, itemId, writes, update, prompt } = await queuedSteer(t, () => gate);
+  const sent = update();
+  const stale = { isDSHRemoteError: true, code: 'session/queue-item-not-found', details: { itemId } };
+  await assert.rejects(update(), stale);
+  source.updateIndex(snapshot);
+  release();
+  await sent;
+  await assert.rejects(update(), stale);
+  await source.write('prompt', prompt);
+  assert.deepEqual(source.inbox(id)['next-turn'], []);
+  assert.deepEqual(writes, ['steer:q']);
+});
+
+test('preflight reports a finished turn using native DSH semantics and preserves the pending message', async t => {
+  const { source, id, itemId, writes, update } = await queuedSteer(t, async () => {
+    throw Object.assign(Error('no active turn'), { code: 'turn-inactive' });
+  });
+  await assert.rejects(update(), { isDSHRemoteError: true, code: 'session/steer-unavailable', details: { itemId } });
+  assert.equal(source.inbox(id)['next-turn'].length, 1);
+  source.updateIndex(snapshot);
+  source.updateIndex(snapshot);
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(writes, ['steer:q', 'send:q']);
+});
+
+test('a network error during steer stays visible, with no automatic replay or duplicate steer', async t => {
+  const { source, id, writes, update } = await queuedSteer(t, async () => { throw Error('transport disconnected'); });
+  await assert.rejects(update(), /transport disconnected/);
+  source.updateIndex(snapshot);
+  await assert.rejects(update(), /编辑重试/);
+  assert.deepEqual(writes, ['steer:q']);
+  assert.equal(source.inbox(id)['next-turn'][0].content[0].text, 'one');
+});
+
+test('a cached running tail is readable but cannot cause steering into a completed turn', async t => {
+  let event: any;
+  const calls: string[] = [];
+  const source = new SessionSource({ emit() {} }, ((notify: any) => {
+    event = notify;
+    return { call: async (method: string) => { calls.push(method); return method === 'index' ? snapshot : null; }, close() {} };
+  }) as any);
+  t.after(() => source.close());
+  await source.start();
+  const id = sessionId(row.id);
+  const lease = source.acquire(id);
+  await lease.thread.watch;
+  event('dshChat', { key: row.id, ...baseline([turn(0, 'old', 'partial', 'running')]), live: false });
+  assert.equal(source.remoteRunning(id), false);
+  await source.write('prompt', { sessionId: id, requestId: 'new', mode: 'steer', content: [{ type: 'text', text: 'next' }] });
+  assert.deepEqual(calls, ['boot', 'index', 'watch', 'send']);
+  lease.done();
+});
+
+test('large DSH imports are immediately listable and pace native updates without reviving removed rows', async t => {
+  const emitted: any[] = [];
+  const source = new SessionSource({ emit: (kind: string, data: any) => {
+    if (kind === 'api-session/added') emitted.push(data);
+  } });
+  t.after(() => source.close());
+  const sessions = Array.from({ length: 105 }, (_, n) => ({ ...row, id: 'row-' + n }));
+  source.updateIndex({ ...snapshot, sessions });
+  assert.equal(Array.from(source.listed()).length, 105);
+  assert.ok(emitted.length > 0 && emitted.length < sessions.length);
+  const removed = sessionId(sessions.pop()!.id);
+  sessions.at(-1)!.title = 'current';
+  source.updateIndex({ ...snapshot, sessions });
+  for (let tries = 0; source.pendingRows.size && tries < 100; tries++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(!emitted.some(s => s.sessionId === removed));
+  assert.equal(emitted.length, 104);
+  assert.equal(emitted.at(-1).projections.values.title, 'current');
+  source.close();
+  assert.equal(source.pendingRows.size, 0);
+});

@@ -98,12 +98,38 @@ export class AgentHub {
     return { accounts: [...this.accounts.values()], devices, sessions: sessions.sort(byUserMessage), hasMore: [...this.cursors.keys()].some(id => this.devices.get(id)?.access === 'ready'), refreshing: this.refreshing || this.loadingDevices.size > 0 };
   }
   private emit() { this.changed(this.snapshot()); }
+  // A failed account-store read cannot authorize a session, but must not
+  // erase its on-disk index either. Keep this separate from UI/relay snapshots.
+  cacheIndex(snapshot: HubSnapshot) {
+    const { devices, sessions } = snapshot;
+    if (!snapshot.accounts.some(a => a.id === 'codex' && !a.connected && a.error))
+      return { devices, sessions: sessions.slice(0, 3000) };
+    const pending = new Set(devices.filter(d => d.provider === 'codex' && d.access === 'unknown' && !d.offlineCache).map(d => d.id));
+    const saved = [...this.sessions.values()].filter(s => s.cached && s.provider === 'codex' && pending.has(s.deviceId));
+    return { devices, sessions: [...sessions, ...saved].sort(byUserMessage).slice(0, 3000) };
+  }
   seed(value?: Partial<HubSnapshot>) {
-    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') {
+    for (const device of Array.isArray(value?.devices) ? value.devices : []) {
+      if (!device || typeof device.id !== 'string' || typeof device.remoteId !== 'string' ||
+          !Object.hasOwn(this.adapters, device.provider) || !this.enabled(device.provider) || device.provider === 'deepseek') continue;
       const { reconnecting: _, ...cached } = device;
       this.devices.set(device.id, { ...cached, offlineCache:false, status: 'unknown', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
     }
-    for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, userMessageAt: session.userMessageAt || session.updatedAt, cached: true, isRunning: false });
+    for (const session of Array.isArray(value?.sessions) ? value.sessions : []) {
+      if (!session || typeof session.id !== 'string' || typeof session.remoteId !== 'string' ||
+          !this.enabled(session.provider) || !this.devices.has(session.deviceId) ||
+          this.devices.get(session.deviceId)?.provider !== session.provider) continue;
+      // A single partial record from an older build must not break sorting
+      // or the wire format of the entire native DSH list.
+      const updatedAt = typeof session.updatedAt === 'string' ? session.updatedAt : '';
+      this.sessions.set(session.id, {
+        ...session, updatedAt, cached: true, isRunning: false,
+        userMessageAt: typeof session.userMessageAt === 'string' && session.userMessageAt || updatedAt,
+        title: typeof session.title === 'string' ? session.title : '',
+        preview: typeof session.preview === 'string' ? session.preview : '',
+        cwd: typeof session.cwd === 'string' ? session.cwd : '',
+      });
+    }
     this.emit();
   }
   unblock(provider?: ProviderID) { if (provider) this.authBlocked.delete(provider); else this.authBlocked.clear(); }
