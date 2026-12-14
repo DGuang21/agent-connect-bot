@@ -21,7 +21,7 @@ const sessionActions = new Set([
   'archive',
   'fork',
 ]);
-const settings = new Set(['access', 'accessSave', 'mcpCopy', 'localGet', 'localSave', 'phone', 'options']);
+const settings = new Set(['access', 'accessSave', 'mcpCopy', 'phone', 'options']);
 const valid = (s, n = 4096) => typeof s === 'string' && s.length <= n;
 const visible = (id) => id && (id.startsWith('assistant:') ? id : sessionId(id));
 
@@ -71,14 +71,7 @@ export async function runTool(source, input) {
   if (action === 'phoneState') return source.call('phoneState');
   if (action === 'mapModel' && valid(input.provider, 100) && valid(input.raw, 300) && valid(input.target, 300))
     return source.call('mapModel', { provider: input.provider, raw: input.raw, target: input.target });
-  if (settings.has(action)) {
-    if (
-      action === 'localSave' &&
-      (!valid(input.path) || !valid(input.args, 8192) || (input.env != null && !valid(input.env, 16384)))
-    )
-      throw Error('请检查启动配置');
-    return call(input);
-  }
+  if (settings.has(action)) return call(input);
   if (action === 'agentTargets') {
     return draftTargets(source).devices.filter(d => d.online && !d.local).map(d => ({
       agent: d.agent,

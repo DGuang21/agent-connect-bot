@@ -260,7 +260,7 @@ export class CodexClient {
     for (const id of this.credentials?.pairedEnvironmentIds || []) this.deviceAccess.set(id, 'paired');
     return !!this.credentials;
   }
-  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.connectionGeneration++; this.readStates.clear(); this.deferredRead.clear(); for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
+  suspend() { this.subscriptions?.forEach(s => s.reset()); this.subscriptions?.clear(); this.unsupported.clear(); this.activeTurns.clear(); this.connectionGeneration++; this.readStates.clear(); this.deferredRead.clear(); for (const stream of this.liveStreams) stream.close(); this.liveStreams.clear(); this.connections.clear(); this.freshThreads.clear(); }
   wake() { for (const stream of this.liveStreams) if (stream instanceof CodexRemoteStream) stream.wake(); }
   async logout() { this.generation++; this.suspend(); this.approvals.clear(); this.deviceAccess.clear(); this.usageDetails.clear(); this.consumerUsageCache.clear(); this.credentials = null; await this.io.save(null); }
   private async json(url: string, body?: unknown, headers: Record<string, string> = {}) {
@@ -835,17 +835,50 @@ export class CodexClient {
     const result: any = await this.optional(device, 'review/start', { threadId: session, target, ...(detached ? { delivery: 'detached' } : {}) });
     return { reviewThreadId: result?.reviewThreadId || session };
   }
-  // Steering requires the active turn id; a mismatch fails instead of misdirecting.
+  // A stale inProgress flag on an interrupted turn must not win over the tail.
+  private syncActive(key: string, turns: Turn[]) {
+    const last = turns.at(-1);
+    if (last?.status === 'running') {
+      this.activeTurns.set(key, last.turn_id);
+      return last;
+    }
+    this.activeTurns.delete(key);
+  }
   async steer(device: string, session: string, text: string, messageId: string, options?: SendOptions) {
     const key = this.threadKey(device, session);
-    const expectedTurnId = this.activeTurns.get(key);
     const inactive = () => Object.assign(Error('当前没有正在运行的任务，请直接发送消息'), { code: 'turn-inactive' });
-    if (!expectedTurnId) throw inactive();
-    const input = await this.messageInput(await this.stream(device), session, text, options);
-    if (this.activeTurns.get(key) !== expectedTurnId) throw inactive();
-    return this.optional(device, 'turn/steer', { threadId: session, expectedTurnId, clientUserMessageId: messageId, input });
+    if (!this.activeTurns.has(key)) throw inactive();
+    const stream = await this.stream(device);
+    const input = await this.messageInput(stream, session, text, options);
+    // Resolve after staging attachments. An answer belongs only to the turn
+    // which asked the question, even if a new turn has since started.
+    let target = this.activeTurns.get(key);
+    if (!target || (options?.replyTurnId && target !== options.replyTurnId)) throw inactive();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.optional(device, 'turn/steer', {
+          threadId: session, expectedTurnId: target, clientUserMessageId: messageId, input,
+        });
+      } catch (error: any) {
+        const message = String(error?.message || '');
+        const mismatch = /expected active turn id [`'"]?([\w-]+)[`'"]? but found [`'"]?([\w-]+)/i.exec(message);
+        // Never retry a timeout or a transport error: it may have been delivered.
+        if (!mismatch && !/^(?:no active turn|thread has no active turn)\b/i.test(message)) throw error;
+        this.readers.get(key)?.refresh(0, true);
+        if (!mismatch || attempt || options?.replyTurnId || stream.isClosed || mismatch[1] !== target) throw inactive();
+        // The server explicitly rejected the precondition. Confirm the current
+        // head on the same thread and connection, never trust IDs in error text.
+        const page = await stream.rpc('thread/turns/list', {
+          threadId: session, limit: 1, sortDirection: 'desc', itemsView: 'full',
+        }).catch(() => null);
+        const head = page?.data?.[0], current = this.activeTurns.get(key);
+        if (!current || stream.isClosed || head?.status !== 'inProgress' || !head.id ||
+            head.id !== mismatch[2] || head.id === target || (current !== target && current !== head.id)) throw inactive();
+        target = head.id;
+        this.activeTurns.set(key, head.id);
+      }
+    }
   }
-  // Only rewrites conversation history; files changed by the agent are untouched.
   async rollback(device: string, session: string, turns: number) {
     if (!Number.isInteger(turns) || turns < 1 || turns > 50) throw new Error('回退轮数无效');
     if (this.activeTurns.has(this.threadKey(device, session))) throw new Error('请先停止当前任务');
@@ -1076,7 +1109,8 @@ export class CodexClient {
             this.historyPages.delete(key);
             this.rememberPage(key, 0, page.nextCursor);
           }
-          const active = turns.find(t => t.status === 'running'); if (active) this.activeTurns.set(key, active.turn_id); else this.activeTurns.delete(key); latestTurn = turns.at(-1)?.turn_id;
+          const active = this.syncActive(key, turns);
+          latestTurn = turns.at(-1)?.turn_id;
           onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns, has_more: !!page.nextCursor });
           if (this.subscriptions) {
             // Only reconnect a turn previously started here. An external turn
@@ -1098,9 +1132,8 @@ export class CodexClient {
                 if (!ordinals.has(t.id)) ordinals.set(t.id, ++ordinal);
                 return codexTurn(t, ordinals.get(t.id)!);
               });
-              const live = recent.find(t => t.status === 'running');
-              if (live) this.activeTurns.set(key, live.turn_id);
-              else this.activeTurns.delete(key);
+              const live = this.syncActive(key, recent);
+              latestTurn = recent.at(-1)?.turn_id;
               onFrame({ type: 'turns', provider: 'codex', session_id: session, agent_id: 'main', turns: recent, has_more: this.historyPages.get(key)?.has(0) ?? false, history_replay: false });
               return !!live;
             });

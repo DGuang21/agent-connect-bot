@@ -1181,6 +1181,20 @@ test('repeated DSH steer while a turn ends cannot also drain the same prompt', a
   assert.deepEqual(writes, ['steer:q']);
 });
 
+test('a direct steer rejected on completion drains once as an ordinary prompt', async t => {
+  const { source, id, itemId, writes, prompt } = await queuedSteer(t, async () => {
+    throw Object.assign(Error('no active turn'), { code: 'turn-inactive' });
+  });
+  await source.updateQueue({ sessionId: id, itemId, action: { kind: 'remove' } });
+  const direct = { ...prompt, mode: 'steer', requestId: 'direct' };
+  await Promise.all([source.write('prompt', direct), source.write('prompt', direct)]);
+  assert.equal(source.inbox(id)['next-turn'].length, 1);
+  source.updateIndex(snapshot);
+  await new Promise(r => setImmediate(r));
+  await source.write('prompt', direct);
+  assert.deepEqual(writes, ['steer:direct', 'send:direct']);
+});
+
 test('preflight reports a finished turn using native DSH semantics and preserves the pending message', async t => {
   const { source, id, itemId, writes, update } = await queuedSteer(t, async () => {
     throw Object.assign(Error('no active turn'), { code: 'turn-inactive' });
@@ -1221,23 +1235,48 @@ test('a cached running tail is readable but cannot cause steering into a complet
   lease.done();
 });
 
-test('large DSH imports are immediately listable and pace native updates without reviving removed rows', async t => {
-  const emitted: any[] = [];
-  const source = new SessionSource({ emit: (kind: string, data: any) => {
-    if (kind === 'api-session/added') emitted.push(data);
-  } });
+test('bulk session snapshots request one native list refresh without leaking intermediate rows', t => {
+  const events: any[] = [];
+  const source = new SessionSource({ emit: (kind: string, data: any) => events.push([kind, data]) });
   t.after(() => source.close());
-  const sessions = Array.from({ length: 105 }, (_, n) => ({ ...row, id: 'row-' + n }));
+  const sessions = Array.from({ length: 350 }, (_, n) => ({ ...row, id: 'row-' + n }));
   source.updateIndex({ ...snapshot, sessions });
-  assert.equal(Array.from(source.listed()).length, 105);
-  assert.ok(emitted.length > 0 && emitted.length < sessions.length);
-  const removed = sessionId(sessions.pop()!.id);
-  sessions.at(-1)!.title = 'current';
+  assert.equal(Array.from(source.listed()).length, 350);
+  assert.equal(events.length, 1);
+  assert.equal(events[0][1].projections.values.agentConnectBatch, true);
+  assert.equal(source.rows.get(events[0][1].sessionId)?.summary.projections.values.agentConnectBatch, undefined);
   source.updateIndex({ ...snapshot, sessions });
-  for (let tries = 0; source.pendingRows.size && tries < 100; tries++) await new Promise(r => setTimeout(r, 20));
-  assert.ok(!emitted.some(s => s.sessionId === removed));
-  assert.equal(emitted.length, 104);
-  assert.equal(emitted.at(-1).projections.values.title, 'current');
-  source.close();
-  assert.equal(source.pendingRows.size, 0);
+  assert.equal(events.length, 1);
+  source.updateIndex({ ...snapshot, sessions: [] });
+  assert.equal(events.length, 2);
+  assert.equal(events[1][0], 'api-session/removed');
+  assert.equal(source.rows.size, 0);
+});
+
+test('DSH merges catalog invalidations during reload and disposes its pending refresh', async () => {
+  const { watchCatalog } = await import('../dsh-plugin/catalog-refresh.mjs');
+  const handlers: Record<string, Function> = {};
+  let close!: () => void, release!: () => void, calls = 0;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  watchCatalog({
+    remote: { $on(event: string, fn: Function) { handlers[event] = fn; } },
+    sessions: {
+      list: { getSnapshot: () => ({ phase: 'ready' }) },
+      async refresh() { if (++calls === 1) await gate; },
+    },
+    effect(register: () => () => void) { close = register(); },
+  });
+  const batch = { sessionId: 'agent-connect-a', projections: { values: { agentConnectBatch: true } } };
+  const wait = () => new Promise(resolve => setTimeout(resolve, 60));
+  for (let i = 0; i < 50; i++) handlers['api-session/added'](batch);
+  await wait();
+  assert.equal(calls, 1);
+  handlers['api-session/removed']('agent-connect-a');
+  release();
+  await wait();
+  assert.equal(calls, 2);
+  handlers['api-session/added'](batch);
+  close();
+  await wait();
+  assert.equal(calls, 2);
 });

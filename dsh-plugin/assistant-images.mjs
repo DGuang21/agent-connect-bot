@@ -3,7 +3,7 @@ import { posix } from 'node:path';
 import { artifactPath, artifactLimit } from '../src/core/artifacts.ts';
 
 const mime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
-const supported = new Set(['codex', 'codex-local', 'kimi', 'claude', 'qoder']);
+const supported = new Set(['codex', 'codex-local', 'kimi', 'kimi-local', 'opencode', 'claude', 'qoder']);
 const textBlock = text => ({ type: 'text', text });
 
 // DSH's Markdown /api/file is local to the host. A path in an imported

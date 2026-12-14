@@ -69,3 +69,23 @@ test('local history survives an archive and reappears only after a new human mes
   assert.equal((await sessions()).length, 0);
   assert.equal((await readdir(join(dir, '.Trash'))).length, 1);
 });
+
+test('local Kimi Code and OpenCode opt in and use the installed CLI with its existing configuration', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'ac-local-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const [id, dir, name] of [['kimi-local', '.kimi-code', 'kimi'], ['opencode', '.opencode', 'opencode']]) {
+    const bin = join(home, dir, 'bin');
+    await mkdir(bin, { recursive: true });
+    await writeFile(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    const prefs = { localAgents: {} as Record<string, { enabled: boolean }> };
+    const local = new Local(home, { prefs });
+    assert.throws(() => local.launch(id, []), /未启用/);
+    prefs.localAgents[id] = { enabled: true };
+    const launch = local.launch(id, []);
+    assert.equal(launch.path, join(bin, name));
+    assert.deepEqual(launch.args, ['acp']);
+    const env: NodeJS.ProcessEnv = launch.env;
+    assert.equal(env.HOME, process.env.HOME);
+    assert.equal(env.KIMI_CODE_HOME, process.env.KIMI_CODE_HOME);
+  }
+});

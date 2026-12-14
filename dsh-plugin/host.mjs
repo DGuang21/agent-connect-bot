@@ -140,29 +140,38 @@ export class SessionSource {
     for (const change of this.groupListeners) change();
   }
   rows = new Map();
-  pendingRows = new Map();
-  // DSH updates its session and status stores synchronously for each "added"
-  // event. A whole device arriving in one burst can exceed React's nested
-  // update limit. The list itself is atomic; only fan-out to existing views
-  // is paced, always reading the newest state and never reviving a removed id.
-  announceRows() {
-    if (this.rowTimer || this.disposed) return;
-    let count = 0;
-    for (const [id, previous] of this.pendingRows) {
-      this.pendingRows.delete(id);
-      const summary = this.rows.get(id)?.summary;
-      if (!summary) continue;
+  // Large device/index changes are one native list refresh, not a sequence of
+  // React store updates. Use a real changed row so older DSH event schemas and
+  // owner filtering still apply. A removal-only change has no surviving row.
+  announceRows(changes) {
+    if (!changes.size || this.disposed) return;
+    const lookup = id => (this.rows.get(id) ?? this.archives.rows.get(id))?.summary;
+    if (changes.size > 3) {
+      for (const id of changes.keys()) {
+        const summary = lookup(id);
+        if (!summary) continue;
+        const { projections } = summary;
+        this.ctx.emit('api-session/added', {
+          ...summary,
+          projections: { ...projections, values: { ...projections.values, agentConnectBatch: true } },
+        });
+        return;
+      }
+      this.ctx.emit('api-session/removed', changes.keys().next().value);
+      return;
+    }
+    for (const [id, previous] of changes) {
+      const summary = lookup(id);
+      if (!summary) {
+        this.ctx.emit('api-session/removed', id);
+        continue;
+      }
       this.ctx.emit('api-session/added', summary);
       if (previous && summary.updatedAt > previous.updatedAt)
         this.ctx.emit('api-session/activity', id, summary.updatedAt);
       if (previous && summary.running !== previous.running)
         this.ctx.emit('api-session/status', id, summary.running);
-      if (++count === 12) break;
     }
-    if (this.pendingRows.size) this.rowTimer = setTimeout(() => {
-      this.rowTimer = undefined;
-      this.announceRows();
-    }, 20).unref();
   }
   indexWaiters = new Set();
   discovered = false;
@@ -370,7 +379,10 @@ export class SessionSource {
     const runtime = this.factory(
       (kind, data) => {
         if (this.runtime !== runtime) return;
-        if (kind === 'agentSettings') this.localAgents = data.localAgents;
+        if (kind === 'agentSettings') {
+          this.localAgents = data.localAgents;
+          this.installed = data.installed;
+        }
         if (kind === 'login') this.login = data;
         if (kind === 'snapshot' && !this.recovering) this.updateIndex(data);
         if (kind === 'dshReady' && !this.recovering) {
@@ -481,7 +493,7 @@ export class SessionSource {
     };
     this.index = snapshot;
     const devices = new Map(snapshot.devices.filter((d) => d.access === 'ready' || d.offlineCache).map((d) => [d.id, d]));
-    const next = new Map();
+    const next = new Map(), changes = new Map();
     let changed = false;
     for (const row of snapshot.sessions) {
       const device = devices.get(row.deviceId);
@@ -515,7 +527,7 @@ export class SessionSource {
         if (updatedAt > previous.updatedAt) {
           changed = true;
           old.summary = { ...previous, updatedAt };
-          this.ctx.emit('api-session/activity', id, updatedAt);
+          changes.set(id, previous);
         }
         next.set(id, old);
         continue;
@@ -539,16 +551,15 @@ export class SessionSource {
         },
       };
       next.set(id, { row, summary });
-      if (!this.pendingRows.has(id)) this.pendingRows.set(id, previous);
+      changes.set(id, previous);
     }
     for (const id of this.rows.keys())
       if (!next.has(id)) {
         changed = true;
-        this.pendingRows.delete(id);
         this.reading.update(id);
         this.rowIds.delete(this.rows.get(id).row.id);
         this.inboxSeqs.delete(id);
-        if (!this.archives.pending.has(id) && !this.archives.rows.has(id)) this.ctx.emit('api-session/removed', id);
+        if (!this.archives.pending.has(id) && !this.archives.rows.has(id)) changes.set(id, this.rows.get(id).summary);
         this.release(id);
         this.insightCache.delete(id);
         this.controls.delete(id);
@@ -559,9 +570,9 @@ export class SessionSource {
         this.attachments.delete(id);
       }
     this.rows = next;
-    this.announceRows();
     this.notifyIndex();
-    if (this.archives.reconcile(devices)) changed = true;
+    if (this.archives.reconcile(devices, changes)) changed = true;
+    this.announceRows(changes);
     for (const id of this.queues.keys()) {
       if (!next.has(id)) this.queues.delete(id);
       else this.flushQueue(id);
@@ -742,7 +753,15 @@ export class SessionSource {
       this.touch(id, request.submittedAt);
       return queued;
     }
-    const sent = this.deliver(id, request);
+    const sent = this.deliver(id, request).catch(error => {
+      // A direct steer can race with completion too. Only a definite rejection
+      // can become a normal queued send. Preserve the same receipt and uploads.
+      if (request.mode !== 'steer' || error.code !== 'turn-inactive' || !this.rows.has(id)) throw error;
+      this.enqueue(id, { ...request, mode: 'queue', agentOptions: this.controls.get(id) });
+      this.touch(id, request.submittedAt);
+      this.flushQueue(id);
+      return { accepted: true };
+    });
     this.receipts.set(key, sent);
     try {
       return await sent;
@@ -806,8 +825,6 @@ export class SessionSource {
     this.media.close();
     this.disposed = true;
     this.notifyIndex(true);
-    clearTimeout(this.rowTimer);
-    this.pendingRows.clear();
     clearTimeout(this.retry);
     for (const id of this.threads.keys()) this.release(id);
     this.insightCache.clear();

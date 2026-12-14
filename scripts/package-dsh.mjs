@@ -53,7 +53,7 @@ const clientBundle = await build({
   platform: 'browser',
   format: 'cjs',
   target: 'es2022',
-  loader: { '.css': 'text', '.png': 'dataurl' },
+  loader: { '.css': 'text', '.png': 'dataurl', '.svg': 'dataurl' },
   external: [
     'react',
     'react-dom',

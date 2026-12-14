@@ -10,7 +10,7 @@ import {
   hub,
   open,
   pool,
-  releaseCodexReader,
+  releaseIdleReader,
   readableError,
 } from './runtime/service';
 import { init, platformCall, emit } from './runtime/platform';
@@ -98,28 +98,6 @@ async function studio(p: any): Promise<any> {
       aiAccess: { enabled: p.enabled === true, allowTasks: p.enabled === true && p.tasks === true },
     });
   if (action === 'mcpCopy') return command('copyAIConfig', {});
-  if (action === 'localGet' || action === 'localSave') {
-    if (!['claude', 'codex-local'].includes(p.id)) throw Error('未知本机 Agent');
-    if (action === 'localSave') {
-      if (p.path && !p.path.startsWith('/')) throw Error('请填写可执行文件绝对路径');
-      return command('saveSettings', {
-        localAgent: {
-          id: p.id,
-          path: p.path,
-          fullAccess: p.fullAccess === true,
-          extraArgs: p.args,
-          environment: p.env,
-        },
-      });
-    }
-    const agent = (await platformCall<any[]>('localCatalog')).find((a) => a.id === p.id);
-    return {
-      path: agent.path,
-      fullAccess: agent.fullAccess,
-      envNames: Object.keys(agent.environment || {}),
-      args: agent.extraArgs,
-    };
-  }
   if (action === 'phone') {
     const methods: Record<string, string> = {
       enable: 'relayAutoConnect',
@@ -322,7 +300,7 @@ async function dispatch(method: string, params: any) {
   if (method === 'unwatch') {
     watches.get(params.key)?.();
     watches.delete(params.key);
-    releaseCodexReader(params.key);
+    releaseIdleReader(params.key);
     return null;
   }
   if (['send', 'steer', 'stop', 'answer'].includes(method)) {
@@ -365,7 +343,7 @@ async function dispatch(method: string, params: any) {
               key: params.key,
               text: asyncReply(pending.request, body),
               messageId: params.messageId,
-              options: params.options,
+              options: { ...params.options, replyTurnId: pending.request.asyncTurn },
             })
           : command('answer', { key: params.key, interaction: pending.id, body }),
       );

@@ -1,6 +1,6 @@
 import { registerBalance } from './balance.jsx';
 import { rpc, useRequest, Status } from './requests.jsx';
-import { registerStudio, Advanced, Trends } from './tools.jsx';
+import { registerStudio, ConnectionOptions, Trends } from './tools.jsx';
 import { registerSidebar } from './sidebar.jsx';
 import { brandIcon } from './brand.mjs';
 import React, { useState } from 'react';
@@ -22,6 +22,8 @@ const names = {
   kimi: 'Kimi Code',
   codex: 'Codex',
   'codex-local': 'Codex',
+  'kimi-local': 'Kimi Code',
+  opencode: 'OpenCode',
   claude: 'Claude Code',
   qoder: 'Qoder',
   'qoder-web': 'Qoder',
@@ -194,6 +196,8 @@ const connectionTabs = [
   { value: 'devices', label: '设备' },
   { value: 'accounts', label: '账号' },
   { value: 'local', label: '本机 Agent' },
+  { value: 'phone', label: '手机 App' },
+  { value: 'access', label: '权限' },
 ];
 function Connections() {
   const [tab, setTab] = useState('devices'),
@@ -260,7 +264,7 @@ function Connections() {
     <section className="ac-panel">
       <PageHead
         title="Agent 连接"
-        action={<Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />}
+        action={tab === 'devices' && <Refresh label="刷新设备" busy={c.busy} onClick={() => c.load({ action: 'refresh' })} />}
       />
       <div className="ac-controls">
         <SegmentedControl
@@ -271,8 +275,8 @@ function Connections() {
           onChange={setTab}
         />
       </div>
-      <Status {...c} />
-      {data?.login && !data.login.complete && (
+      {['phone', 'access'].includes(tab) ? <ConnectionOptions key={tab} page={tab} /> : <Status {...c} />}
+      {['devices', 'accounts'].includes(tab) && data?.login && !data.login.complete && (
         <div className="ac-actions" role="status">
           <span className="ac-muted">
             {data.login.error || '请在授权页完成登录 ' + (data.login.code || '')}
@@ -443,9 +447,11 @@ function Connections() {
         </>
       )}
       {data && tab === 'local' && (
-        <Group title="本机 Agent" list>
+        <div className="ac-card ac-list" role="group" aria-label="本机 Agent">
           {Object.entries(data.local).map(([id, enabled]) => (
-            <Line key={id} title={names[id] || id}>
+            <Line key={id} image={brandIcon(id)} title={names[id] || id}
+              detail={data.installed?.[id] === false ? '未安装或未找到命令行工具'
+                : id === 'kimi-local' ? '沿用本机 Kimi Code 的账号和模型配置' : undefined}>
               <Switch
                 checked={enabled}
                 label={names[id] || id}
@@ -455,7 +461,7 @@ function Connections() {
             </Line>
           ))}
           {!Object.keys(data.local).length && <p className="ac-empty">本机尚未发现可用的 Agent。</p>}
-        </Group>
+        </div>
       )}
     </section>
   );
@@ -476,7 +482,6 @@ export function registerDesktopSettings(ctx, storeFactory, extend) {
   const pages = [
     ['connections', 'Agent 连接', Connections, IconLinkOutlineRegular],
     ['usage', 'Token 用量', Usage, IconDataOutlineRegular],
-    ['advanced', '连接与调度', Advanced, IconAgentPresetOutlineRegular],
   ];
   for (const [index, [id, label, Page, Icon]] of pages.entries()) {
     ctx.slots.inject('settings.section.icon', () =>

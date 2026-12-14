@@ -16,7 +16,7 @@ export class RemoteArchives {
 
   merge(ids = []) { return [...new Set([...ids, ...this.rows.keys()])]; }
 
-  reconcile(devices) {
+  reconcile(devices, changes) {
     const online = new Set();
     for (const device of devices.values()) {
       if (device.status === 'online' && device.access === 'ready' && supported.has(device.provider))
@@ -29,13 +29,13 @@ export class RemoteArchives {
     for (const [id, { row, summary }] of this.rows) {
       if (!devices.has(row.deviceId) || this.source.rows.has(id)) {
         this.rows.delete(id);
-        if (!this.source.rows.has(id)) this.source.ctx.emit('api-session/removed', id);
+        if (!this.source.rows.has(id)) changes.set(id, summary);
         changed = true;
       } else if (summary.projections.values.agentConnectOrigin.online !== deviceOnline(devices.get(row.deviceId))) {
         const values = { ...summary.projections.values, agentConnectOrigin: originOf(row, devices.get(row.deviceId)) };
         const updated = { ...summary, projections: { ...summary.projections, values } };
         this.rows.set(id, { row, summary: updated });
-        this.source.ctx.emit('api-session/added', updated);
+        changes.set(id, summary);
         changed = true;
       }
     }
@@ -97,9 +97,10 @@ export class RemoteArchives {
       this.rows.set(id, { row, summary });
       added.push(summary);
     }
-    for (const id of removed) source.ctx.emit('api-session/removed', id);
+    const changes = new Map(removed.map(id => [id, undefined]));
+    for (const summary of added) changes.set(summary.sessionId, undefined);
     if (added.length || removed.length) source.invalidateGroups();
-    for (const summary of added) source.ctx.emit('api-session/added', summary);
+    source.announceRows(changes);
   }
 
   async change(id, restore) {

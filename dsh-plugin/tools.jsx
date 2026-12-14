@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives';
 import { mentionOptions, mentionRef } from './mentions.mjs';
 import { maxMembers } from './task-group.mjs';
-import { brandIcon } from './brand.mjs';
 import { rpc, useRequest, Status } from './requests.jsx';
 
 const labels = {
@@ -892,126 +891,6 @@ export function registerStudio(ctx) {
     );
   }
 }
-function LaunchSettings({ id, run }) {
-  const q = useTool(undefined, 'localGet', { id }),
-    data = q.data;
-  const [replace, change] = useState(false);
-  if (!data) return <Status {...q} />;
-  return (
-    <form
-      className="ac-launch ac-tools"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        const f = new FormData(e.currentTarget);
-        if (
-          await run('localSave', {
-            id,
-            path: f.get('path'),
-            args: f.get('args'),
-            fullAccess: f.has('full'),
-            ...(replace && { env: f.get('env') }),
-          })
-        ) {
-          change(false);
-          await q.load();
-        }
-      }}
-    >
-      <label>
-        可执行文件
-        <input name="path" defaultValue={data.path} placeholder="自动查找" />
-      </label>
-      <label>
-        启动参数
-        <input
-          name="args"
-          defaultValue={(data.args || []).map((v) => JSON.stringify(v)).join(' ')}
-          placeholder="使用默认参数"
-        />
-      </label>
-      <label className="ac-flag">
-        <input name="full" type="checkbox" defaultChecked={data.fullAccess} />
-        完全访问本机文件和网络
-      </label>
-      <div className="ac-bar">
-        <span>
-          环境变量 <small>{data.envNames?.join('、') || '未设置'}</small>
-        </span>
-        <button type="button" onClick={() => change(!replace)}>
-          {replace ? '保留原值' : '编辑'}
-        </button>
-      </div>
-      {replace && (
-        <label>
-          替换环境变量，留空会清除
-          <textarea name="env" placeholder="每行 KEY=VALUE" autoComplete="off" />
-        </label>
-      )}
-      <div className="ac-bar">
-        <button className="ac-primary">保存并重载</button>
-      </div>
-    </form>
-  );
-}
-
-function Local({ run }) {
-  const q = useRequest('connections', {});
-  const [expanded, pick] = useState('');
-  return (
-    <div className="ac-stack">
-      <Status {...q} />
-      <div className="ac-card ac-list ac-local-list">
-        {[
-          ['codex-local', 'Codex'],
-          ['claude', 'Claude Code'],
-        ].map(([id, label]) => {
-          const enabled = !!q.data?.local?.[id],
-            open = expanded === id;
-          return (
-            <section key={id}>
-              <div className="ac-line">
-                <img className="ac-advanced-mark" src={brandIcon(id)} alt="" />
-                <div className="ac-main">
-                  <div className="ac-name">{label}</div>
-                  <div className="ac-muted">{enabled ? '已启用 · 读取这台 Mac 上的对话' : '已停用'}</div>
-                </div>
-                <button
-                  type="button"
-                  className="ac-configure"
-                  aria-expanded={open}
-                  onClick={() => pick(open ? '' : id)}
-                >
-                  启动设置{' '}
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 12 12"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                  >
-                    <path d="m2 4 4 4 4-4" />
-                  </svg>
-                </button>
-                <Switch
-                  label={label}
-                  checked={enabled}
-                  disabled={!q.data || q.busy}
-                  onChange={() => q.load({ action: 'local', provider: id, enabled: !enabled })}
-                />
-              </div>
-              {open && <LaunchSettings id={id} run={run} />}
-            </section>
-          );
-        })}
-      </div>
-      <p className="ac-caption ac-note">
-        默认自动查找本机已安装的命令行工具。需要指定路径、参数或权限时，展开启动设置。
-      </p>
-    </div>
-  );
-}
-
 function Phone({ run }) {
   const q = useTool(undefined, 'phoneState', {}, (d) =>
     d.enabled ? (d.connected && (d.image || d.devices?.length) ? 3500 : 1100) : 0,
@@ -1164,10 +1043,9 @@ function Access({ run }) {
     </form>
   );
 }
-export function Advanced() {
+export function ConnectionOptions({ page }) {
   const [note, show] = useState(''),
-    [busy, set] = useState(false),
-    [page, pick] = useState('local');
+    [busy, set] = useState(false);
   const run = async (action, extra) => {
     if (busy) return;
     set(true);
@@ -1182,28 +1060,9 @@ export function Advanced() {
       set(false);
     }
   };
-  const Body = { access: Access, phone: Phone, local: Local }[page];
+  const Body = page === 'phone' ? Phone : Access;
   return (
-    <section className="ac-panel ac-advanced">
-      <div className="ac-page-head">
-        <h2>连接与调度</h2>
-      </div>
-      <div className="ac-controls">
-        <SegmentedControl
-          id="ac-advanced-page"
-          label="连接与调度"
-          value={page}
-          options={[
-            { value: 'local', label: '本机 Agent' },
-            { value: 'phone', label: '手机 App' },
-            { value: 'access', label: '权限' },
-          ]}
-          onChange={(id) => {
-            pick(id);
-            show('');
-          }}
-        />
-      </div>
+    <section className="ac-advanced">
       <fieldset disabled={busy} className={page === 'access' ? 'ac-tools ac-card ac-form' : ''}>
         <Body key={page} run={run} />
       </fieldset>

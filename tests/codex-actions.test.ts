@@ -309,3 +309,67 @@ test('turns that arrive while the first Codex page is in flight survive without 
     assert.deepEqual(c.turns.map(t=>[t.turn_id,t.items[0]?.text,t.outcome]),[['persisted','visible','interrupted'],['absent','visible','interrupted']]);
   } finally {stop();}
 });
+
+test('only the newest Codex turn may receive a steer or interrupt after reconnect', async t => {
+  const f = local({
+    'thread/resume': () => ({}),
+    'thread/turns/list': () => ({ data: ['latest', 'stale'].map(id => ({ id, status: 'inProgress', items: [] })) }),
+    'turn/steer': () => ({}), 'turn/interrupt': () => ({}),
+  });
+  await new Promise<void>(resolve => t.after(f.client.watch('localhost', 'thread', () => {}, s => {
+    if (s === '已连接') resolve();
+  })));
+  await f.client.steer('localhost', 'thread', 'hello', 'm1');
+  await f.client.abort('localhost', 'thread');
+  assert.equal(f.calls.find(c => c.method === 'turn/steer')!.params.expectedTurnId, 'latest');
+  assert.equal(f.calls.find(c => c.method === 'turn/interrupt')!.params.turnId, 'latest');
+  await assert.rejects(f.client.steer('localhost', 'thread', 'reply', 'm2', { replyTurnId: 'stale' }), { code: 'turn-inactive' });
+  assert.equal(f.calls.filter(c => c.method === 'turn/steer').length, 1);
+});
+
+test('explicit Codex mismatch verifies the same thread and retries once with the original input', async t => {
+  let id = 'old';
+  const f = local({
+    'thread/resume': () => ({}),
+    'thread/turns/list': ({threadId}) => {
+      assert.equal(threadId, 'thread');
+      return { data: [{ id, status: 'inProgress', items: [] }] };
+    },
+    'turn/steer': p => {
+      if (p.expectedTurnId === 'old') {
+        id = 'new';
+        throw Error('expected active turn id `old` but found `new` (gateway/internal)');
+      }
+      return { turnId: id };
+    },
+  });
+  await new Promise<void>(resolve => t.after(f.client.watch('localhost', 'thread', () => {}, s => {
+    if (s === '已连接') resolve();
+  })));
+  await f.client.steer('localhost', 'thread', 'hello', 'm1');
+  const writes = f.calls.filter(c => c.method === 'turn/steer');
+  assert.deepEqual(writes.map(c => c.params.expectedTurnId), ['old', 'new']);
+  assert.deepEqual(writes[1].params, { ...writes[0].params, expectedTurnId: 'new' });
+  assert.equal(f.calls.filter(c => c.method === 'thread/resume').length, 1);
+});
+
+test('Codex never replays a timeout, an expired question, a completed turn or a second mismatch', async t => {
+  for (const reason of ['timeout', 'question', 'completed', 'again']) {
+    let n = 0;
+    const f = local({
+      'thread/resume': () => ({}),
+      'thread/turns/list': () => ({ data: [{ id: n ? 'new' : 'old', status: n && reason === 'completed' ? 'completed' : 'inProgress', items: [] }] }),
+      'turn/steer': () => {
+        n++;
+        throw Error(reason === 'timeout' ? 'timeout' : 'expected active turn id `old` but found `new`');
+      },
+    });
+    await new Promise<void>(resolve => t.after(f.client.watch('localhost', 'thread', () => {}, s => {
+      if (s === '已连接') resolve();
+    })));
+    const send = f.client.steer('localhost', 'thread', 'hello', 'm1', reason === 'question' ? { replyTurnId: 'old' } : {});
+    if (reason === 'timeout') await assert.rejects(send, /timeout/);
+    else await assert.rejects(send, { code: 'turn-inactive' });
+    assert.equal(n, reason === 'again' ? 2 : 1);
+  }
+});

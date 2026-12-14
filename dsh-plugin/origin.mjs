@@ -4,6 +4,8 @@ export const agentNames = {
   kimi: 'Kimi Code',
   codex: 'Codex',
   'codex-local': 'Codex',
+  'kimi-local': 'Kimi Code',
+  opencode: 'OpenCode',
   claude: 'Claude Code',
   qoder: 'Qoder',
   'qoder-web': 'Qoder',

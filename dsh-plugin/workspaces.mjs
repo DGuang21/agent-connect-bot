@@ -58,10 +58,11 @@ export async function* followProjects(source, original, signal) {
     source.nativeProjects = nativeItems;
     const items = projectFeed(source, nativeItems);
     const next = new Map(items.map((w) => [w.workspaceId, w]));
+    const updates = [...next].filter(([id, view]) => JSON.stringify(previous.get(id)) !== JSON.stringify(view));
     // DSH tombstones a removed workspace for the lifetime of the client.
     // Hiding a group (including its last device going away) is reversible.
     // Replace membership atomically and keep the latest pin/archive sets.
-    if ([...previous.keys()].some(id => id !== deletedId && !next.has(id))) {
+    if (updates.length > 3 || [...previous.keys()].some(id => id !== deletedId && !next.has(id))) {
       push({ type: 'replace', value: withArchives({ ...baseline, items }) });
       previous = next;
       return;
@@ -69,9 +70,7 @@ export async function* followProjects(source, original, signal) {
     const ids = archived();
     if (JSON.stringify(lastArchived) !== JSON.stringify(ids))
       push({ type: 'archived', archivedSessionIds: lastArchived = ids });
-    for (const [id, view] of next)
-      if (JSON.stringify(previous.get(id)) !== JSON.stringify(view))
-        push({ type: 'upsert', workspace: view });
+    for (const [, view] of updates) push({ type: 'upsert', workspace: view });
     if (previous.has(deletedId) && !next.has(deletedId)) push({ type: 'remove', workspaceId: deletedId });
     if (JSON.stringify([...previous.keys()]) !== JSON.stringify([...next.keys()]))
       push({ type: 'order', workspaceIds: [...next.keys()] });

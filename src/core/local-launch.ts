@@ -1,9 +1,12 @@
 /** Launch customisation for the local stream-protocol Agents. */
-export type LocalAgentID = 'codex-local' | 'claude' | 'qoder';
-export const localAgentIDs: LocalAgentID[] = ['codex-local', 'claude', 'qoder'];
+export const acpAgentIDs = ['kimi-local', 'opencode'] as const;
+export type LocalAgentID = 'codex-local' | 'claude' | 'qoder' | typeof acpAgentIDs[number];
+export const localAgentIDs: LocalAgentID[] = ['codex-local', ...acpAgentIDs, 'claude', 'qoder'];
 
 // The app drives these flags itself; replacing them would break the connection.
 const reserved: Record<LocalAgentID, string[]> = {
+  'kimi-local': ['acp', '--login', '--auto', '--yolo', '-y', '--prompt', '-p', '--session', '-S'],
+  opencode: ['acp', '--port', '--hostname', '--mdns', '--cwd'],
   'codex-local': ['app-server', '--listen'],
   claude: ['--print', '-p', '--input-format', '--output-format', '--permission-prompt-tool', '--session-id', '--resume', '-r', '--continue', '-c', '--fork-session', '--include-partial-messages', '--verbose', '--mcp-config', '--append-system-prompt'],
   qoder: ['--print', '-p', '--input-format', '--output-format', '--permission-prompt-tool', '--session-id', '--resume', '-r', '--continue', '-c', '--fork-session', '--include-partial-messages', '--session-mirror', '--mcp-config', '--append-system-prompt'],

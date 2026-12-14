@@ -1,4 +1,5 @@
 import Question from './question.jsx';
+import { watchCatalog } from './catalog-refresh.mjs';
 import desktopStyles from './settings.css';
 import balanceStyles from './balance.css';
 import insightStyles from './insights.css';
@@ -380,6 +381,7 @@ export function apply(ctx) {
       (id, data, ...rest) =>
         original(id, owned(id) && data instanceof Uint8Array ? new Blob([data]) : data, ...rest),
   );
+  watchCatalog(ctx);
   ctx.remote.$on('api-session/added', (s) => {
     const entry = bindings.get(s.sessionId),
       revision = s.projections?.values?.agentConnectRevision;

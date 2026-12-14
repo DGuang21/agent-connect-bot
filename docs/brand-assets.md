@@ -6,3 +6,5 @@
 - Kimi Code：官方应用 `/Applications/Kimi Code.app/Contents/Resources/icon.icns`。
 - Claude：`https://claude.ai/favicon.ico`。
 - DeepSeek Harness：`https://www.deepseek.com/favicon.ico`，使用 DeepSeek 官方品牌标识。
+
+- [OpenCode 官方标志](https://opencode.ai/brand/files/opencode-logo-light.svg)

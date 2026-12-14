@@ -5,11 +5,11 @@ Agent Connect 将本机和远程编程 Agent 接到 DeepSeek Harness，也能把
 ## 使用
 
 1. 在兼容的 DSH 中按包名 `dsh-agent-connect` 安装已发布插件。下载包请从 [GitHub Releases](https://github.com/DGuang21/agent-connect-bot/releases) 获取。按包名安装才能通过 DSH 查询 npm 更新。
-2. 在「连接与调度」中接入 Agent。支持远程 Codex、Kimi Code、Qoder 等来源，本机 Agent 可单独启用。会话列表、对话和新建入口使用 DSH 界面。不同来源支持的操作取决于设备能力。
+2. 在「Agent 连接」中接入 Agent。支持远程 Codex、Kimi Code、Qoder 等来源，「本机 Agent」中可分别开关 Codex、Kimi Code、OpenCode 和 Claude Code。Kimi Code 和 OpenCode 直接使用本机 CLI 的配置。会话列表、对话和新建入口使用 DSH 界面。不同来源支持的操作取决于设备能力。
 3. 需要协作时，输入 `@Agent` 或点名，例如 `@Kimi Code 用 slax/claude-opus-5.5 总结这个项目`。派发前核对目标、模型和任务。见 [协作机制与限制](docs/remote-agents.md)。
-4. 在设置中打开「手机 App」，用配套手机应用扫码。Mac 必须保持运行和联网。手机不直接登录 Agent 账号。[配对、中转与部署](docs/relay.md)
+4. 在设置中打开「Agent 连接 → 手机 App」，用配套手机应用扫码。Mac 必须保持运行和联网。手机不直接登录 Agent 账号。[配对、中转与部署](docs/relay.md)
 
-**源码与已发布版本可能不同。** 当前开发版的手机连接要求两端均支持 ac2，旧配对需要重新扫码。安装前请确认已经获得匹配的手机构建。[本次变更](docs/releases/0.4.56.md)
+**源码与已发布版本可能不同。** 当前开发版的手机连接要求两端均支持 ac2，旧配对需要重新扫码。安装前请确认已经获得匹配的手机构建。[本次变更](docs/releases/0.4.57.md)
 
 ## 代码与运行方式
 

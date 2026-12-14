@@ -15,7 +15,8 @@ import { type ChatAgent, type SendOptions, type CreateOptions, type DeviceOption
 import { RemoteTools } from '../../src/core/remote-tools';
 import { validateModel } from '../controls';
 import { DispatchJournal } from '../../src/core/dispatch-journal';
-import { localAgentIDs, localAgentSettings, type LocalAgentID } from '../../src/core/local-launch';
+import { ACPClient } from '../../src/core/acp';
+import { acpAgentIDs, localAgentIDs, localAgentSettings, type LocalAgentID } from '../../src/core/local-launch';
 import { TextDispatcher } from '../../src/core/text-dispatch-runner';
 import { handoffPrompt, type HandoffMode } from '../../src/core/handoff';
 import { agentTools, TaskDeduplicator } from '../../src/core/ai-tools';
@@ -62,6 +63,8 @@ const clients: Record<ProviderID, ChatAgent & HubAdapter> = {
     catch (e) { rpc.close(); throw e; }
   } }),
   deepseek: dsh,
+  'kimi-local': new ACPClient('Kimi Code', () => localAvailable('kimi-local'), () => processRPC('kimi-local'), base.uuid),
+  opencode: new ACPClient('OpenCode', () => localAvailable('opencode'), () => processRPC('opencode'), base.uuid),
   claude: new ClaudeClient({ available: () => localAvailable('claude'), process: (cwd, args) => processTransport('claude', cwd, args), sessions: () => platformCall('claudeSessions'), history: id => platformCall('claudeHistory', { session: id }), manage: (session, action) => platformCall('claudeManage', { session, action }), uuid: base.uuid }),
   // Qoder CLI speaks the same stream protocol as Claude Code; its launch flags come from the official Agent SDK.
   qoder: new ClaudeClient({ label: 'Qoder', alias: 'Qoder', sessionArgs: (fresh, id) => [fresh ? '--session-id' : '--resume', id], available: () => localAvailable('qoder'), process: (cwd, args) => processTransport('qoder', cwd, args), sessions: () => platformCall('qoderSessions'), history: id => platformCall('qoderHistory', { session: id }), manage: (session, action) => platformCall('qoderManage', { session, action }), uuid: base.uuid }),
@@ -87,11 +90,13 @@ let cacheTimer: ReturnType<typeof setTimeout> | undefined, pendingSummary: HubSn
 // threads nobody opened, and Codex then reports them as just updated.
 let warmingEnabled = false;
 const cacheWrites = new Map<string, ReturnType<typeof setTimeout>>();
-export function releaseCodexReader(key: string) {
+export function releaseIdleReader(key: string) {
   const entry = pool.get(key);
   if (!entry || pool.observed(key) || entry.conversation.interactions.length) return;
   const { client, session, device } = entry;
-  if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
+  if (client instanceof ACPClient) {
+    if (client.busy(session) || entry.conversation.turns.some(t => t.status === 'running')) return;
+  } else if (client instanceof CodexAccounts ? client.holdsThread(device, session) : !(client instanceof CodexClient) || client.holdsThread(session, device)) return;
   if (entry.loaded && entry.conversation.turns.length && cacheWrites.has(key)) {
     clearTimeout(cacheWrites.get(key));
     cacheWrites.delete(key);
@@ -110,7 +115,7 @@ function cacheConversation(entry: PooledConversation, settled = false) {
     cacheWrites.delete(entry.key);
     if (pool.get(entry.key) === entry && entry.loaded) {
       void platformCall('conversationCacheWrite', { key: entry.key, value: { conversation: entry.conversation, capabilities: entry.capabilities } }).catch(() => {});
-      releaseCodexReader(entry.key);
+      releaseIdleReader(entry.key);
     }
   }, running && !settled ? 15000 : 1000));
 }
@@ -214,7 +219,11 @@ function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');
   if (d.status !== 'online' && !offlineReadable(s.provider)) throw new Error('设备离线，请确认 Agent 正在运行');
-  return pool.open(key, clients[s.provider], d.remoteId, s.remoteId, s.cwd, force);
+  const client = clients[s.provider];
+  if (client instanceof ACPClient) {
+    client.remember({ id: s.remoteId, title: s.title, cwd: s.cwd, updated_at: s.updatedAt });
+  }
+  return pool.open(key, client, d.remoteId, s.remoteId, s.cwd, force);
 }
 /** Claude Code and Qoder keep transcripts on this Mac, so they open read-only while the agent is off. */
 function offlineReadable(provider: ProviderID) { return provider === 'claude' || provider === 'qoder';
@@ -611,8 +620,9 @@ async function command(method: string, p: any) {
         (clients['codex-local'] as CodexClient).useOnDemandThreads();
       }
       preferences = await platformCall('preferencesLoad');
-      if (preferences.localAgents?.claude?.enabled == null) {
-        preferences.localAgents = { ...preferences.localAgents, claude:{ ...preferences.localAgents?.claude, enabled:false } };
+      for (const id of ['claude', ...acpAgentIDs] as const) {
+        if (preferences.localAgents?.[id]?.enabled == null)
+          preferences.localAgents = { ...preferences.localAgents, [id]: { ...preferences.localAgents?.[id], enabled: false } };
       }
       dispatchJournal.restore(preferences.dispatchTasks || []); textDispatch.restore(preferences.textDispatchHandled || []); await settings();
       if (!p.localOnly) hub.seed(await platformCall<Partial<HubSnapshot>>('cacheLoad'));
@@ -651,7 +661,7 @@ async function command(method: string, p: any) {
     case 'artifact': {
       const s = hub.session(p.key), d = hub.device(s.deviceId);
       if (d.access !== 'ready' || d.status !== 'online') throw new Error('设备离线或尚未配对，暂时无法读取工件');
-      if (!['codex', 'kimi', 'codex-local', 'claude', 'qoder'].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
+      if (!['codex', 'kimi', 'codex-local', 'claude', 'qoder', ...acpAgentIDs].includes(s.provider)) throw new Error('该远程服务未提供项目文件预览');
       const path = artifactPath(s.cwd, p.path);
       const value = s.provider === 'codex' || s.provider === 'kimi'
         ? await clients[s.provider].readFile!(d.remoteId, s.remoteId, path, s.cwd)

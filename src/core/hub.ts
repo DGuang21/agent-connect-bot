@@ -5,6 +5,8 @@ export const providers = [
   { id: 'codex', name: 'Codex', available: true },
   { id: 'kimi', name: 'Kimi', available: true },
   { id: 'codex-local', name: 'Codex', available: true },
+  { id: 'kimi-local', name: 'Kimi Code', available: true },
+  { id: 'opencode', name: 'OpenCode', available: true },
   { id: 'claude', name: 'Claude Code', available: true },
   { id: 'qoder', name: 'Qoder 本机', available: true },
   { id: 'qoder-web', name: 'Qoder 在线', available: true },

@@ -54,7 +54,7 @@ export function registerPreferences(ctx, source) {
                   await source.call('dshRemoteSave', { url: code.trim() });
                 else if (
                   action === 'local' &&
-                  ['codex-local', 'claude'].includes(provider) &&
+                  ['claude', 'codex-local', 'kimi-local', 'opencode'].includes(provider) &&
                   typeof input.enabled === 'boolean'
                 )
                   await source.call('localAgent', { id: provider, enabled: input.enabled });
@@ -75,6 +75,7 @@ export function registerPreferences(ctx, source) {
                     local: remoteId === 'localhost',
                   })),
                   login: source.login,
+                  installed: source.installed,
                   local: Object.fromEntries(
                     Object.entries(source.localAgents || {}).filter(([id]) => !LOCAL_ONLY.has(id)),
                   ),

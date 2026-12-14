@@ -37,7 +37,7 @@ export default function Pair() {
         </View>}
       <View pointerEvents="none" style={{ position: 'absolute', top: '28%', alignSelf: 'center', width: 240, height: 240, borderRadius: 28, borderWidth: 3, borderColor: '#FFFFFFCC' }} />
       <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, padding: 24, paddingBottom: 44, gap: 14, alignItems: 'center' }}>
-        {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text style={{ color: '#FFFFFFDD', fontSize: 15, textAlign: 'center' }}>{error || '对准 DSH「设置 → 连接与调度 → 手机 App」里的二维码'}</Text>}
+        {busy ? <ActivityIndicator color="#FFFFFF" /> : <Text style={{ color: '#FFFFFFDD', fontSize: 15, textAlign: 'center' }}>{error || '对准 DSH「设置 → Agent 连接 → 手机 App」里的二维码'}</Text>}
         <View style={{ flexDirection: 'row', width: 240 }}><NativeButton title="粘贴配对链接" onPress={() => router.replace({ pathname: '/pair', params: { manual: '1' } })} /></View>
       </View>
     </> : <View style={{ padding: 20, gap: 16 }}>

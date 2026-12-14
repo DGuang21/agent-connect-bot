@@ -10,6 +10,8 @@ import { remoteTransport } from './remote-dsh.mjs';
 
 const protocols = {
   'codex-local': ['app-server'],
+  'kimi-local': ['acp'],
+  opencode: ['acp'],
   claude: [
     '--print',
     '--input-format',
@@ -32,11 +34,12 @@ const protocols = {
   ],
 };
 const accessArgs = {
+  'kimi-local': [], opencode: [],
   'codex-local': ['-c', 'approval_policy="never"', '-c', 'sandbox_mode="danger-full-access"'],
   claude: ['--permission-mode', 'bypassPermissions', '--allow-dangerously-skip-permissions'],
   qoder: ['--permission-mode', 'bypass_permissions'],
 };
-const programs = { 'codex-local': 'codex', claude: 'claude', qoder: 'qodercli' };
+const programs = { 'kimi-local': 'kimi', opencode: 'opencode', 'codex-local': 'codex', claude: 'claude', qoder: 'qodercli' };
 const executable = (path) => {
   try {
     accessSync(path, constants.X_OK);
@@ -51,7 +54,7 @@ export class Local {
     this.home = home;
     this.store = store;
     this.active = new Set();
-    this.paths = ['.local/devtools/node/current/bin', '.local/bin', '.kimi-code/bin', 'Library/pnpm/bin']
+    this.paths = ['.local/devtools/node/current/bin', '.local/bin', '.kimi-code/bin', '.opencode/bin', '.bun/bin', 'Library/pnpm/bin']
       .map((n) => join(home, n))
       .concat(['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']);
   }
@@ -66,8 +69,8 @@ export class Local {
         id,
         path,
         installed: !!path,
-        enabled: s.enabled ?? id !== 'claude',
-        fullAccess: s.fullAccess ?? true,
+        enabled: s.enabled ?? !['claude', 'kimi-local', 'opencode'].includes(id),
+        fullAccess: accessArgs[id].length > 0 && (s.fullAccess ?? true),
         extraArgs: s.extraArgs || [],
         environment: s.environment || {},
         protocolArgs: protocols[id],

@@ -84,7 +84,7 @@ export class AgentReading {
     active.addEventListener('abort', abort);
     const it = original(active)[Symbol.asyncIterator]();
     try {
-      const initial = await it.next();
+      const [initial] = await Promise.all([it.next(), this.source.waitForIndex?.(undefined, active)]);
       if (initial.done || active.aborted) return;
       if (initial.value.type !== 'baseline') throw Error('缺少会话阅读状态');
       this.listeners.add(notify);
@@ -106,8 +106,21 @@ export class AgentReading {
           wake?.();
         }
       })();
+      let sent = 0;
       while (!active.aborted) {
         if (changes.size) {
+          // SessionStatus accepts only one baseline and one record per
+          // subsequent frame. Bound the burst after a late device connects.
+          if (sent === 4) {
+            await new Promise(resolve => {
+              const finish = () => { clearTimeout(timer); active.removeEventListener('abort', finish); resolve(); };
+              const timer = setTimeout(finish, 32);
+              active.addEventListener('abort', finish, { once: true });
+            });
+            sent = 0;
+            continue;
+          }
+          sent++;
           const [id, state] = changes.entries().next().value;
           changes.delete(id);
           yield { type: 'changed', state };
@@ -115,6 +128,7 @@ export class AgentReading {
           if (failure) throw failure;
           return;
         } else {
+          sent = 0;
           await new Promise((resolve) => {
             wake = resolve;
           });

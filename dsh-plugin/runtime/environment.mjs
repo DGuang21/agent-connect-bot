@@ -56,7 +56,10 @@ export class Environment {
         this.flags = Object.fromEntries(
           value.localAgents.map((a) => [a.id, value.preferences.localAgents?.[a.id]?.enabled ?? a.enabled]),
         );
-        return this.onEvent('agentSettings', { localAgents: { ...this.flags } });
+        return this.onEvent('agentSettings', {
+          localAgents: { ...this.flags },
+          installed: Object.fromEntries(value.localAgents.map(a => [a.id, !!a.installed])),
+        });
       case 'relay':
         if (this.phone.qr !== value.qr) this.image = null;
         this.phone = value;

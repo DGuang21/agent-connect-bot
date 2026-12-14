@@ -1,3 +1,4 @@
+import opencode from './brand/opencode.svg';
 import claude from './brand/claude.png';
 import codex from './brand/codex.png';
 import deepseek from './brand/deepseek.png';
@@ -5,7 +6,7 @@ import kimi from './brand/kimi.png';
 import qoder from './brand/qoder.png';
 
 // Official marks (see docs/brand-assets.md), scaled to 32 px.
-const marks = { claude, codex, deepseek, kimi, qoder };
+const marks = { opencode, claude, codex, deepseek, kimi, qoder };
 export function brandIcon(provider) {
   const key = String(provider || 'deepseek')
     .replace(/-local$/, '')

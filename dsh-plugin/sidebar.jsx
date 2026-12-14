@@ -39,7 +39,7 @@ function GroupMarks({ useSessions, useWorkspaces }) {
     if (!icon) return '';
     const folder = '[data-row-key="workspace:' + CSS.escape(id) + '"] > span:first-child:has(> svg)';
     // The two desktop app marks include transparent macOS icon padding.
-    const size = ['codex', 'codex-local', 'kimi'].includes(provider) ? '20px' : '16px';
+    const size = ['codex', 'codex-local', 'kimi', 'kimi-local'].includes(provider) ? '20px' : '16px';
     return folder + '{background:url("' + icon + '") center/' + size + ' no-repeat}' +
       folder + ' > svg{visibility:hidden}';
   }).join('\n'), [marks]);
