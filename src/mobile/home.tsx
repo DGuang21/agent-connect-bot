@@ -7,6 +7,7 @@ import type { SessionAction } from '../core/agent';
 import type { HubSession } from '../core/hub';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '../relay/protocol';
+import { deviceOnline } from '../core/presence';
 import { agentName, deviceName, createSectionView, type SessionSection, type ListGrouping } from './presentation';
 import { useListPreferences } from './preferences';
 import { deviceActions, runSessionAction } from './session-actions';
@@ -36,7 +37,7 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
   const snapshot = useRelayState(s => s.snapshot, (a, b) => !focused || a === b), online = useRelayState(s => s.connected && s.online);
   const prefs = useListPreferences(hostId), [search, setSearch] = useState(''), [refreshing, setRefreshing] = useState(false);
   const [actions, setActions] = useState<Record<string, readonly SessionAction[]>>({});
-  const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, { name: deviceName(d.name), offline: d.status !== 'online' || d.access !== 'ready' }])), [snapshot.devices]);
+  const devices = useMemo(() => new Map(snapshot.devices.map(d => [d.id, { name: deviceName(d.name), offline: deviceOnline(d) === false }])), [snapshot.devices]);
   const project = useMemo(() => createSectionView(), []);
   const query = useDeferredValue(search);
   const sections = useMemo(() => project(snapshot, { scope: prefs.scope, running: prefs.running, unread: prefs.unread, search: query }, prefs.grouping), [project, snapshot, prefs.scope, prefs.running, prefs.unread, prefs.grouping, query]);
@@ -65,9 +66,9 @@ function Conversations({ hostId, hostName }: { hostId: string; hostName: string 
     void request('more').catch(() => {}).finally(() => { loadingMore.current = false; });
   }, [snapshot.hasMore, online, request]);
   const renderSession = useCallback((item: HubSession) => (
-    <SessionRow session={item} device={devices.get(item.deviceId)?.name || ''} offline={!!devices.get(item.deviceId)?.offline} actions={actions[item.deviceId] || noActions}
+    <SessionRow session={item} device={devices.get(item.deviceId)?.name || ''} offline={prefs.grouping !== 'agent' && !!devices.get(item.deviceId)?.offline} actions={actions[item.deviceId] || noActions}
       open={open} act={act} onAppear={item === sections.at(-1)?.data.at(-1) ? more : undefined} />
-  ), [devices, actions, open, act, sections, more]);
+  ), [devices, actions, open, act, sections, more, prefs.grouping]);
   const title = prefs.scope === 'all' ? '对话' : scopes.find(s => s.id === prefs.scope)?.title || '对话';
   const filtered = prefs.scope !== 'all' || prefs.running || prefs.unread;
   const empty = !online ? <Empty icon="wifiSlash" title="等待 Mac 连接" detail={`${hostName} 恢复中转后，对话会自动同步。`} />

@@ -130,10 +130,10 @@ test('transient Codex discovery loss preserves a read-only chat and auto-recover
   await f.hub.refresh(true);
   assert.equal(latest('first').key, key);
   assert.equal(latest('first').conversation.turns[0].items[0].text, 'a');
-  assert.match(latest('first').status, /离线/);
+  assert.equal(latest('first').status, '正在核实设备状态');
   await assert.rejects(f.workspace.command('first', 'send', { key, messageId: 's', text: 'test' }), /尚未连接/);
   f.workspace.join('second'); await f.workspace.command('second', 'select', { key });
-  assert.match(latest('second').status, /离线/);
+  assert.equal(latest('second').status, '正在核实设备状态');
   f.agent.devices = online; await f.hub.refresh(true);
   await new Promise(resolve => setTimeout(resolve, 80));
   for (const peer of ['first', 'second']) assert.equal(latest(peer).status, '已连接');
@@ -239,4 +239,45 @@ test('phone-only completions and manual receipts propagate to every reader with 
   f.hub.setRead(key, true);
   assert.equal(other().unread, false);
   f.workspace.leave('one'); f.workspace.leave('two');
+});
+
+for (const provider of ['codex', 'kimi'] as const) {
+  test(provider + ' phone can reply on the live chat while discovery times out, without enabling other devices', async () => {
+    const f = fixture(provider);
+    await f.hub.restore(); await f.hub.refresh();
+    const { id: key, remoteId } = f.hub.snapshot().sessions[0];
+    f.workspace.join('phone');
+    await f.workspace.command('phone', 'select', { key });
+    f.agent.canReadOffline = () => true;
+    f.agent.devices = async () => { throw new Error('network timeout'); };
+    await f.hub.refresh();
+    assert.equal(f.agent.hasLiveConnection?.('mac'), true);
+    assert.equal(f.agent.hasLiveConnection?.('other'), false);
+    f.streams.get(remoteId)?.({ type: 'item.started', session_id: remoteId, turn_id: 'turn', item: { item_id: 'reply', type: 'assistant_message', text: 'ready' } });
+    const d = f.hub.snapshot().devices[0];
+    assert.deepEqual([d.status, d.access], ['online', 'ready']);
+    await f.workspace.command('phone', 'send', { key, messageId: 'reply', text: 'ack' });
+    assert.equal(f.counts().sent, 1);
+    f.workspace.leave('phone');
+    assert.equal(f.agent.hasLiveConnection?.('mac'), false);
+  });
+}
+
+test('a fresh Kimi chat message clears stale offline state, a history replay does not', async () => {
+  const f = fixture('kimi');
+  await f.hub.restore(); await f.hub.refresh();
+  const { id: key, deviceId, remoteId } = f.hub.snapshot().sessions[0];
+  f.workspace.join('phone');
+  await f.workspace.command('phone', 'select', { key });
+  f.agent.devices = async () => ({ devices: [{ device_id: 'mac', alias: 'Mac', status: 'offline' }] });
+  await f.hub.refresh();
+  const notify = f.streams.get(remoteId)!;
+  const message = { type: 'item.started', session_id: remoteId, turn_id: 'turn', item: { item_id: 'n', type: 'assistant_message', text: 'hello' } };
+  notify({ ...message, history_replay: true });
+  assert.equal(f.hub.online(deviceId), false);
+  notify(message);
+  assert.equal(f.hub.online(deviceId), true);
+  await f.workspace.command('phone', 'send', { key, messageId: 'now', text: 'ok' });
+  assert.equal(f.counts().sent, 1);
+  f.workspace.leave('phone');
 });

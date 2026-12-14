@@ -55,7 +55,7 @@ export default function Settings() {
         {!online && <Action title="重新连接" icon="arrow.clockwise" onPress={reconnect} />}
       </Group>
       <Group title="Agent 与设备" footer={devices.some(d => d.access !== 'ready') ? '等待配对的设备需要先在 Mac 客户端完成配对。' : undefined}>
-        {devices.length ? devices.map(d => <Row key={d.id} title={`${agentName(d.provider)} · ${deviceName(d.name)}`} detail={d.error || descriptions[d.id] || undefined} value={d.access !== 'ready' ? '待配对' : d.status === 'online' ? '在线' : '离线'}
+        {devices.length ? devices.map(d => <Row key={d.id} title={`${agentName(d.provider)} · ${deviceName(d.name)}`} detail={d.error || descriptions[d.id] || undefined} value={d.access === 'pairing-required' ? '待配对' : d.access !== 'ready' || d.reconnecting || d.status === 'unknown' ? '待核验' : d.status === 'online' ? '在线' : '离线'}
           onPress={d.access === 'ready' ? () => Alert.alert(`${agentName(d.provider)} · ${deviceName(d.name)}`, d.error || (d.syncedAt ? `上次同步 ${relativeTime(d.syncedAt)}` : undefined), [
             ...(d.error ? [{ text: '重新连接', onPress: () => void request('retryDevice', { id: d.id }).catch(e => Alert.alert('无法连接', errorMessage(e))) }] : []),
             ...(features.includes('describeDevice') && Platform.OS === 'ios' ? [{ text: '编辑描述', onPress: () => describe(d.id, deviceName(d.name), descriptions[d.id] || '') }] : []),

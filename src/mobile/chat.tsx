@@ -9,6 +9,7 @@ import type { Attachment, SendOptions } from '../core/agent';
 import { useRelay, useRelayState } from '../relay/context';
 import { errorMessage } from '../relay/protocol';
 import { useDraft } from '../relay/drafts';
+import { deviceOnline } from '../core/presence';
 import { agentName, deviceName, projectName, createTranscriptView, type TranscriptRow } from './presentation';
 import { ChatRow } from './chat-rows';
 import { FileOpener } from './markdown';
@@ -46,8 +47,8 @@ function Chat({ chat }: { chat: string }) {
   const online = useRelayState(s => s.connected && s.online), selected = useRelayState(s => s.key === chat);
   const chatStatus = useRelayState(s => s.key === chat ? s.chatStatus : '');
   const provider = session?.provider || '';
-  const offline = !!device && (device.status !== 'online' || device.access !== 'ready');
-  const connected = online && selected && !offline && chatStatus === '已连接';
+  const offline = deviceOnline(device) === false;
+  const connected = online && selected && !offline && device?.access === 'ready' && chatStatus === '已连接';
   const available = !!session;
   useEffect(() => { if (focused && available && !selected) void select(chat).catch(() => {}); }, [chat, available, focused, selected, select]);
   const [active, setActive] = useState(AppState.currentState === 'active');

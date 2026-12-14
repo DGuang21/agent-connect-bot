@@ -25,7 +25,7 @@ test('transient discovery does not erase a verified Codex row, explicit unpairin
   assert.ok(row);
   for(let i=0;i<3;i++){
     await hub.refresh();const state=hub.snapshot();
-    assert.deepEqual(state.sessions,[row]);assert.equal(state.devices[0].status,'offline');
+    assert.deepEqual(state.sessions,[row]);assert.equal(state.devices[0].status,'unknown');
     assert.equal(state.devices[0].access,'unknown');assert.equal(reads,1);
   }
   await hub.refresh();assert.equal(hub.snapshot().devices[0].access,'ready');assert.equal(reads,2);
@@ -278,7 +278,7 @@ test('Codex omissions keep only verified offline rows, then reconnect without us
   for (phase of ['missing', 'timeout', 'missing']) {
     await hub.refresh();
     assert.deepEqual(hub.snapshot().sessions.map(s => s.id), [key]);
-    assert.equal(hub.snapshot().devices[0].status, 'offline');
+    assert.equal(hub.snapshot().devices[0].status, phase === 'timeout' ? 'unknown' : 'offline');
     assert.equal(hub.snapshot().devices[0].access, 'unknown');
     await hub.loadDevice(hub.snapshot().devices[0].id);
     assert.equal(reads, 1);
@@ -331,4 +331,51 @@ test('Qoder network recovery is independent from Codex discovery and does not ru
   assert.ok(hub.snapshot().sessions.some(s => s.provider === 'codex'));
   unblock(); await reading; await hub.refresh();
   assert.equal(attempts, 2);
+});
+
+test('cached status is unverified, and a failed device list preserves only live authorized sockets', async () => {
+  let phase = 'ok';
+  const hosts = ['a', 'b'].map(device_id => ({ device_id, alias: 'Same', status: 'online', pairing: 'paired' as const }));
+  const client = adapter({
+    canReadOffline: () => true,
+    hasLiveConnection: device => device === 'b',
+    devices: async () => {
+      if (phase === 'failed') return { devices: [], unavailable: hosts };
+      if (phase === 'down') return { devices: [{ ...hosts[0], status: 'offline' }, hosts[1]] };
+      if (phase === 'revoked') return { devices: [hosts[0], { ...hosts[1], pairing: 'unpaired' }] };
+      return { devices: hosts };
+    },
+  });
+  const hub = new AgentHub({ codex: client }, () => {});
+  await hub.restore(); await hub.refresh();
+  const cold = new AgentHub({ codex: client }, () => {});
+  cold.seed({ ...hub.snapshot(), devices: hub.snapshot().devices.map(d => ({ ...d, status: 'offline', reconnecting: true })) });
+  await cold.restore();
+  assert.ok(cold.snapshot().devices.every(d => d.status === 'unknown' && !d.reconnecting));
+  phase = 'failed'; await hub.refresh();
+  assert.deepEqual(hub.snapshot().devices.map(d => [d.status, d.access]), [['unknown', 'unknown'], ['online', 'ready']]);
+  phase = 'down'; await hub.refresh();
+  assert.deepEqual(hub.snapshot().devices.map(d => d.status), ['offline','online']);
+  assert.equal(hub.snapshot().sessions.length, 2);
+  phase = 'ok'; await hub.refresh();
+  assert.ok(hub.snapshot().devices.every(d => hub.online(d.id)));
+  phase = 'revoked'; await hub.refresh();
+  assert.equal(hub.snapshot().devices[1].access, 'pairing-required');
+  assert.equal(hub.snapshot().sessions.length, 1);
+});
+
+test('cached local Codex resolves to offline after probing the executable and recovers on refresh', async () => {
+  let available = false;
+  const hub = new AgentHub({ 'codex-local': adapter({
+    restore: async () => available,
+    devices: async () => ({ devices: [{ device_id: 'localhost', alias: 'Codex', status: available ? 'online' : 'offline' }] }),
+  }) }, () => {});
+  hub.seed({ devices: [{ id: JSON.stringify(['codex-local', 'localhost']), remoteId: 'localhost', provider: 'codex-local', access: 'ready', name: 'Codex', status: 'online', loading: false }] });
+  assert.equal(hub.snapshot().devices[0].status, 'unknown');
+  await hub.restore(); await hub.refresh();
+  assert.equal(hub.snapshot().devices[0].status, 'offline');
+  available = true;
+  await hub.refresh();
+  assert.equal(hub.snapshot().devices[0].status, 'online');
+  assert.equal(hub.snapshot().accounts[0].connected, true);
 });

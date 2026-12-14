@@ -164,7 +164,7 @@ test('a slow device list cannot clear a newer completion or resurrect an acknowl
   }
 });
 
-test('lost device socket shows offline alongside the unread dot and reconnects on the original watcher', async () => {
+test('background reconnect leaves an active Codex thread writable and preserves unread state', async () => {
   let status!: (v: string) => void,
     watch = 0,
     closed = 0;
@@ -181,7 +181,7 @@ test('lost device socket shows offline alongside the unread dot and reconnects o
     () => client,
     () => {},
     undefined,
-    (d, value) => hub.connection(d.id, value),
+    () => { void hub.refresh(); },
   );
   const hub = new AgentHub({ codex: adapter }, (snapshot) => {
     s.updateIndex(snapshot);
@@ -193,10 +193,21 @@ test('lost device socket shows offline alongside the unread dot and reconnects o
   const id = sessionId(row.id);
   hub.observeReading(row.id, ended('finished'));
   hub.activity(row.id, true);
+  status('已连接');
   status('连接中断，自动重连');
   status('正在重连');
-  assert.equal(s.rows.get(id).summary.projections.values.agentConnectOrigin.online, false);
-  assert.equal(s.rows.get(id).summary.running, false);
+  assert.equal(s.rows.get(id).summary.projections.values.agentConnectOrigin.online, true);
+  assert.equal(s.rows.get(id).summary.running, true);
+  assert.equal(hub.online(row.deviceId), true);
+  const sent: string[] = [];
+  s.call = async (name: string, params: any) => { if (name === 'send') sent.push(params.text); };
+  const prompt = { sessionId: id, requestId: 'keep-writing', content: [{ type: 'text', text: 'continue' }] };
+  await s.write('prompt', prompt);
+  assert.deepEqual(sent, []); // queued until the current turn ends
+  hub.activity(row.id, false);
+  await new Promise(resolve => setImmediate(resolve));
+  await s.write('prompt', prompt);
+  assert.deepEqual(sent, ['continue']);
   assert.equal(s.reading.records.get(id).readTurn, 0);
   assert.equal(watch, 1);
   assert.equal(closed, 0);

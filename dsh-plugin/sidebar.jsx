@@ -5,9 +5,13 @@ import { groupMarks, rowOrigin, showRowMarks, views } from './sidebar-view.mjs';
 import { brandIcon } from './brand.mjs';
 import { SidebarMenu } from './sidebar-menu.jsx';
 
-// Independent from the leading seat: a cached conversation can be both
-// offline and unread, including when the group already shows the Agent icon.
-function OfflineMark({ sessionId, useSessions }) {
+function OfflineMark({ sessionId, useSessions, useShowRowMarks }) {
+  const visible = useShowRowMarks(value => value);
+  if (!visible || !sessionId.startsWith('agent-connect-')) return null;
+  return <SessionOffline sessionId={sessionId} useSessions={useSessions} />;
+}
+
+function SessionOffline({ sessionId, useSessions }) {
   const offline = useSessions(list => rowOrigin(list, sessionId)?.online === false);
   return offline ? <span className="ac-row-offline" title="设备离线，显示缓存对话">离线</span> : null;
 }
@@ -46,9 +50,11 @@ function GroupMarks({ useSessions, useWorkspaces }) {
 export function registerSidebar(ctx, extend, rpc, storeFactory) {
   registerNewConversation(ctx, extend, rpc, AgentChoice, draft => <AgentAccess draft={draft} />);
   const nativeView = () => ctx.slots.entriesOfSlot('sidebar.workspaces').find(e => e.store)?.store?.create();
+  const visible = storeFactory(false);
+  const rowHooks = () => ({ hooks: { showRowMarks: visible } });
   const trailing = 'sidebar.session.row.trailing';
   ctx.slots.inject(trailing, () => ctx.slots.register({
-    name: trailing, id: 'agent-connect.offline', order: 20,
+    name: trailing, id: 'agent-connect.offline', order: 20, inject: rowHooks,
   }, OfflineMark));
   // Only the idle leading seat. DSH replaces it with its own status when
   // needed. Share one layout subscription across all visible rows.
@@ -56,7 +62,6 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
   ctx.slots.inject(name, function* () {
     const view = nativeView();
     const list = ctx.workspaces.list;
-    const visible = storeFactory(false);
     let filter;
     const refreshArchives = () => {
       if (filter === 'show' || filter === 'only') void rpc('tools', { action: 'archives' }).catch(() => {});
@@ -75,7 +80,7 @@ export function registerSidebar(ctx, extend, rpc, storeFactory) {
     if (view) yield view.subscribe(update);
     yield list.subscribe(update);
     yield ctx.slots.register({
-      name, id: 'agent-connect.mark', order: 20, inject: () => ({ hooks: { showRowMarks: visible } }),
+      name, id: 'agent-connect.mark', order: 20, inject: rowHooks,
     }, AgentMark);
   });
   if (ctx.sessions.fork) extend(ctx, ctx.sessions, 'fork', original => async request => {

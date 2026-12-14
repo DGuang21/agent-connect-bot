@@ -1,4 +1,5 @@
 import { sessionId } from './history.mjs';
+import { deviceOnline } from '../src/core/presence.ts';
 import { originOf } from './origin.mjs';
 
 const supported = new Set(['codex', 'codex-local', 'kimi', 'qoder-web', 'deepseek']);
@@ -30,7 +31,7 @@ export class RemoteArchives {
         this.rows.delete(id);
         if (!this.source.rows.has(id)) this.source.ctx.emit('api-session/removed', id);
         changed = true;
-      } else if (previous.has(row.deviceId) !== online.has(row.deviceId)) {
+      } else if (summary.projections.values.agentConnectOrigin.online !== deviceOnline(devices.get(row.deviceId))) {
         const values = { ...summary.projections.values, agentConnectOrigin: originOf(row, devices.get(row.deviceId)) };
         const updated = { ...summary, projections: { ...summary.projections, values } };
         this.rows.set(id, { row, summary: updated });

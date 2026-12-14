@@ -263,3 +263,16 @@ test('mobile model label follows the session, falls back to host defaults and sc
   assert.equal(updated.model, 'b');
   assert.equal(composerModel(models, updated).effort, 'medium');
 });
+
+test('mobile Agent headings distinguish a single offline host from an entirely offline group', () => {
+  const s = snapshot(['a', 'b']);
+  const view = () => sessionSections(s, { scope: 'all', running: false, unread: false, search: '' }, 'agent')[0].title;
+  s.devices = ['a', 'b'].map(id => ({ id, name: 'Mac', provider: 'kimi', remoteId: id, access: 'ready', loading: false, status: 'offline' }));
+  assert.equal(view(), 'Kimi Code · 离线');
+  s.devices[0].status = 'online';
+  assert.equal(view(), 'Kimi Code · 部分离线');
+  s.devices[1].reconnecting = true;
+  assert.equal(view(), 'Kimi Code');
+  s.devices[0].status = 'unknown';
+  assert.equal(view(), 'Kimi Code');
+});

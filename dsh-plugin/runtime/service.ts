@@ -131,6 +131,7 @@ const pool = new ConversationPool((entry, frame) => {
   if (frame) {
     const row = hub.findSession(entry.key);
     if (row) {
+      hub.observeLiveMessage(entry.key, frame);
       const device = hub.device(row.deviceId), identity = { provider: row.provider, session: row.remoteId, agentID: row.deviceId, agentName: device.name, channel: device.remoteId === 'localhost' ? '本机 Agent' : '远程 Agent' };
       const records = recordsFromFrame(identity, frame), reference = sessionModelFromFrame(identity, frame);
       if (reference) emit('usageModel', reference);
@@ -208,7 +209,7 @@ const background = new BackgroundConnections(d => clients[d.provider], (device, 
       optionsAt.set(device.id,Date.now());
     }
   }).catch(() => {});
-}, (device, online) => hub.connection(device.id, online));
+}, () => { if (warmingEnabled) void hub.refresh(); });
 function open(key: string, force = false) {
   const s = hub.session(key), d = hub.device(s.deviceId);
   if (d.access !== 'ready') throw new Error('请先完成这台设备的配对');

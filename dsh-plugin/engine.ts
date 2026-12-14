@@ -431,7 +431,7 @@ async function dispatch(method: string, params: any) {
     const saved = memory?.turns.length ? memory : cached?.conversation;
     if (saved) conversation = { ...saved, interactions: [], error: undefined };
     if (current.status !== 'online' && row.provider !== 'claude' && row.provider !== 'qoder') {
-      status = saved?.turns.length ? '设备离线，正在显示缓存' : '设备离线，尚无本地记录';
+      status = current.status !== 'offline' ? '正在核实设备状态' : saved?.turns.length ? '设备离线，正在显示缓存' : '设备离线，尚无本地记录';
       received = true;
       publish();
       return null;

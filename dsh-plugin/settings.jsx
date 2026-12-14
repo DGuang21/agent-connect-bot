@@ -231,15 +231,15 @@ function Connections() {
     return true;
   });
   const ready = listed.filter((d) => d.access === 'ready' && d.status === 'online');
-  const offline = listed.filter((d) => d.access === 'ready' && d.status !== 'online');
-  const discovered = listed.filter((d) => d.access !== 'ready');
+  const offline = listed.filter((d) => d.access === 'ready' && d.status === 'offline');
+  const discovered = listed.filter((d) => d.access !== 'ready' || !['online', 'offline'].includes(d.status));
   const deviceRows = (items) =>
     items.map((d, i) => {
       const online = d.access === 'ready' && d.status === 'online';
       const status =
         d.access === 'pairing-required'
           ? '待配对'
-          : d.access !== 'ready'
+          : d.access !== 'ready' || d.status === 'unknown'
             ? '待核验'
             : online
               ? '在线'
@@ -368,7 +368,7 @@ function Connections() {
               {ready.length ? (
                 deviceRows(ready)
               ) : (
-                <p className="ac-empty">{offline.length ? '已配对的设备都不在线' : '暂无已配对设备'}</p>
+                <p className="ac-empty">{listed.some(d => d.status === 'unknown') ? '正在核实设备状态' : offline.length ? '已配对的设备都不在线' : '暂无已配对设备'}</p>
               )}
             </div>
           </Group>

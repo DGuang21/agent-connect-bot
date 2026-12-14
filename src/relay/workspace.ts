@@ -7,18 +7,18 @@ import { ChatSync, SnapshotSync } from './sync';
 import { previewTurns } from './preview';
 import { leadingThrottle } from '../core/throttle';
 
-type Shared = { conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
+type Shared = { device: string; conversation: Conversation; status: string; listeners: Set<{ frame(frame: Frame): void; status(status: string): void }>; stop?: () => void; pages: Map<number, ReturnType<ChatAgent['older']>> };
 // A desktop tab and several phones can read the same conversation. Subscribe
 // to the provider once, so a second reader cannot reset Codex's history cursor
 // or erase a pending approval in the first reader.
-export function shareConversations<T extends ChatAgent>(client: T): T {
+export function shareConversations<T extends ChatAgent>(client: T): T & { hasLiveConnection(device: string): boolean } {
   const entries = new Map<string, Shared>(), watch = client.watch.bind(client), older = client.older.bind(client), answer = client.answer.bind(client);
   const identity = (device: string, session?: string) => JSON.stringify([device, session]);
   client.watch = (device, session, onFrame, onStatus) => {
     const key = identity(device, session), listener = { frame: onFrame, status: onStatus };
     let entry = entries.get(key);
     if (!entry) {
-      entry = { conversation: emptyConversation(), status: '正在连接', listeners: new Set([listener]), pages: new Map() }; entries.set(key, entry);
+      entry = { device, conversation: emptyConversation(), status: '正在连接', listeners: new Set([listener]), pages: new Map() }; entries.set(key, entry);
       const current = entry;
       current.stop = watch(device, session, frame => {
         if (entries.get(key) !== current) return;
@@ -56,7 +56,12 @@ export function shareConversations<T extends ChatAgent>(client: T): T {
     if (entry) { const frame = { type: 'interaction', session_id: session, status: 'resolved', interaction_id: interaction }; entry.conversation = reduceFrame(entry.conversation, frame); for (const l of entry.listeners) l.frame(frame); }
     return result;
   };
-  return client;
+  return Object.assign(client, {
+    hasLiveConnection(device: string) {
+      for (const entry of entries.values()) if (entry.device === device && entry.status === '已连接') return true;
+      return false;
+    },
+  });
 }
 
 export type WorkspaceMethod = 'workspace' | 'deviceOptions' | 'readState' | 'sessionAction' | 'createWorkspace' | 'create' | 'mcpStatus' | 'artifact' | 'quotas' | 'describeDevice';
@@ -89,7 +94,7 @@ export class RelayWorkspace {
           // the device is back. Account removal still clears it.
           r.generation++; r.stop(); r.stop = undefined;
           clearTimeout(r.timer); r.timer = undefined; r.uploads.clear();
-          r.status = '设备离线，等待恢复连接'; r.ready = false;
+          r.status = d.status === 'offline' ? '设备离线，等待恢复连接' : '正在核实设备状态'; r.ready = false;
           r.preview = { ...(r.preview ?? r.conversation), interactions: [] }; r.chat.reset(); this.publish(peer, r);
         }
       }
@@ -171,7 +176,7 @@ export class RelayWorkspace {
         if (r.preview) this.publish(peer, r);
       }
     });
-    if (d.status !== 'online') { r.status = '设备离线，等待恢复连接'; this.publish(peer, r); return; }
+    if (d.status !== 'online') { r.status = d.status === 'offline' ? '设备离线，等待恢复连接' : '正在核实设备状态'; this.publish(peer, r); return; }
     r.stop = () => {}; // Some adapters emit their initial state synchronously.
     const client = this.client(s.provider);
     void client.capabilities?.(d.remoteId, s.remoteId, s.cwd).then(capabilities => { if (current()) { r.capabilities = capabilities; if (r.ready) update(); } }).catch(error => { if (current()) { r.capabilities = { ...noCapabilities(), note: error.message }; if (r.ready) update(); } });
@@ -179,6 +184,7 @@ export class RelayWorkspace {
       if (r.generation !== generation) return;
       if (frame.type === 'session' && frame.session) { if (['deleted', 'archived'].includes(frame.change)) this.hub.remove(key); else this.hub.upsert(d, frame.session); }
       if (frame.session_id !== s.remoteId) return;
+      this.hub.observeLiveMessage(key, frame);
       if (frame.type === 'item.started' || frame.type === 'turn.started') this.hub.observePrompt(key, frame);
       if (frame.type === 'turn.ended' || frame.type === 'read_state') this.hub.observeReading(key, frame);
       r.conversation = reduceFrame(r.conversation, frame);

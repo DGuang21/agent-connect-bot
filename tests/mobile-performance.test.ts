@@ -71,3 +71,22 @@ test('a single session update only refreshes the affected list section', () => {
   assert.equal(next[1], first[1]);
   assert.equal(project({ ...snapshot, sessions }, { ...filter, unread: true }, 'device')[0].data[0], sessions[2]);
 });
+
+test('NotifyUser stream, structured completion and history share a single readable mobile reply', () => {
+  const view = createTranscriptView();
+  const frame = (fields: object) => [{ turn_id: 't', ordinal: 1, status: 'running', items: [
+    { item_id: 'first', type: 'assistant_message', text: 'first' },
+    { item_id: 'progress', type: 'tool_call', name: 'NotifyUser', status: 'running', ...fields },
+  ] }];
+  assert.equal(view(frame({ input_text: '{"mes' })).length, 1);
+  const chunk = view(frame({ input_text: '{"message":"a\\"b\\nnext\\u0' }));
+  assert.equal(chunk.length, 2);
+  assert.equal(chunk[0].kind, 'reply');
+  assert.equal(chunk[0].items[0].text, 'a"b\nnext');
+  const done = frame({ input: { message: 'a"b\nnext!', title: '状态' }, status: 'ended', output: 'delivered' });
+  const rows = view(done);
+  assert.equal(rows[0].items[0].text, '**状态**\n\na"b\nnext!');
+  assert.equal(rows[0].items[0].item_id, 'progress');
+  assert.deepEqual(rows, transcriptRows({ turns: done }).reverse());
+  assert.equal(view(frame({ name: 'Bash', input_text: '{"message":"test"}' }))[0].kind, 'activity');
+});

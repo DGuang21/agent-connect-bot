@@ -1,3 +1,5 @@
+import { deviceOnline } from '../src/core/presence.ts';
+
 export const agentNames = {
   kimi: 'Kimi Code',
   codex: 'Codex',
@@ -9,10 +11,11 @@ export const agentNames = {
 };
 export function originOf(row, device) {
   const local = device.remoteId === 'localhost';
+  const online = deviceOnline(device);
   return {
     local,
     // DSH session selectors can omit the top-level agentAvailable flag.
-    online: device.status === 'online',
+    ...(online !== undefined && { online }),
     device: local ? '本机' : device.name || row.provider,
     deviceId: local ? 'localhost' : row.deviceId,
     id: row.deviceId,

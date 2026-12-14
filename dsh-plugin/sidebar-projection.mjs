@@ -27,12 +27,14 @@ export function projectSidebar(workspaces, byId, prefs) {
       const key = origin ? 'agent/' + encodeURIComponent(origin.id || origin.deviceId) : 'dsh';
       if (!agents.has(key)) {
         const title = !origin ? 'DSH' : origin.local ? origin.agent : origin.agent + ' · ' + origin.device;
-        agents.set(key, { rank: !origin ? 0 : origin.local ? 1 : 2, view: heading(key, title, []) });
+        agents.set(key, { rank: !origin ? 0 : origin.local ? 1 : 2, offline: true, view: heading(key, title, []) });
       }
-      agents.get(key).view.sessionIds.push(id);
+      const group = agents.get(key);
+      group.offline &&= origin?.online === false;
+      group.view.sessionIds.push(id);
     }
     return [...agents.values()].sort((a, b) => a.rank - b.rank || a.view.title.localeCompare(b.view.title, 'zh'))
-      .map(group => group.view);
+      .map(({ view, offline }) => offline ? { ...view, title: view.title + ' · 离线' } : view);
   }
   if (prefs.mode !== 'devices') {
     const time = (id) => byId[id]?.updatedAt || 0;

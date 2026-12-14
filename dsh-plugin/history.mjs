@@ -4,6 +4,7 @@ import { answeredQuestions, visibleReplies } from '../src/core/questions.ts';
 import { turnFiles } from './git.mjs';
 import { createHash } from 'node:crypto';
 import { retainReplies } from '../src/core/kimi.ts';
+import { visibleItem } from '../src/core/kimi-progress.ts';
 import { applyChatPatch } from '../src/relay/sync.ts';
 
 // DSH Session format the journal is written in (dsh-session SESSION_FORMAT_VERSION).
@@ -94,7 +95,9 @@ function turnEvents(source, row, receipts, number, model, diff, retries) {
   add('turn', 'turn/start', { turn: number }, start);
   add('step', 'step/start', step, start);
   let active;
-  for (const [index, item] of items.entries()) {
+  for (const [index, raw] of items.entries()) {
+    const item = row.provider === 'kimi' ? visibleItem(raw) : raw;
+    if (!item) continue;
     const id = sessionId(JSON.stringify([row.id, source.turn_id, item.item_id]));
     if (item.type === 'user_message') {
       const receipt = receipts.get(id);

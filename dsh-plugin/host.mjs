@@ -3,6 +3,7 @@ import { installMentions } from './native-mentions.mjs';
 import { mentionContext } from './mentions.mjs';
 import { installWorkspace, terminalOwner } from './workspace-files.mjs';
 import { forgeEndpoint, RemoteForge } from './forge.mjs';
+import { deviceOnline } from '../src/core/presence.ts';
 import { originOf } from './origin.mjs';
 import { SidebarPreferences } from './sidebar-view.mjs';
 import { GitReviews } from './git.mjs';
@@ -415,7 +416,7 @@ export class SessionSource {
       if (previous && previous.projections.values.title === title &&
           (previous.projections.values.agentConnectOrigin.local || previous.projections.values.agentConnectOrigin.device === device.name) &&
           previous.cwd === cwd &&
-          previous.running === running && previous.agentAvailable === (device.status === 'online')) {
+          previous.running === running && previous.projections.values.agentConnectOrigin.online === deviceOnline(device)) {
         old.row = row;
         if (updatedAt > previous.updatedAt) {
           changed = true;

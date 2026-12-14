@@ -17,6 +17,8 @@ export type HubAdapter = {
   readonly retryRestore?: boolean;
   /** Only the restored login can vouch for a cached remote device. */
   canReadOffline?(device: string): boolean;
+  /** A currently subscribed socket, never a persisted or replayed transcript. */
+  hasLiveConnection?(device: string): boolean;
   devices(): Promise<{ devices: Device[]; unavailable?: Device[] }>;
   sessions(device: string, cursor?: string): Promise<{ items: Session[]; has_more: boolean; next_page_token?: string }>;
   /** Ids the host lists as archived; cached rows with these ids are dropped even when they are past the first page. */
@@ -71,21 +73,19 @@ export class AgentHub {
   // login, revoked access). Periodic refreshes skip them until a user action.
   private authBlocked = new Map<ProviderID, number>();
   private generations = new Map<ProviderID, number>();
-  // A dropped socket is visible immediately, without removing the device
-  // from discovery or shutting down the watcher that reconnects it.
-  private disconnected = new Set<string>();
-  connection(id: string, connected: boolean) {
-    if (!this.devices.has(id) || connected === !this.disconnected.has(id)) return;
-    if (connected) this.disconnected.delete(id); else this.disconnected.add(id);
-    this.emit();
+  // A failed inventory request cannot invalidate an active, authorized chat.
+  // Never use this fallback for explicit unpairing or an absent account.
+  private live(d: HubDevice) {
+    return d.status === 'online' && d.access === 'ready' &&
+      (d.provider === 'kimi' || d.provider === 'codex') &&
+      this.adapters[d.provider]?.hasLiveConnection?.(d.remoteId) === true;
   }
   private refreshing = false;
   private refreshTask?: Promise<void>;
   constructor(private adapters: Partial<Record<ProviderID, HubAdapter>>, private changed: (snapshot: HubSnapshot) => void,
     private enabled: (id: ProviderID) => boolean = () => true) {}
   snapshot(): HubSnapshot {
-    const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache)
-      .map(d => d.status === 'online' && this.disconnected.has(d.id) ? { ...d, status: 'offline', reconnecting: true } : d);
+    const devices = [...this.devices.values()].filter(d => d.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
     const visible = [...this.sessions.values()].filter(s => {
       const d = this.devices.get(s.deviceId);
       return d && (d.access === 'ready' || d.offlineCache) && (s.provider !== 'deepseek' || d.status === 'online' || d.offlineCache);
@@ -99,7 +99,10 @@ export class AgentHub {
   }
   private emit() { this.changed(this.snapshot()); }
   seed(value?: Partial<HubSnapshot>) {
-    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') this.devices.set(device.id, { ...device, offlineCache:false, status: 'offline', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
+    for (const device of value?.devices || []) if (this.enabled(device.provider) && device.provider in this.adapters && device.provider !== 'deepseek') {
+      const { reconnecting: _, ...cached } = device;
+      this.devices.set(device.id, { ...cached, offlineCache:false, status: 'unknown', access: device.provider === 'codex' ? 'unknown' : 'ready', loading: false, error: undefined });
+    }
     for (const session of value?.sessions || []) if (this.enabled(session.provider) && session.provider in this.adapters && session.provider !== 'deepseek') this.sessions.set(session.id, { ...session, userMessageAt: session.userMessageAt || session.updatedAt, cached: true, isRunning: false });
     this.emit();
   }
@@ -142,11 +145,15 @@ export class AgentHub {
           if (!restored || generation !== this.generations.get(account.id)) return;
           account = restored;
         }
-        if (!account.connected && !adapter?.listsOffline) return;
+        // Local Codex restore probes executable availability, not account
+        // credentials. Recheck a cached host even if it was absent at launch.
+        const localCodex = account.id === 'codex-local' && this.devices.has(identity(account.id, 'localhost'));
+        if (!account.connected && !adapter?.listsOffline && !localCodex) return;
         try {
           const { devices, unavailable } = await this.adapters[account.id]!.devices();
           if (generation !== this.generations.get(account.id)) return;
           account.error = undefined; account.authorized = this.adapters[account.id]!.authorized !== false;
+          if (localCodex) account.connected = devices.some(d => d.status === 'online');
           const found = new Set<string>();
           for (const d of devices) {
             const id = identity(account.id, d.device_id); found.add(id);
@@ -154,18 +161,20 @@ export class AgentHub {
             const prior = this.devices.get(id);
             const offlineCache = (access === 'unknown' && !!d.checkFailed && (prior?.access === 'ready' || !!prior?.offlineCache))
               || (account.id === 'deepseek' && d.status === 'offline' && prior?.access === 'ready');
-            const reconnected = prior?.status === 'offline' && d.status === 'online' && access === 'ready';
+            const reconnected = prior?.status !== 'online' && d.status === 'online' && access === 'ready';
             if (reconnected || (access === 'ready' && account.id === 'codex' && this.failures.get(id)?.retryAt === Infinity))
               this.failures.delete(id);
             if (access !== 'ready' || d.status !== 'online') this.emptyListings.delete(id);
             this.devices.set(id, { ...prior, id, remoteId:d.device_id, provider:account.id, name:d.alias || '我的 Mac',
-              status:offlineCache ? 'offline' : d.status, access, offlineCache, loading:false,
+              status:d.checkFailed && access === 'unknown' ? 'unknown' : d.status, access, offlineCache, loading:false,
               error:access === 'ready' ? (reconnected ? undefined : prior?.error) : d.pairingError });
             if (access !== 'ready') { this.cursors.delete(id); this.failures.delete(id); }
           }
           const missed = new Set(unavailable?.map(d => identity(account.id, d.device_id)));
           for (const d of this.devices.values()) if (d.provider === account.id && !found.has(d.id)) {
-            d.status = 'offline';
+            const unavailable = missed.has(d.id);
+            if (unavailable && this.live(d) && this.adapters.codex?.canReadOffline?.(d.remoteId)) continue;
+            d.status = unavailable ? 'unknown' : 'offline';
             if (account.id === 'deepseek') d.offlineCache = false;
             this.emptyListings.delete(d.id);
             if (account.id === 'codex') {
@@ -187,12 +196,13 @@ export class AgentHub {
           const failure = classifyFailure(e).kind, fatal = failure === 'fatal';
           if (fatal) this.authBlocked.set(account.id, Date.now());
           if (account.id !== 'codex' && failure === 'retry')
-            for (const d of this.devices.values()) if (d.provider === account.id && d.access === 'ready') d.status = 'offline';
+            for (const d of this.devices.values()) if (d.provider === account.id && d.access === 'ready' && !this.live(d)) d.status = 'unknown';
           if (account.id === 'codex') for (const d of this.devices.values()) {
             if (d.provider !== account.id || (d.access !== 'ready' && !d.offlineCache)) continue;
+            if (!fatal && this.live(d) && this.adapters.codex?.canReadOffline?.(d.remoteId)) continue;
             this.emptyListings.delete(d.id);
             this.cursors.delete(d.id);
-            Object.assign(d, { status: 'offline', access: 'unknown', offlineCache: !fatal, loading: false, error: account.error });
+            Object.assign(d, { status: 'unknown', access: 'unknown', offlineCache: !fatal, loading: false, error: account.error });
           }
           this.emit();
         }
@@ -247,7 +257,19 @@ export class AgentHub {
     finally { device.loading = false; this.loadingDevices.delete(id); this.emit(); }
   }
   async loadMore(deviceIDs?: string[]) { await this.pool([...this.cursors.keys()].filter(id => !deviceIDs || deviceIDs.includes(id)), id => this.loadDevice(id, true)); }
-  online(id: string) { return this.devices.get(id)?.status === 'online' && !this.disconnected.has(id); }
+  online(id: string) { return this.devices.get(id)?.status === 'online'; }
+  // Real, incoming chat traffic can overtake a stale device list. Do not
+  // treat history, caches, or a message from another device as a heartbeat.
+  observeLiveMessage(key: string, frame: Frame) {
+    const session = this.sessions.get(key);
+    if (!session || session.remoteId !== frame.session_id || frame.history_replay) return;
+    const d = this.devices.get(session.deviceId);
+    if (!d || d.status === 'online' || d.access !== 'ready' || (d.provider !== 'kimi' && d.provider !== 'codex')) return;
+    if (!['turn.started', 'item.started', 'item.delta', 'item.ended', 'turn.ended'].includes(frame.type)) return;
+    if (!this.adapters[d.provider]?.hasLiveConnection?.(d.remoteId)) return;
+    this.devices.set(d.id, { ...d, status: 'online', offlineCache: false, error: undefined });
+    this.emit();
+  }
   findDevice(id: string) { return this.devices.get(id); }
   findSession(id: string) { return this.sessions.get(id); }
   device(id: string) { const value = this.devices.get(id); if (!value) throw new Error('设备不存在，请刷新'); return value; }
@@ -360,7 +382,7 @@ export class AgentHub {
   }
   forget(provider: ProviderID) {
     this.generations.set(provider, (this.generations.get(provider) || 0) + 1);
-    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.disconnected.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
+    for (const d of this.devices.values()) if (d.provider === provider) { this.devices.delete(d.id); this.cursors.delete(d.id); this.failures.delete(d.id); this.emptyListings.delete(d.id); }
     for (const s of this.sessions.values()) if (s.provider === provider) this.sessions.delete(s.id);
     this.authBlocked.delete(provider);
     if (this.enabled(provider)) this.accounts.set(provider, { id: provider, connected: false, authorized: false });

@@ -1034,3 +1034,57 @@ test('native and panel forks publish an independent child before opening it, wit
   await assert.rejects(source.fork(id), /独立/);
   lease.done(); source.close();
 });
+
+test('only the correct Agent heading changes on disconnect, independent of shared display names', () => {
+  const origin = (id: string, online?: boolean) => ({
+    projectionValues: { agentConnectOrigin: { id, agent: 'Codex', device: 'Mac', online } },
+  });
+  const sessions = { a: origin('a', false), b: origin('b', true), c: origin('a', false), native: {} };
+  const render = (): { title: string; workspaceId: string; sessionIds: string[] }[] => projectSidebar([], sessions, { mode: 'agents' });
+  const groups = render();
+  assert.deepEqual(groups.map(g => g.title), ['DSH', 'Codex · Mac · 离线', 'Codex · Mac']);
+  assert.deepEqual(groups[1].sessionIds, ['a', 'c']);
+  sessions.a = origin('a');
+  assert.equal(render()[1].title, 'Codex · Mac');
+  sessions.a = sessions.c = origin('a', true);
+  assert.deepEqual(render().map(g => g.workspaceId), groups.map(g => g.workspaceId));
+  assert.ok(render().every(g => !g.title.includes('离线')));
+});
+
+test('Kimi NotifyUser projects one readable progress message and a separate final answer on live updates and reload', () => {
+  const h = new History(row);
+  const notify = { name: 'NotifyUser', type: 'tool_call', item_id: 'progress', status: 'running' };
+  const update = (fields: object, done = false) => baseline([{ ...turn(1), status: done ? 'ended' : 'running',
+    items: [item('user_message', 'do it'), { ...notify, ...fields }, ...(done ? [item('assistant_message', 'done')] : [])] as any }]);
+  h.update(update({ input_text: '{"mess' }));
+  assert.equal(h.records.some(r => r.type === 'tool/call'), false);
+  h.update(update({ input_text: '{"message":"已编译\\n检查中' }));
+  assert.equal((h.active as { text: string } | null)?.text, '已编译\n检查中');
+  const completed = update({ input: { message: '已编译\n检查中', title: '进度' }, output: 'ack', status: 'ended' }, true);
+  h.update(completed);
+  const replay = new History(row);
+  replay.update(completed);
+  for (const journal of [h, replay]) {
+    const messages = journal.records.filter(r => r.type === 'assistant/message');
+    assert.deepEqual(messages.map((r: any) => r.data.message.content[0].text), ['**进度**\n\n已编译\n检查中', 'done']);
+    assert.equal(journal.records.some(r => r.type.startsWith('tool/')), false);
+  }
+});
+
+test('a pending device omits the optional DSH projection field without suppressing another device', () => {
+  const source = new SessionSource({ emit() {} });
+  const peer = { ...row, id: 'other', deviceId: 'peer' };
+  const devices = [snapshot.devices[0], { id: 'peer', name: 'Mac', status: 'unknown', access: 'ready' }];
+  const sessions = [row, peer];
+  source.updateIndex({ devices, sessions });
+  const summary = (id: string) => source.rows.get(sessionId(id)).summary;
+  assert.equal(summary(row.id).agentAvailable, true);
+  const pending = summary(peer.id).projections.values.agentConnectOrigin;
+  assert.equal(Object.hasOwn(pending, 'online'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(pending)), pending);
+  for (const status of ['offline', 'online']) {
+    source.updateIndex({ devices: [devices[0], { ...devices[1], status }], sessions });
+    assert.equal(summary(peer.id).projections.values.agentConnectOrigin.online, status === 'online');
+    assert.equal(summary(row.id).agentAvailable, true);
+  }
+});

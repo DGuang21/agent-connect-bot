@@ -1,3 +1,5 @@
+import { visibleItem } from '../core/kimi-progress';
+import { deviceOnline } from '../core/presence';
 import { splitMedia } from '../core/media';
 import { answeredQuestions, visibleReplies } from '../core/questions';
 import type { HubSnapshot, HubSession } from '../core/hub';
@@ -63,6 +65,10 @@ export function sessionSections(snapshot: HubSnapshot, filter: ListFilter, group
     if (!groups.has(key)) groups.set(key, { id: key, title: grouping === 'device' ? label : `${projectName(s.cwd)} · ${label}`, data: [] });
     groups.get(key)!.data.push(s);
   }
+  if (grouping === 'agent') for (const group of groups.values()) {
+    const down = group.data.filter(s => deviceOnline(devices.get(s.deviceId)) === false).length;
+    if (down) group.title += down === group.data.length ? ' · 离线' : ' · 部分离线';
+  }
   return [...groups.values()];
 }
 export function relativeTime(value: string, now = Date.now()) {
@@ -86,7 +92,9 @@ export function transcriptRows(conversation: Pick<Conversation, 'turns'>): Trans
     let rows = turnRows.get(turn);
     if (!rows) {
       rows = []; let group: TranscriptRow | undefined;
-      for (const item of turn.items) {
+      for (const raw of turn.items) {
+        const item = visibleItem(raw);
+        if (!item) continue;
         const kind = rowKind(item);
         if (kind === 'activity' && group?.kind === kind) group.items.push(item);
         else { group = { id: `${turn.turn_id}/${item.item_id}`, kind, items: [item], turn: turn.turn_id, running: false, last: false }; rows.push(group); }
@@ -106,10 +114,10 @@ export function createTranscriptView() {
   return (turns: Turn[] = []) => {
     if (turns === previous) return rows;
     const before = previous.at(-1), tail = turns.at(-1);
-    const item = tail?.items.at(-1), last = rows[0];
+    const raw = tail?.items.at(-1), item = raw && visibleItem(raw), last = rows[0];
     if (tail && before && last && item && tail.turn_id === before.turn_id &&
         tail.status === before.status && item.item_id === before.items.at(-1)?.item_id &&
-        rowKind(item) === last.kind && turns.length === previous.length &&
+        last.items.at(-1)?.item_id === item.item_id && rowKind(item) === last.kind && turns.length === previous.length &&
         tail.items.length === before.items.length &&
         turns.every((t, i) => i === turns.length - 1 || previous[i] === t) &&
         tail.items.every((it, i) => i === tail.items.length - 1 || before.items[i] === it)) {

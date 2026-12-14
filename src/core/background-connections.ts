@@ -5,30 +5,36 @@ import type { Frame } from './kimi';
 // Device subscriptions carry lifecycle events and reconnect even when no chat
 // is selected. They never resume a thread or fetch conversation history.
 export class BackgroundConnections {
-  private entries = new Map<string, { stop?: () => void; status: string }>();
+  private entries = new Map<string, { stop?: () => void; status: string; check?: ReturnType<typeof setTimeout> }>();
   constructor(private client: (device: HubDevice) => ChatAgent,
     private frame: (device: HubDevice, frame: Frame) => void,
     private connected?: (device: HubDevice) => void,
-    private availability?: (device: HubDevice, online: boolean) => void) {}
+    private recheck?: () => void) {}
   reconcile(devices: HubDevice[]) {
-    const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && (d.status === 'online' || d.reconnecting));
+    const ready = devices.filter(d => ['codex', 'kimi'].includes(d.provider) && d.access === 'ready' && d.status === 'online');
     const allowed = new Set(ready.map(d => d.id));
-    for (const [id, entry] of this.entries) if (!allowed.has(id)) { this.entries.delete(id); entry.stop?.(); }
+    for (const [id, entry] of this.entries) if (!allowed.has(id)) { this.entries.delete(id); clearTimeout(entry.check); entry.stop?.(); }
     for (const device of ready) {
       if (this.entries.has(device.id)) continue;
-      const entry = { status: '正在连接', stop: undefined as (() => void) | undefined };
+      const entry = { status: '正在连接', stop: undefined as (() => void) | undefined, check: undefined as ReturnType<typeof setTimeout> | undefined };
       this.entries.set(device.id, entry);
       entry.stop = this.client(device).watch(device.remoteId, undefined,
         frame => { if (this.entries.get(device.id) === entry) this.frame(device, frame); },
         status => {
           if (this.entries.get(device.id) !== entry) return;
-          const ready = status === '已连接' && entry.status !== status;
+          const wasReady = entry.status === '已连接';
           entry.status = status;
-          if (status !== '正在连接') this.availability?.(device, status === '已连接');
-          if (ready) this.connected?.(device);
+          // The notification socket is independent from chat and send. A
+          // reconnect is a reason to recheck discovery, never a write veto.
+          if (status === '已连接') {
+            clearTimeout(entry.check);
+            if (!wasReady) this.connected?.(device);
+          } else if (wasReady && this.recheck) {
+            entry.check = setTimeout(this.recheck, 4000);
+          }
         });
     }
   }
   snapshot() { return [...this.entries].map(([id, e]) => ({ id, status: e.status })); }
-  closeAll() { for (const entry of this.entries.values()) entry.stop?.(); this.entries.clear(); }
+  closeAll() { this.reconcile([]); }
 }
