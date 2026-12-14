@@ -10,6 +10,7 @@ import { verifyPlugin } from './verify-dsh.mjs';
 
 const repo = 'DGuang21/agent-connect-bot';
 const registry = 'https://registry.npmjs.org/';
+const mirror = 'https://registry.npmmirror.com/';
 const run = (cmd, ...args) => execFileSync(cmd, args, { stdio: 'inherit' });
 const read = (cmd, ...args) => execFileSync(cmd, args, { encoding: 'utf8' }).trim();
 const hash = (bytes, algorithm, encoding) => createHash(algorithm).update(bytes).digest(encoding);
@@ -51,6 +52,52 @@ async function npmPackage(name) {
   return result.json();
 }
 
+// Only send anonymous requests to the public mirror. Do not forward npm
+// credentials or accept download URLs from a sync task's response.
+export async function warmMirror(target, published, request = fetch, sleep = () => delay(10000)) {
+  const { name, version, file } = target;
+  assert.equal(published?.name, name, 'Package not yet visible on npm');
+  assert.equal(published['dist-tags']?.latest, version, 'This version is not npm latest');
+  const integrity = published.versions[version]?.dist?.integrity;
+  assert.match(integrity, /^sha512-/);
+  const url = mirror + name;
+  const fetchMirror = async (path, options) => {
+    const response = await request(url + path, { signal: AbortSignal.timeout(15000), ...options });
+    if (response.status === 404 && !options) return null;
+    assert.ok(response.ok, 'npmmirror request failed: HTTP ' + response.status);
+    return response;
+  };
+  // A successful sync can precede CDN visibility. DSH checks the package
+  // listing, so verify it in addition to the latest endpoint and archive.
+  const ready = async () => {
+    const listing = await fetchMirror('').then(r => r?.json());
+    if (listing?.['dist-tags']?.latest !== version) return false;
+    assert.equal(listing.versions[version]?.dist?.integrity, integrity, 'npmmirror version list differs from npm');
+    const latest = await fetchMirror('/latest').then(r => r?.json());
+    if (latest?.version !== version) return false;
+    assert.equal(latest.dist.integrity, integrity, 'npmmirror metadata differs from npm');
+    const bytes = await fetchMirror('/-/' + file).then(r => r?.arrayBuffer());
+    if (!bytes) return false;
+    assert.equal('sha512-' + hash(Buffer.from(bytes), 'sha512', 'base64'), integrity, 'npmmirror archive differs from npm');
+    return true;
+  };
+  for (let attempt = 0; attempt <= 40; attempt++) {
+    if (await ready()) {
+      console.log('Verified npmmirror latest and archive for ' + name + '@' + version);
+      return;
+    }
+    if (!attempt) {
+      const sync = await fetchMirror('/sync?nodeps=true', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }).then(r => r.json());
+      assert.ok(sync.ok && sync.logId, 'npmmirror did not accept the sync request');
+      console.log('Requested npmmirror sync', sync.logId);
+    }
+    if (attempt < 40) await sleep();
+  }
+  throw Error('npmmirror is still serving an older release. Retry npm run release:dsh -- --warm');
+}
+
 function checkTag(tag) {
   assert.equal(read('git', 'status', '--porcelain'), '', 'Commit changes before publishing');
   const head = read('git', 'rev-parse', 'HEAD');
@@ -61,11 +108,12 @@ function checkTag(tag) {
 }
 
 async function release(mode) {
-  assert.ok(['--dry-run', '--github-only', '--publish'].includes(mode), 'Unknown release option');
+  assert.ok(['--dry-run', '--github-only', '--publish', '--warm'].includes(mode), 'Unknown release option');
   process.chdir(fileURLToPath(new URL('..', import.meta.url)));
   const manifest = JSON.parse(await readFile('dsh-plugin/package.json', 'utf8'));
   const target = releaseTarget(manifest);
   const { name, version, tag, file } = target;
+  if (mode === '--warm') return warmMirror(target, await npmPackage(name));
   const dry = mode === '--dry-run';
   const notes = resolve('docs/releases', version + '.md');
   await readFile(notes);
@@ -100,7 +148,8 @@ async function release(mode) {
     console.log(line.trim());
     if (dry) return;
 
-    const publish = mode === '--publish' && needsPublish(await npmPackage(name), target, integrity);
+    let published = mode === '--publish' ? await npmPackage(name) : null;
+    const publish = mode === '--publish' && needsPublish(published, target, integrity);
     if (!existing) {
       run('gh', 'release', 'create', tag, '-R', repo, '--verify-tag', '--title', 'Agent Connect for DSH ' + version,
         '--notes-file', notes, archive, sums);
@@ -110,13 +159,16 @@ async function release(mode) {
     if (mode === '--github-only') return;
     if (publish) {
       run('npm', ...args);
-      for (let retry = 0; retry < 6; retry++) {
-        await delay(2500);
-        if (!needsPublish(await npmPackage(name), target, integrity)) break;
-        assert.ok(retry < 5, 'npm version not visible yet. Retry --publish to verify.');
+      // npm may process a successful submission for several minutes.
+      for (let retry = 0; retry < 60; retry++) {
+        await delay(10000);
+        published = await npmPackage(name);
+        if (!needsPublish(published, target, integrity) && published['dist-tags'].latest === version) break;
+        assert.ok(retry < 59, 'npm version not visible yet. Retry --publish to verify.');
       }
     }
     console.log('Verified identical npm and GitHub packages for ' + name + '@' + version);
+    if (published['dist-tags'].latest === version) await warmMirror(target, published);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

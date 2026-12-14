@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { needsPublish, releaseTarget } from '../scripts/release-dsh.mjs';
+import { needsPublish, releaseTarget, warmMirror } from '../scripts/release-dsh.mjs';
 import { verifyDshRange } from '../scripts/verify-dsh.mjs';
 
 const plugin = JSON.parse(readFileSync('dsh-plugin/package.json', 'utf8'));
@@ -34,4 +35,44 @@ test('DSH publish retries require identical bytes and never downgrade latest', (
   const published = { ...registry, versions: { [target.version]: { dist: { integrity: digest } } } };
   assert.equal(needsPublish(published, target, digest), false);
   assert.throws(() => needsPublish(published, target, 'sha512-other'), /differ/);
+});
+
+const archive = 'sample plugin';
+const dist = { integrity: 'sha512-' + createHash('sha512').update(archive).digest('base64') };
+const published = {
+  name: target.name, 'dist-tags': {latest: target.version}, versions: {[target.version]: {dist}},
+};
+const mirror = 'https://registry.npmmirror.com/' + target.name;
+
+test('mirror sync is anonymous, runs once and waits for both metadata endpoints before warming the archive', async () => {
+  let syncs = 0, polls = 0;
+  const request: typeof fetch = async (url, options) => {
+    if (options?.method === 'PUT') {
+      assert.equal(url, mirror + '/sync?nodeps=true');
+      assert.deepEqual(options.headers, {'Content-Type':'application/json'});
+      syncs++;
+      return Response.json({ok:true,logId:'fixture'});
+    }
+    if (url === mirror) return Response.json(polls < 2 ? {'dist-tags':{latest:'0.4.9'}} : published);
+    if (url === mirror + '/latest') return Response.json({version:polls < 3 ? '0.4.9' : target.version, dist});
+    assert.equal(url, mirror + '/-/' + target.file);
+    assert.equal(polls,3);
+    return new Response(archive);
+  };
+  await warmMirror(target, published, request, async () => { polls++; });
+  assert.equal(syncs,1);
+  await warmMirror(target, published, request);
+  assert.equal(syncs,1);
+});
+
+test('mirror warmup refuses an old release, failed sync or mismatched tarball', async () => {
+  const request: typeof fetch = async url => {
+    if (url === mirror) return Response.json(published);
+    if (url === mirror + '/latest') return Response.json({version:target.version, dist});
+    return new Response('wrong bytes');
+  };
+  await assert.rejects(warmMirror(target, published, request), /archive differs/);
+  await assert.rejects(warmMirror(target, {...published,'dist-tags':{latest:'0.4.11'}}, request), /not npm latest/);
+  await assert.rejects(warmMirror(target, published, async url =>
+    url === mirror ? new Response(null,{status:404}) : Response.json({ok:false})), /did not accept/);
 });
